@@ -25,6 +25,7 @@ set(UNIT_TARGETS
     field_solve
     symplectic_invariants
     halton_loading
+    eccapfim_invariants
     coulomb_invariants
     kernel_invariants
     particle_motion
