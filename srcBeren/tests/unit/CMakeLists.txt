@@ -26,6 +26,7 @@ set(UNIT_TARGETS
     symplectic_invariants
     halton_loading
     eccapfim_invariants
+    drift_kinetic_invariants
     coulomb_invariants
     kernel_invariants
     particle_motion
