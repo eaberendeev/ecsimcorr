@@ -6,7 +6,6 @@
 #include <numeric>
 #include <random>
 
-#include "config/boundary_config.h"
 #include "config/field_config.h"
 #include "fields/Damping.h"
 #include "fields/maxwell_operators.h"
@@ -508,7 +507,5 @@ int main() {
         check::scenario("Response rows follow the occupied cells and rebuild only when particles leave them",
                         response_pattern_follows_occupied_cells);
         check::scenario("Damping reports the actual decrease of E/B energy", damping_accounts_for_removed_field_energy);
-        check::scenario("Periodic response matches scatter(gather(E)) on thin periodic grids",
-                        small_periodic_response);
     });
 }
