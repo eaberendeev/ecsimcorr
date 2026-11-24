@@ -136,6 +136,36 @@ Example:
 ./run.sh --type Debug --rebuild
 ```
 
+### ECSIM and ECSIM-Corr on NVIDIA GPUs
+
+On Stark9, submit the A100 validation from the repository root.
+
+```bash
+sbatch tests/gpu/validate_stark9.slurm
+```
+
+The script builds with `-DENABLE_CUDA=ON` and checks the response matrix,
+particle–field coupling, wall cases, restart and CPU/GPU state agreement
+in both solver precision modes. Its Slurm log lists the result directory.
+
+Set `BEREN_ECSIM_CUDA=1` to run a simulation with CUDA response assembly and
+predictor current, Boris velocity updates, the field solver and ECSIM-Corr
+trajectory-current deposition. `BEREN_CUDA_RESPONSE_WMMA=1` selects FP64
+Tensor Cores for response assembly on compute capability 8.0 and later.
+`USE_MIXED_PRECISION` selects the field solver precision as in the CPU path.
+Boundary decisions, cell redistribution, collisions and diagnostics use the
+host implementations in this hybrid backend. For profiling individual stages,
+the boolean overrides are `BEREN_CUDA_RESPONSE`, `BEREN_CUDA_PARTICLE_PUSH`,
+`BEREN_CUDA_FIELD_SOLVER` and `BEREN_CUDA_TRAJECTORY`.
+
+Set `BEREN_ECSIM_RESIDENT=1` to keep the evolving particle populations, fields,
+currents and sparse operators on the GPU between time steps. This mode supports
+both schemes with fully periodic rectangular domains, initial particle
+populations, prescribed electromagnetic fields and checkpoint/restart. It
+downloads host snapshots for the existing diagnostic and checkpoint writers.
+Use the hybrid mode for wall boundaries, damping, ongoing injection and
+collisions.
+
 ## Configuration
 
 For short performance runs (dense, sparse, mixed, cylindrical,

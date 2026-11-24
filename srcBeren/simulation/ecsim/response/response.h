@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include "fields/row_block.h"
@@ -12,6 +13,9 @@
 class ParticlesArray;
 
 namespace ecsim_response {
+namespace cuda {
+class ResponseAssembly;
+}
 // Fixed pattern of the response on field unknowns: every column that one Linear
 // particle couples to a row (offsets per axis [-1,1] for equal components,
 // [-1,2] along the row component and [-2,1] along the column one). Columns map
@@ -40,6 +44,13 @@ struct ResponseLayout {
 ResponseLayout response_layout(const Operator& response, const Domain& domain, const std::vector<int>& unknown_index,
                                const std::vector<int>& storage_index);
 
+bool uses_cuda_response();
+// A supplied workspace reuses the CSR pattern. The caller resets the workspace
+// when the pattern changes and supplies zeroed numeric storage on each step.
+void accumulate_cuda(const std::vector<const ParticlesArray*>& charged_species, const Field3d& fieldB,
+                     const Domain& domain, double dt, const std::vector<int>& unknown_index, Operator& response,
+                     Field3d* predicted_current, std::shared_ptr<cuda::ResponseAssembly>* workspace = nullptr);
+
 // Add the response of a species to `response`, whose pattern comes from
 // response_pattern() and whose layout is `layout`. Particles must already be
 // grouped by cell; neutral species do not contribute.
@@ -47,7 +58,9 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 // as predict_current/predict_velocity are required for the discrete work balance.
 // Select floor-based support and evaluate weights in logical cell coordinates;
 // translate to ghost storage afterwards, so the halo does not affect weights.
+// The CUDA pass can also accumulate the unmasked predictor current.
 template <ShapeType ST = SHAPE>
 void accumulate_species(const ParticlesArray& species, const Field3d& fieldB, const Domain& domain, double dt,
-                        const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response);
+                        const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
+                        Field3d* predicted_current = nullptr);
 }   // namespace ecsim_response

@@ -8,6 +8,14 @@ add_subdirectory(particles_array)
 add_subdirectory(sparse)
 add_subdirectory(lmat2_assembly)
 
+if(ENABLE_CUDA)
+    add_executable(ecsim_cuda_field_solver unit/ecsim_cuda_field_solver.cpp)
+    target_link_libraries(ecsim_cuda_field_solver PRIVATE simulation diagnostics fields particles coupling utils
+        simulation_boundaries collisions beren_io beren_runtime configuration)
+    add_test(NAME ecsim_cuda_field_solver COMMAND ecsim_cuda_field_solver)
+    set_tests_properties(ecsim_cuda_field_solver PROPERTIES LABELS "gpu;numerics" TIMEOUT 60)
+endif()
+
 set(UNIT_TESTS
     collision_configuration
     field_configuration

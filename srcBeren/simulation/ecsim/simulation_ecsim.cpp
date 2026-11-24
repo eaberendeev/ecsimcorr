@@ -13,6 +13,7 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
     RECORD_TIMER;
 
     const double dt = dt_;
+    const bool fused_predictor = ecsim_response::uses_cuda_response();
 
     blas::sum(1.0, fieldB.data(), 1.0, fieldBInit.data(), fieldBFull.data());
 
@@ -25,14 +26,15 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
         bc_handler.apply_to_particles(sp, species, domain);
 
         // +++ get J(x_{n+1/2},v_n)_predict
-        algorithmsECSIM::predict_current<SHAPE>(sp, fieldBFull, fieldJp, dt);
+        if (!fused_predictor)
+            algorithmsECSIM::predict_current<SHAPE>(sp, fieldBFull, fieldJp, dt);
     }
+
+    assembleLmat2(dt);
 
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
     bc_handler.apply_to_fields(fieldJp, FieldType::CURRENT, domain);
-
-    assembleLmat2(dt);
 
     bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
 }
@@ -47,12 +49,15 @@ void SimulationEcsim::advance_particle_velocities() {
     for (auto& kv : species) {
         auto& sp = *kv.second;
         // +++ get v'_{n+1} from v_{n} and E'_{n+1/2}
-        algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
+        if (!push_velocities_on_gpu(sp, fieldE_full, fieldBFull))
+            algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
     }
 }
 
 void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
     RECORD_TIMER_PARAMS(timestep);
+    if (resident_step(false))
+        return;
 
     drift_particles_and_assemble_response();
 

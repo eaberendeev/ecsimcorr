@@ -258,22 +258,23 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
         policy.events->record(trial, {path.crossing.fate, path.crossing.face});
     const Vector3R turn = domain.to_cell_coordinates(path.turn);
     const bool turn_fits = stencil_support_fits<ShapeFn>(start_shape, turn);
-    Stencil3D<Size> turn_shape;
     if (turn_fits) {
-        turn_shape = make_stencil_at<ShapeFn, Size>(turn, start_shape.origin);
+        const Stencil3D<Size> turn_shape = make_stencil_at<ShapeFn, Size>(turn, start_shape.origin);
         deposit(start_shape, turn_shape, true);
+        if (path.reflected) {
+            const Vector3R end = domain.to_cell_coordinates(path.end);
+            if (stencil_support_fits<ShapeFn>(start_shape, end)) {
+                const Stencil3D<Size> end_shape = make_stencil_at<ShapeFn, Size>(end, start_shape.origin);
+                deposit(turn_shape, end_shape, true);
+                return;
+            }
+        }
     } else {
         deposit_segment_with_local_stencil<ShapeFn, Size>(start, turn, domain, deposit);
     }
-    if (path.reflected) {
-        const Vector3R end = domain.to_cell_coordinates(path.end);
-        if (turn_fits && stencil_support_fits<ShapeFn>(start_shape, end)) {
-            const Stencil3D<Size> end_shape = make_stencil_at<ShapeFn, Size>(end, start_shape.origin);
-            deposit(turn_shape, end_shape, true);
-        } else {
-            deposit_segment_with_local_stencil<ShapeFn, Size>(path.turn, end, domain, deposit);
-        }
-    }
+    if (path.reflected)
+        deposit_segment_with_local_stencil<ShapeFn, Size>(path.turn, domain.to_cell_coordinates(path.end), domain,
+                                                           deposit);
 }
 
 template <ShapeFunction ShapeFn, int ShapeSize>

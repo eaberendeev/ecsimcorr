@@ -3,12 +3,21 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <stdexcept>
 
 #include "coupling/stencil.h"
 #include "particles/particle_array.h"
 #include "response_kernels.h"
+#include "runtime/env_options.h"
 #include "runtime/profiler.h"
+#include "simulation/ecsim/cuda_options.h"
 #include "utils/memory.h"
+
+#ifdef BEREN_ENABLE_CUDA
+#include "coupling/gather.h"
+#include "cuda_response.h"
+#include "simulation/ecsim/cuda_point_stencil_host.h"
+#endif
 
 namespace ecsim_response {
 namespace {
@@ -325,6 +334,136 @@ static void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& bl
     }
 }
 
+static void add_cell_block(const Vector3I& cell, const Block& block, const Domain& domain,
+                           const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response) {
+    constexpr double tolerance = 1e-16;
+    add_block_rows<XIndexer, 0>(cell.x(), cell.y(), cell.z(), block, domain, unknown_index, layout, tolerance, response);
+    add_block_rows<YIndexer, 3>(cell.x(), cell.y(), cell.z(), block, domain, unknown_index, layout, tolerance, response);
+    add_block_rows<ZIndexer, 6>(cell.x(), cell.y(), cell.z(), block, domain, unknown_index, layout, tolerance, response);
+}
+
+#ifdef BEREN_ENABLE_CUDA
+template <typename Index>
+static void store_cuda_offsets(cuda::SupportLayout& layout) {
+    for (int x = 0; x < Index::size_x; ++x)
+        for (int y = 0; y < Index::size_y; ++y)
+            for (int z = 0; z < Index::size_z; ++z)
+                layout.offsets[Index::dir][Index::calculate(x, y, z)] =
+                    Vector3I(x + Index::offset_x, y + Index::offset_y, z + Index::offset_z);
+}
+
+static cuda::SupportLayout cuda_support_layout() {
+    cuda::SupportLayout layout{};
+    store_cuda_offsets<XIndexer>(layout);
+    store_cuda_offsets<YIndexer>(layout);
+    store_cuda_offsets<ZIndexer>(layout);
+    for (int group = 0; group < cuda::support_groups; ++group) {
+        const int shift_x = (group >> 2) & 1;
+        const int shift_y = (group >> 1) & 1;
+        const int shift_z = group & 1;
+        for (int x = 0; x < 2; ++x)
+            for (int y = 0; y < 2; ++y)
+                for (int z = 0; z < 2; ++z) {
+                    const int index = Indexer<2, 2, 2>::calculate(x, y, z);
+                    layout.nodes[group][0][index] = XIndexer::calculate(x + shift_x, y, z);
+                    layout.nodes[group][1][index] = YIndexer::calculate(x, y + shift_y, z);
+                    layout.nodes[group][2][index] = ZIndexer::calculate(x, y, z + shift_z);
+                }
+    }
+    return layout;
+}
+
+static bool compare_support(const cuda::ParticleInput& left, const cuda::ParticleInput& right) {
+    return left.support_group < right.support_group;
+}
+
+static cuda::ParticleInput prepare_cuda_particle(const Particle& particle, const Domain& domain) {
+    const ecsim_cuda::PointStencil stencil = ecsim_cuda::point_stencil(particle.coord, domain);
+    const Vector3I block_offset =
+        stencil.shifted_origin_offset - Vector3I(XIndexer::offset_x, YIndexer::offset_y, ZIndexer::offset_z);
+    return {{stencil, particle.velocity},
+            Indexer<2, 2, 2>::calculate(block_offset.x(), block_offset.y(), block_offset.z())};
+}
+
+static void accumulate_cuda_species(const ParticlesArray& species, const Domain& domain, double dt,
+                                    bool use_wmma, cuda::ResponseAssembly& assembly) {
+    constexpr int cell_limit = 1024;
+    constexpr std::size_t particle_limit = 65536;
+    const double half_dt = 0.5 * dt;
+    const cuda::ResponseScales scales{half_dt, half_dt * (species.charge() / species.mass()),
+                                     species.mpw() * species.charge()};
+    std::vector<int> cells;
+    std::vector<Vector3I> storage_cells;
+    std::vector<std::size_t> offsets;
+    std::vector<cuda::ParticleInput> particles;
+    for (int next_cell = 0; next_cell < species.size();) {
+        cells.clear();
+        storage_cells.clear();
+        offsets.assign(1, 0);
+        while (next_cell < species.size() && std::ssize(cells) < cell_limit && offsets.back() < particle_limit) {
+            const int cell = next_cell++;
+            const std::size_t count = species(cell).size();
+            if (count == 0)
+                continue;
+            cells.push_back(cell);
+            storage_cells.emplace_back(domain.grid.pos_sind(cell, Axis::X), domain.grid.pos_sind(cell, Axis::Y),
+                                        domain.grid.pos_sind(cell, Axis::Z));
+            offsets.push_back(offsets.back() + count);
+        }
+        const int cell_count = std::ssize(cells);
+        if (cell_count == 0)
+            continue;
+        particles.resize(offsets.back());
+#pragma omp parallel for schedule(dynamic, 16)
+        for (int i = 0; i < cell_count; ++i) {
+            std::size_t position = offsets[i];
+            for (const Particle& particle : species(cells[i]))
+                particles[position++] = prepare_cuda_particle(particle, domain);
+            if (use_wmma)
+                std::sort(particles.begin() + offsets[i], particles.begin() + offsets[i + 1], compare_support);
+        }
+        assembly.add(particles.data(), particles.size(), offsets.data(), storage_cells.data(), cell_count, scales);
+    }
+}
+#endif
+
+void accumulate_cuda([[maybe_unused]] const std::vector<const ParticlesArray*>& species,
+                     [[maybe_unused]] const Field3d& fieldB, [[maybe_unused]] const Domain& domain,
+                     [[maybe_unused]] double dt, [[maybe_unused]] const std::vector<int>& unknown_index,
+                     [[maybe_unused]] Operator& response, [[maybe_unused]] Field3d* predicted_current,
+                     [[maybe_unused]] std::shared_ptr<cuda::ResponseAssembly>* workspace) {
+#ifdef BEREN_ENABLE_CUDA
+    RECORD_TIMER;
+    static_assert(cuda::nodes_per_component == BlockDims::BLOCK_SIZE);
+    static_assert(cuda::block_entries == BlockDims::BLOCK_CAPACITY);
+    if (species.empty())
+        return;
+    const static bool use_wmma = envOptions::getenvParsed<bool>("BEREN_CUDA_RESPONSE_WMMA", false);
+    const static cuda::SupportLayout support_layout = cuda_support_layout();
+    require_gather_grid(fieldB, domain.grid);
+    if (predicted_current != nullptr)
+        require_gather_grid(*predicted_current, domain.grid);
+    assert(unknown_index.size() == fieldB.size());
+    double* current = predicted_current == nullptr ? nullptr : predicted_current->data().data();
+    const cuda::AssemblyInput input{response.outerIndexPtr(), response.innerIndexPtr(), response.valuePtr(),
+                                    static_cast<int>(response.rows()), static_cast<int>(response.nonZeros()),
+                                    unknown_index.data(), fieldB.size(), current, domain.size()};
+    std::shared_ptr<cuda::ResponseAssembly> temporary;
+    std::shared_ptr<cuda::ResponseAssembly>& assembly = workspace == nullptr ? temporary : *workspace;
+    if (assembly) {
+        assembly->reset(fieldB.data().data());
+    } else {
+        assembly = std::make_shared<cuda::ResponseAssembly>(input, support_layout, use_wmma, fieldB.data().data(),
+                                                            ecsim_cuda::vector_field_strides(domain.grid));
+    }
+    for (const ParticlesArray* charged_particles : species)
+        accumulate_cuda_species(*charged_particles, domain, dt, use_wmma, *assembly);
+    assembly->download(response.valuePtr(), current);
+#else
+    throw std::runtime_error("CUDA response requires a build with ENABLE_CUDA=ON");
+#endif
+}
+
 // Response of the particles of one cell, added to the rows of its block.
 static void accumulate_cell(const std::vector<Particle>& currVec, const ParticlesArray& species, const Field3d& fieldB,
                             const Domain& domain, const double dt, const std::vector<int>& unknown_index,
@@ -394,13 +533,7 @@ static void accumulate_cell(const std::vector<Particle>& currVec, const Particle
 
     const Vector3I cell = to_storage_index(cell_origin);
     assert(cell == storage_cell && "particles are grouped by their storage cell");
-    const int i = cell.x(), j = cell.y(), k = cell.z();
-
-    constexpr double TOL = 1e-16;
-
-    add_block_rows<XIndexer, 0>(i, j, k, tmpBlock, domain, unknown_index, layout, TOL, response);
-    add_block_rows<YIndexer, 3>(i, j, k, tmpBlock, domain, unknown_index, layout, TOL, response);
-    add_block_rows<ZIndexer, 6>(i, j, k, tmpBlock, domain, unknown_index, layout, TOL, response);
+    add_cell_block(cell, tmpBlock, domain, unknown_index, layout, response);
 }
 
 // Tiles along one axis: two interior cells each, the odd cell joined to the last
@@ -420,17 +553,29 @@ static int tile_colour(int tile, int tiles) {
     return (tiles % 2 == 1 && tiles > 1 && tile == tiles - 1) ? 2 : tile % 2;
 }
 
+bool uses_cuda_response() {
+    const static bool enabled = ecsim_cuda::stage_enabled("BEREN_CUDA_RESPONSE");
+    return enabled;
+}
+
 // Cells are taken in tiles across x and y with the full z column. A cell writes
 // the rows of nodes from x-1 to x+1 (and so in y), so tiles of one colour, at
 // least two cells apart in x and y also across a periodic boundary, never share
 // a row and are added without atomics.
 template <ShapeType ST>
 void accumulate_species(const ParticlesArray& species, const Field3d& fieldB, const Domain& domain, const double dt,
-                        const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response) {
+                        const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
+                        Field3d* predicted_current) {
     static_assert(ST == ShapeType::Linear, "ECSIM response supports Linear shape only");
     if (species.is_neutral())
         return;
     RECORD_TIMER;
+    if (uses_cuda_response()) {
+        accumulate_cuda({&species}, fieldB, domain, dt, unknown_index, response, predicted_current);
+        return;
+    }
+    if (predicted_current != nullptr)
+        throw std::invalid_argument("Combined predictor current requires the CUDA response pass");
     const Vector3I cells = species.cells().size();
     const std::vector<int> x_tiles = axis_tiles(cells.x(), domain.num_cells(0));
     const std::vector<int> y_tiles = axis_tiles(cells.y(), domain.num_cells(1));
@@ -463,5 +608,6 @@ void accumulate_species(const ParticlesArray& species, const Field3d& fieldB, co
 }
 
 template void accumulate_species<ShapeType::Linear>(const ParticlesArray&, const Field3d&, const Domain&, double,
-                                                    const std::vector<int>&, const ResponseLayout&, Operator&);
+                                                    const std::vector<int>&, const ResponseLayout&, Operator&,
+                                                    Field3d*);
 }   // namespace ecsim_response

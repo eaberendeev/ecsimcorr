@@ -22,7 +22,19 @@
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
+#include "simulation/ecsim/cuda_options.h"
 #include "utils/containers.h"
+
+#ifdef BEREN_ENABLE_CUDA
+#include "cuda_trajectory.h"
+#endif
+
+namespace {
+bool uses_cuda_trajectory() {
+    const static bool enabled = ecsim_cuda::stage_enabled("BEREN_CUDA_TRAJECTORY");
+    return enabled;
+}
+}   // namespace
 
 void SimulationEcsimCorr::init_fields() {
     SimulationEcsimBase::init_fields();
@@ -38,6 +50,7 @@ void SimulationEcsimCorr::prepare_step(int timestep) {
 SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velocities_and_deposit_second_half_current() {
     RECORD_TIMER;
     const double dt = dt_;
+    [[maybe_unused]] const bool cuda_trajectory = uses_cuda_trajectory();
 
     fieldBFull = fieldB + fieldBInit;
     Field3d fieldE_full = fieldEp + fieldE_external;
@@ -46,9 +59,22 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
     for (auto& kv : charged_species) {
         auto& sp = kv.second.get();
         auto& result = second_half_step[sp.name()];
-        fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
-                                         result.predictor_power,
-                                         bc_handler.path_policy(sp, domain, &result.boundary_events));
+        const PathPolicy policy = bc_handler.path_policy(sp, domain, &result.boundary_events);
+        const bool pushed = push_velocities_on_gpu(sp, fieldE_full, fieldBFull, &result.predictor_power);
+#ifdef BEREN_ENABLE_CUDA
+        if (cuda_trajectory) {
+            if (pushed)
+                ecsim_cuda::drift_and_deposit(sp, 0.5 * dt, sp.currentOnGrid, policy);
+            else
+                ecsim_cuda::push_and_deposit(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
+                                              result.predictor_power, policy);
+        } else
+#endif
+        if (pushed)
+            coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
+        else
+            fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
+                                             result.predictor_power, policy);
         sp.currentOnGrid *= 0.5;
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
@@ -60,14 +86,21 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
 void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     RECORD_TIMER;
     const double dt = dt_;
+    const bool fused_predictor = ecsim_response::uses_cuda_response();
+    [[maybe_unused]] const bool cuda_trajectory = uses_cuda_trajectory();
 
     fieldBFull = fieldB + fieldBInit;
 
     for (auto& kv : charged_species) {
         auto& sp = kv.second.get();
         ParticleBoundaryEvents events;
-        coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid,
-                                                      bc_handler.path_policy(sp, domain, &events));
+        const PathPolicy policy = bc_handler.path_policy(sp, domain, &events);
+#ifdef BEREN_ENABLE_CUDA
+        if (cuda_trajectory)
+            ecsim_cuda::drift_and_deposit(sp, 0.5 * dt, sp.currentOnGrid, policy);
+        else
+#endif
+            coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
         // Apply the x^n -> x^{n+1/2} decisions before redistribution changes
         // particle addresses. The snapshots are not used after this call.
         bc_handler.apply_to_particles(sp, species, domain, &events);
@@ -75,13 +108,14 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
 
         // +++ get J(x_{n+1/2},v_n)_predict
 
-        algorithmsECSIM::predict_current<SHAPE>(sp, fieldBFull, fieldJp, dt);
+        if (!fused_predictor)
+            algorithmsECSIM::predict_current<SHAPE>(sp, fieldBFull, fieldJp, dt);
     }
+    assembleLmat2(dt);
+
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
     bc_handler.apply_to_fields(fieldJp, FieldType::CURRENT, domain);
-
-    assembleLmat2(dt);
 
     bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
 }
@@ -115,6 +149,14 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     std::optional<Field3d> charge_before;
     if (check_continuity)
         charge_before = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
+    if (resident_step(true)) {
+        if (check_continuity) {
+            collect_current(fieldJe);
+            const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
+            continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
+        }
+        return;
+    }
     advance_neutral_particles(dt);
 
     drift_half_step_and_assemble_response();

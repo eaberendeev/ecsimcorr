@@ -19,6 +19,10 @@
 #include "utils/containers.h"
 
 struct EnergyFields;
+namespace ecsim_cuda {
+class FieldSolver;
+class ResidentState;
+}
 
 // Shared field levels, predictor solve and lifecycle of the ECSIM family.
 // Each concrete scheme owns its complete temporal sequence and diagnostic current.
@@ -57,6 +61,10 @@ class SimulationEcsimBase : public Simulation {
     double dampingEnergy_ = 0;
 
    protected:
+    bool resident_step(bool correction);
+    double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution) const;
+    bool push_velocities_on_gpu(ParticlesArray& particles, const Field3d& electric, const Field3d& magnetic,
+                                double* predictor_power = nullptr) const;
     bool charge_continuity_requested(int timestep);
     virtual void prepare_diagnostic_currents() = 0;
     EnergyFields energy_fields() const;
@@ -67,6 +75,13 @@ class SimulationEcsimBase : public Simulation {
     double filtered_current_power_ = 0.0;
 
    private:
+    // The corrector's I-M matrix is constant for one initialized simulation.
+    mutable std::shared_ptr<ecsim_cuda::FieldSolver> cuda_corrector_;
+    std::shared_ptr<ecsim_response::cuda::ResponseAssembly> cuda_response_;
+    std::shared_ptr<ecsim_cuda::FieldSolver> cuda_predictor_;
+    std::shared_ptr<ecsim_cuda::ResidentState> resident_state_;
+    std::vector<ParticlesArray*> resident_species_;
+    double solve_predictor(const Field3d& rhs, Field3d& solution);
     // Initialized with the fields; fixed while stepping and reconstructed on restart.
     DampingParameters damping_parameters_;
     // Scratch of assembleLmat2(): storage cells holding charged particles.

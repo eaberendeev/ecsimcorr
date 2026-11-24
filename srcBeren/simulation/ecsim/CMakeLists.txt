@@ -7,6 +7,14 @@ target_sources(simulation PRIVATE
     response/response_kernels.cpp
 )
 
+if(ENABLE_CUDA)
+    target_sources(simulation PRIVATE response/cuda_response.cu cuda_field_solver.cu
+        cuda_particle_push.cpp cuda_particle_push.cu cuda_resident.cu)
+    target_compile_definitions(simulation PRIVATE BEREN_ENABLE_CUDA)
+    target_include_directories(simulation SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/3rd_party/amgcl)
+    target_link_libraries(simulation PRIVATE CUDA::cusparse)
+endif()
+
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     set_source_files_properties(response/response_kernels.cpp TARGET_DIRECTORY simulation
         PROPERTIES COMPILE_FLAGS "-Ofast -funroll-loops")

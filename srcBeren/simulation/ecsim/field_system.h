@@ -59,6 +59,12 @@ struct EcsimFieldSystem {
     // I-M+L without the response entries no particle reached; rows without a plasma
     // response reduce to the compact I-M row.
     const Operator& predictor_matrix();
+    const std::vector<int>& predictor_fixed_positions() const {
+        return im_position_;
+    }
+    const std::vector<double>& predictor_fixed_values() const {
+        return im_value_;
+    }
 
    private:
     void build_response(const std::vector<char>& active_rows);

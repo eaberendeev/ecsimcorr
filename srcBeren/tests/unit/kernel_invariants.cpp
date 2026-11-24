@@ -412,7 +412,14 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     std::iota(unknowns.begin(), unknowns.end(), 0);
     Operator response = ecsim_response::response_pattern(domain, {false, false, false}, unknowns, unknowns);
     const ecsim_response::ResponseLayout layout = ecsim_response::response_layout(response, domain, unknowns, unknowns);
-    ecsim_response::accumulate_species<ShapeType::Linear>(sp, b, domain, dt, unknowns, layout, response);
+    Field3d fused_current(domain.size(), 3);
+    fused_current.setZero();
+    const bool cuda_response = ecsim_response::uses_cuda_response();
+    ecsim_response::accumulate_species<ShapeType::Linear>(sp, b, domain, dt, unknowns, layout, response,
+                                                          cuda_response ? &fused_current : nullptr);
+    if (cuda_response)
+        check::near((fused_current.data() - jp.data()).norm(), 0, 1e-14,
+                    "fused CUDA current disagrees with the separate predictor");
     algorithmsECSIM::predict_velocity<ShapeType::Linear>(sp, e, b, dt);
     coupling::deposit_point_current(sp, j1);
     const Eigen::VectorXd mid = 0.5 * (j0.data() + j1.data());
