@@ -9,7 +9,9 @@ import sys
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from validate_physics import check_continuity, component_errors, configuration, execute, parse_energy_file, state_arrays
+from validate_physics import (
+    check_continuity, component_errors, configuration, execute, parse_energy_file, read_field, state_arrays,
+)
 
 
 def energy_rows(directory, steps):
@@ -24,6 +26,18 @@ def continuity_rows(directory):
     if not lines or lines[0].split() != ["Time", "L2", "Linf"]:
         raise ValueError(f"Missing continuity columns in {directory}")
     return [tuple(map(float, line.split())) for line in lines[1:]]
+
+
+def compare_particle_grids(output, timesteps, particles):
+    for step in timesteps:
+        for species in particles["particles"]:
+            name = species["Name"]
+            for quantity, components in (("Density", 1), ("Current", 3)):
+                relative_path = Path("Full3D/Particles") / name / f"{quantity}_{step}.3d"
+                cpu_shape, cpu_values = read_field(output / "cpu" / relative_path, components)
+                gpu_shape, gpu_values = read_field(output / "cuda" / relative_path, components)
+                if cpu_shape != gpu_shape or max(component_errors(gpu_values, cpu_values, components)) > 1e-9:
+                    raise ValueError(f"{relative_path}: CPU and GPU particle grids differ")
 
 
 def compare_runs(binary, output, system, particles, mixed):
@@ -48,6 +62,9 @@ def compare_runs(binary, output, system, particles, mixed):
         errors = component_errors(actual["values"], reference["values"], reference["components"])
         if max(errors) > 1e-9:
             raise ValueError(f"{name}: max absolute state differences {errors}")
+    for entry in system["diagnostics"]["outputs"]:
+        if entry["type"] == "full3d_all":
+            compare_particle_grids(output, entry["timesteps"], particles)
     for continuity in (entry for entry in system["diagnostics"]["outputs"] if entry["type"] == "charge_continuity"):
         cpu_continuity = continuity_rows(output / "cpu")
         gpu_continuity = continuity_rows(output / "cuda")
@@ -63,10 +80,13 @@ def compare_runs(binary, output, system, particles, mixed):
     return cpu_rows
 
 
-def compare_options(binary, output, scheme, damping, mixed):
+def options_configuration(scheme, damping):
     system, particles = configuration(scheme, "smoke", "magnetized")
     system.update(DampingType=damping, DampCellsX_glob=[2, 1], DampCellsY_glob=[1, 2], LastTimestep=5)
-    system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
+    system["diagnostics"]["outputs"].extend([
+        {"type": "full3d_all", "timesteps": [2, 4]},
+        {"type": "recovery", "interval": system["LastTimestep"]},
+    ])
     electrons = particles["particles"][0]
     source = copy.deepcopy(electrons["distribution"][0])
     source.update(type="injection", density=0.15,
@@ -77,7 +97,11 @@ def compare_options(binary, output, scheme, damping, mixed):
                  dist_pulse={"type": "gaussian", "mean": [0.03, 0, 0], "sigma": [0, 0, 0]})
     ions = dict(electrons, Name="Ions", Charge=1.0, Mass=1836.0, distribution=[bound])
     particles["particles"].append(ions)
+    return system, particles
 
+
+def compare_options(binary, output, scheme, damping, mixed):
+    system, particles = options_configuration(scheme, damping)
     cpu_rows = compare_runs(binary, output, system, particles, mixed)
     if not any(row["energyDamping"] > 0 for row in cpu_rows):
         raise ValueError("Damping test did not remove energy")

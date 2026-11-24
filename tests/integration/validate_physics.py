@@ -94,12 +94,12 @@ def finite_values(values, label):
     return values
 
 
-def read_field(path):
+def read_field(path, components=3):
     payload = path.read_bytes()
     if len(payload) < 12:
         raise ValueError(f"{path}: missing field header")
     shape = struct.unpack("=3i", payload[:12])
-    count = 3 * math.prod(shape)
+    count = components * math.prod(shape)
     if min(shape) <= 0 or len(payload) != 12 + 8 * count:
         raise ValueError(f"{path}: invalid field dimensions or payload")
     return shape, finite_values(struct.unpack(f"={count}d", payload[12:]), str(path))

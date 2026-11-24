@@ -229,16 +229,17 @@ void Simulation::collect_current(Field3d& J) {
 }
 
 std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config,
-                                             const nlohmann::json& particles_config, int argc, char** argv) {
+                                             const nlohmann::json& particles_config, int argc, char** argv,
+                                             ResidentParticleSnapshots snapshots) {
     RECORD_TIMER;
-    auto scheme_name = get_checked<std::string>(system_config, "Scheme");
+    const std::string scheme_name = get_checked<std::string>(system_config, "Scheme");
 
     std::unique_ptr<Simulation> simulation = nullptr;
 
     if (scheme_name == "ecsim") {
-        simulation = std::make_unique<SimulationEcsim>(system_config, particles_config, argc, argv);
+        simulation = std::make_unique<SimulationEcsim>(system_config, particles_config, argc, argv, snapshots);
     } else if (scheme_name == "ecsim_corr") {
-        simulation = std::make_unique<SimulationEcsimCorr>(system_config, particles_config, argc, argv);
+        simulation = std::make_unique<SimulationEcsimCorr>(system_config, particles_config, argc, argv, snapshots);
     } else if (scheme_name == "symplectic") {
         simulation = std::make_unique<SimulationSymplectic>(system_config, particles_config, argc, argv);
     } else {

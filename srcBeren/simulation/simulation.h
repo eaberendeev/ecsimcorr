@@ -80,6 +80,11 @@ class Simulation {
     CollisionManager collision_manager;
 };
 
-std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config,
-                                             const nlohmann::json& particles_config, int argc, char** argv);
+// OnDemand is for callers that consume particles through configured outputs.
+// EveryStep lets callers inspect host particle bins between simulation steps.
+enum class ResidentParticleSnapshots { EveryStep, OnDemand };
+
+std::unique_ptr<Simulation> build_simulation(
+    const nlohmann::json& system_config, const nlohmann::json& particles_config, int argc, char** argv,
+    ResidentParticleSnapshots snapshots = ResidentParticleSnapshots::EveryStep);
 #endif

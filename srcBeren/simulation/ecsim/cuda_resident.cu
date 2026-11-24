@@ -104,14 +104,8 @@ __global__ void assemble(const ResidentParticle* particles, int count, ResidentG
     double weights[3][8];
     for (int component = 0; component < 3; ++component) {
         for (int node = 0; node < 8; ++node) {
-            int storage = stencil.base + component;
-            double weight = 1.0;
-            for (int axis = 0; axis < 3; ++axis) {
-                const int local = (node >> (2 - axis)) & 1;
-                const int shift = axis == component;
-                storage += (local + shift * stencil.shifted_origin_offset[axis]) * grid.strides[axis];
-                weight *= stencil.weights[shift][axis][local];
-            }
+            double weight;
+            const int storage = point_node<false>(stencil, grid.strides, component, node, weight);
             owners[component][node] = unknown[storage];
             weights[component][node] = weight;
             if (weight != 0.0)
@@ -132,6 +126,34 @@ __global__ void assemble(const ResidentParticle* particles, int count, ResidentG
                     else
                         atomicExch(error, 1);
                 }
+}
+
+__global__ void measure_particles(const ResidentParticle* particles, int count, ResidentGrid grid,
+                                  double kinetic_scale, double macro_charge, const int* storage_owner, double* current,
+                                  Vector3R* kinetic) {
+    using Reduction = cub::BlockReduce<Vector3R, threads>;
+    __shared__ Reduction::TempStorage temp;
+    const int i = thread_index();
+    Vector3R energy;
+    if (i < count) {
+        const ResidentParticle& particle = particles[i];
+        const Vector3R& v = particle.velocity;
+        for (int d = 0; d < 3; ++d) energy[d] = kinetic_scale * v[d] * v[d];
+        if (current != nullptr) {
+            const PointStencil stencil = linear_stencil(particle.position, grid);
+            const Vector3R moment = macro_charge * v;
+            for (int component = 0; component < 3; ++component)
+                for (int node = 0; node < 8; ++node) {
+                    double weight;
+                    const int index = point_node<false>(stencil, grid.strides, component, node, weight);
+                    if (weight != 0.0)
+                        atomicAdd(current + storage_owner[index], weight * moment[component]);
+                }
+        }
+    }
+    const Vector3R total = Reduction(temp).Sum(energy);
+    if (threadIdx.x == 0)
+        for (int d = 0; d < 3; ++d) atomicAdd(&(*kinetic)[d], total[d]);
 }
 
 __device__ int period_index(int logical, int period) {
@@ -557,6 +579,7 @@ struct DeviceSpecies {
           kinetic_scale(0.5 * input.mass * input.weight),
           particles(count),
           current(field_count),
+          kinetic(1),
           reductions(3),
           events(1) {
         particles.upload(input.particles.data());
@@ -570,6 +593,7 @@ struct DeviceSpecies {
     double kinetic_scale;
     DeviceBuffer<ResidentParticle> particles;
     DeviceBuffer<double> current;
+    DeviceBuffer<Vector3R> kinetic;
     DeviceBuffer<double> reductions;
     DeviceBuffer<ResidentWallEvents> events;
 };
@@ -846,10 +870,9 @@ double ResidentState::step(bool correction, ResidentContinuity* continuity) {
     for (const std::unique_ptr<DeviceSpecies>& entry : s.species) {
         DeviceSpecies& sp = *entry;
         sp.events.clear();
-        if (correction) {
-            sp.current.clear();
+        sp.current.clear();
+        if (correction)
             sp.reductions.clear();
-        }
         s.move(sp, sp.charge_to_mass == 0.0 || !correction ? s.dt : 0.5 * s.dt, false, correction);
         s.apply_wall_events(sp);
         if (sp.macro_charge == 0.0 || sp.count == 0)
@@ -917,6 +940,14 @@ double ResidentState::step(bool correction, ResidentContinuity* continuity) {
     s.curl_e->multiply_device(s.combined_e.data(), s.curl.data());
     combine<<<storage_blocks, threads>>>(s.field_count, 1.0, s.b.data(), -0.5 * s.dt, s.curl.data(), s.bn.data());
     apply_field_mask<<<storage_blocks, threads>>>(s.field_count, s.magnetic_scale.data(), nullptr, s.bn.data());
+    for (const std::unique_ptr<DeviceSpecies>& entry : s.species) {
+        DeviceSpecies& sp = *entry;
+        sp.kinetic.clear();
+        if (sp.count != 0)
+            measure_particles<<<blocks(sp.count), threads>>>(
+                sp.particles.data(), sp.count, s.grid, sp.kinetic_scale, sp.macro_charge, s.storage_owner.data(),
+                !correction && sp.macro_charge != 0.0 ? sp.current.data() : nullptr, sp.kinetic.data());
+    }
     check(cudaGetLastError(), "advance resident CUDA fields");
     s.validate_step();
     if (continuity != nullptr)
@@ -947,16 +978,24 @@ void ResidentState::download_energy_response(double* field) {
     s.combined_e.download(field);
 }
 
-void ResidentState::download_species(int species, ResidentParticle* particles, double* current) {
+void ResidentState::download_particles(int species, ResidentParticle* particles) const {
+    const DeviceSpecies& sp = *state_->species.at(species);
+    sp.particles.download(particles, sp.count);
+}
+
+void ResidentState::download_current(int species, double* current) {
     Storage& s = *state_;
     const DeviceSpecies& sp = *s.species.at(species);
-    sp.particles.download(particles, sp.count);
-    if (current != nullptr) {
-        expand_current<<<blocks(s.field_count), threads>>>(
-            s.field_count, s.storage_owner.data(), s.current_scale.data(), sp.current.data(), s.combined_e.data());
-        check(cudaGetLastError(), "snapshot resident CUDA deposited current");
-        s.combined_e.download(current);
-    }
+    expand_current<<<blocks(s.field_count), threads>>>(
+        s.field_count, s.storage_owner.data(), s.current_scale.data(), sp.current.data(), s.combined_e.data());
+    check(cudaGetLastError(), "snapshot resident CUDA deposited current");
+    s.combined_e.download(current);
+}
+
+Vector3R ResidentState::kinetic_components(int species) const {
+    Vector3R kinetic;
+    state_->species.at(species)->kinetic.download(&kinetic);
+    return kinetic;
 }
 
 int ResidentState::particle_count(int species) const {

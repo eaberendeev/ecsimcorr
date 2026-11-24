@@ -5,6 +5,7 @@
 #include "simulation_ecsim_base.h"
 
 #include <algorithm>
+#include <functional>
 #include <iostream>
 #include <map>
 
@@ -68,8 +69,8 @@ std::vector<ecsim_cuda::ResidentWall> resident_walls(const BoundaryConditionHand
 }   // namespace
 
 SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, const nlohmann::json& particles_config,
-                                         int argc, char** argv)
-    : Simulation(system_config, particles_config, argc, argv) {
+                                         int argc, char** argv, ResidentParticleSnapshots snapshots)
+    : Simulation(system_config, particles_config, argc, argv), particle_snapshots_(snapshots) {
 }
 
 bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
@@ -182,20 +183,13 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
     filtered_current_power_ = resident_state_->step(correction, continuity != nullptr ? &norms : nullptr);
     if (continuity != nullptr)
         *continuity = {norms.l2, norms.linf};
-    // Keep a host snapshot for the existing diagnostics and restart formats.
-    // Neither the fields nor the particles are uploaded from these snapshots.
     resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(), fieldEp.data().data(),
                                       fieldJp.data().data());
-    std::vector<ecsim_cuda::ResidentParticle> snapshot;
     for (int i = 0; i < std::ssize(resident_species_); ++i) {
         ParticlesArray& sp = *resident_species_[i];
-        snapshot.resize(resident_state_->particle_count(i));
-        resident_state_->download_species(i, snapshot.data(),
-                                          correction && !sp.is_neutral() ? sp.currentOnGrid.data().data() : nullptr);
-        for (int cell = 0; cell < sp.size(); ++cell)
-            sp(cell).clear();
-        for (const ecsim_cuda::ResidentParticle& particle : snapshot)
-            sp.add_particle(Particle(particle.position, particle.velocity));
+        resident_moments_[sp.name()] = {resident_state_->kinetic_components(i), resident_state_->particle_count(i)};
+        if (correction ? !sp.is_neutral() : sp.charge() != 0.0)
+            resident_state_->download_current(i, sp.currentOnGrid.data().data());
         const ecsim_cuda::ResidentWallEvents events = resident_state_->wall_events(i);
         for (int direction = 0; direction < 6; ++direction)
             if (events.lost[direction] != 0 || events.reflected[direction] != 0) {
@@ -205,10 +199,32 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
                 wall.reflected_count += events.reflected[direction];
             }
     }
+    if (particle_snapshots_ == ResidentParticleSnapshots::EveryStep)
+        synchronize_resident_particles();
     return true;
 #else
     throw std::invalid_argument("BEREN_ECSIM_RESIDENT requires a build with ENABLE_CUDA=ON");
 #endif
+}
+
+void SimulationEcsimBase::synchronize_resident_particles() {
+#ifdef BEREN_ENABLE_CUDA
+    RECORD_TIMER;
+    std::vector<ecsim_cuda::ResidentParticle> snapshot;
+    for (int i = 0; i < std::ssize(resident_species_); ++i) {
+        ParticlesArray& sp = *resident_species_[i];
+        snapshot.resize(resident_state_->particle_count(i));
+        resident_state_->download_particles(i, snapshot.data());
+        for (int cell = 0; cell < sp.size(); ++cell)
+            sp(cell).clear();
+        for (const ecsim_cuda::ResidentParticle& particle : snapshot)
+            sp.add_particle(Particle(particle.position, particle.velocity));
+    }
+#endif
+}
+
+const std::map<std::string, ParticleMoments>* SimulationEcsimBase::resident_moments() const {
+    return resident_state_ ? &resident_moments_ : nullptr;
 }
 
 bool SimulationEcsimBase::download_resident_energy_response([[maybe_unused]] Field3d& response) const {
@@ -346,6 +362,7 @@ void SimulationEcsimBase::init_fields() {
     cuda_response_.reset();
     resident_state_.reset();
     resident_species_.clear();
+    resident_moments_.clear();
     damping_parameters_ = damping_parameters_from_config(system_config);
     {
         MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
@@ -400,11 +417,18 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
     const double dt = dt_;
     for (const Species::value_type& kv : species) {
         ParticlesArray& sp = *kv.second;
-        sp.begin_step();
+        if (resident_state_) {
+            sp.step_state.begin_step(resident_moments_.at(sp.name()).energy());
+            sp.currentOnGrid.setZero();
+        } else {
+            sp.begin_step();
+        }
         std::vector<Particle> injected;
+        const bool append_to_species = !resident_state_ || particle_snapshots_ == ResidentParticleSnapshots::EveryStep;
         sp.step_state.injection_energy =
             inject_particles_step(sp, particle_sources.at(sp.name()).injection, timestep, domain, dt,
-                                  system_config.value("co_locate_species", true), resident_state_ ? &injected : nullptr);
+                                  system_config.value("co_locate_species", true), resident_state_ ? &injected : nullptr,
+                                  append_to_species);
 #ifdef BEREN_ENABLE_CUDA
         if (!injected.empty()) {
             const std::vector<ParticlesArray*>::const_iterator entry =
@@ -443,12 +467,16 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
 
     initialize_diagnostic_outputs();
 
-    prepare_diagnostic_currents();
+    if (!resident_state_)
+        prepare_diagnostic_currents();
     diagnostic_values(*diagnostic_ptr_);
+    std::function<void()> synchronize_particles;
+    if (resident_state_ && particle_snapshots_ == ResidentParticleSnapshots::OnDemand)
+        synchronize_particles = std::bind_front(&SimulationEcsimBase::synchronize_resident_particles, this);
     write_diagnostics(
         timestep, *diagnostic_ptr_,
         {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
-        outputs_);
+        outputs_, synchronize_particles);
 }
 
 void SimulationEcsimBase::initialize_diagnostic_outputs() {

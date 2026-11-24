@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <map>
 #include <type_traits>
@@ -10,7 +11,7 @@
 static_assert(std::is_same_v<decltype(std::declval<ParticlesArray&>().parameters()), const SpeciesParameters&>);
 
 namespace {
-void generation_preserves_sampling_energy_and_rng(int count, bool bound, bool neutral) {
+void generation_preserves_sampling_energy_and_rng(int count, bool bound, bool neutral, bool append_to_species) {
     Domain domain;
     domain.init(Vector3I(4, 4, 4), Vector3R(1, 1, 1));
     ParticlesArray species(check::species("beam", neutral ? 0 : -1, 2, 2, 4), domain);
@@ -20,8 +21,10 @@ void generation_preserves_sampling_energy_and_rng(int count, bool bound, bool ne
                                      std::make_shared<GaussianVelocity>(velocity, Vector3R(0, 0, 0)),
                                      bound ? "injection_bound" : "initial", count, 2, 0.5);
     LehmerEngine space(123), momentum(456);
-    const InjectedParticles injected =
-        add_particles_from_distribution(species, distribution, space, momentum, domain, dt, true);
+    std::vector<Particle> accepted;
+    const InjectedParticles injected = add_particles_from_distribution(
+        species, distribution, space, momentum, domain, dt, true, append_to_species ? nullptr : &accepted,
+        append_to_species);
     std::vector<Vector3R> expected, actual;
     // Independently reconstruct the uniform coordinates from the specified
     // per-particle stream, then apply the boundary-injection drift and clipping.
@@ -42,6 +45,13 @@ void generation_preserves_sampling_energy_and_rng(int count, bool bound, bool ne
             actual.push_back(particle.coord);
             check::vector(particle.velocity, velocity, 0, "prescribed injection velocity");
         }
+    if (!append_to_species) {
+        check::require(actual.empty(), "buffer-only injection does not modify host cells");
+        for (const Particle& particle : accepted) {
+            actual.push_back(particle.coord);
+            check::vector(particle.velocity, velocity, 0, "prescribed buffered injection velocity");
+        }
+    }
     const auto less = [](const Vector3R& a, const Vector3R& b) {
         if (a.x() != b.x())
             return a.x() < b.x();
@@ -235,10 +245,13 @@ int main() {
         for (int count : {31, 15017})
             for (bool bound : {false, true})
                 for (bool neutral : {false, true})
-                    check::scenario(
-                        "Generation: RNG streams, clipping and accepted energy; count=" + std::to_string(count) +
-                            (bound ? " bound" : " initial") + (neutral ? " neutral" : " charged"),
-                        [&] { generation_preserves_sampling_energy_and_rng(count, bound, neutral); });
+                    for (bool append_to_species : {false, true})
+                        check::scenario(
+                            "Generation: RNG streams, clipping and accepted energy; count=" + std::to_string(count) +
+                                (bound ? " bound" : " initial") + (neutral ? " neutral" : " charged") +
+                                (append_to_species ? " cell destination" : " buffer destination"),
+                            std::bind_front(generation_preserves_sampling_energy_and_rng, count, bound, neutral,
+                                            append_to_species));
         check::scenario("Fractional injection: one rate sample per step, accepted count and energy",
                         fractional_injection_matches_rate_and_accepted_particles);
         check::scenario("Species parameters: normalized weight, neutral identity and invalid inputs",

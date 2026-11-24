@@ -167,8 +167,12 @@ supported in these domains. Particle sources
 generate particles on the host and upload the accepted additions to the
 resident populations. On selected ECSIM-Corr steps the GPU deposits both charge
 densities and reduces the full-grid continuity residual to its L2 and Linf
-norms. The other diagnostic and checkpoint writers read host snapshots.
-Cylindrical boundaries, secondary emission and collisions use the hybrid mode.
+norms. Both schemes measure kinetic energy on the GPU. ECSIM deposits its
+diagnostic point current there, while ECSIM-Corr keeps its path current.
+The executable downloads full particle snapshots on steps that request density,
+pressure, energy spectra or recovery. Field and current grids are still copied
+each step for host diagnostics. Cylindrical boundaries, secondary emission and
+collisions use the hybrid mode.
 
 ## Configuration
 

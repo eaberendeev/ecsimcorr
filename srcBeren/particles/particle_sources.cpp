@@ -11,7 +11,9 @@
 
 InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDistribution& dist, LehmerEngine& rng_space,
                                                   LehmerEngine& rng_momentum, const Domain& domain, double dt,
-                                                  bool check_boundaries, std::vector<Particle>* accepted) {
+                                                  bool check_boundaries, std::vector<Particle>* accepted,
+                                                  bool append_to_species) {
+    assert(append_to_species || accepted != nullptr);
     const int count = dist.get_count_to_inject();
     RECORD_TIMER_PARAMS(count);
 
@@ -25,8 +27,8 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
     // small fixed table of cell locks (hash of the cell index): avoids allocating
     // O(domain.total_size()) atomics on every call; collisions only serialize two cells
     constexpr int64_t locksCount = 1 << 16;
-    std::vector<std::atomic<int64_t>> locks(useThreads ? locksCount : 0);
-    if (useThreads) {
+    std::vector<std::atomic<int64_t>> locks(useThreads && append_to_species ? locksCount : 0);
+    if (!locks.empty()) {
 #pragma omp parallel for
         for (int i = 0; i < std::ssize(locks); ++i) {
             locks[i].store(0);
@@ -69,6 +71,8 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
                 if (accepted != nullptr)
                     accepted_by_thread[omp_get_thread_num()].push_back(particle);
 
+                if (!append_to_species)
+                    continue;
                 if (useThreads) {
                     std::atomic<int64_t>& lock =
                         locks[species.get_domain().sind(cell_id.x(), cell_id.y(), cell_id.z()) & (locksCount - 1)];
@@ -126,7 +130,7 @@ double distribute_initial_particles(ParticlesArray& species,
 
 double inject_particles_step(ParticlesArray& species, std::vector<std::unique_ptr<IDistribution>>& distributions,
                              int timestep, const Domain& domain, double dt, bool co_locate_species,
-                             std::vector<Particle>* accepted) {
+                             std::vector<Particle>* accepted, bool append_to_species) {
     RECORD_TIMER;
     if (distributions.empty()) {
         return 0.0;
@@ -143,7 +147,8 @@ double inject_particles_step(ParticlesArray& species, std::vector<std::unique_pt
         // Advance the fractional rate once; count and energy describe the same
         // particles after boundary clipping, including bound-injection drift.
         const InjectedParticles injected =
-            add_particles_from_distribution(species, *dist, randGenSpace, randGenPulse, domain, dt, true, accepted);
+            add_particles_from_distribution(species, *dist, randGenSpace, randGenPulse, domain, dt, true, accepted,
+                                            append_to_species);
         step_count += injected.count;
         step_energy += injected.energy;
     }

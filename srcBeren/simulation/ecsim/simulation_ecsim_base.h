@@ -30,7 +30,7 @@ class ResidentState;
 class SimulationEcsimBase : public Simulation {
    public:
     SimulationEcsimBase(const nlohmann::json& system_config, const nlohmann::json& particles_config, int argc,
-                        char** argv);
+                        char** argv, ResidentParticleSnapshots snapshots = ResidentParticleSnapshots::EveryStep);
     ~SimulationEcsimBase();
     void init_fields() override;
     void prepare_step(const int timestep) override;
@@ -63,6 +63,7 @@ class SimulationEcsimBase : public Simulation {
    protected:
     bool resident_step(bool correction, ChargeContinuityResidual* continuity = nullptr);
     bool download_resident_energy_response(Field3d& response) const;
+    const std::map<std::string, ParticleMoments>* resident_moments() const;
     double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution) const;
     bool push_velocities_on_gpu(ParticlesArray& particles, const Field3d& electric, const Field3d& magnetic,
                                 double* predictor_power = nullptr) const;
@@ -82,6 +83,9 @@ class SimulationEcsimBase : public Simulation {
     std::shared_ptr<ecsim_cuda::FieldSolver> cuda_predictor_;
     std::shared_ptr<ecsim_cuda::ResidentState> resident_state_;
     std::vector<ParticlesArray*> resident_species_;
+    const ResidentParticleSnapshots particle_snapshots_;
+    std::map<std::string, ParticleMoments> resident_moments_;
+    void synchronize_resident_particles();
     double solve_predictor(const Field3d& rhs, Field3d& solution);
     // Initialized with the fields; fixed while stepping and reconstructed on restart.
     DampingParameters damping_parameters_;

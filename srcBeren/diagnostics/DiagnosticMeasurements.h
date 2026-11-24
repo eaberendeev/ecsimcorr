@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -48,6 +49,8 @@ class DiagnosticMeasurements {
     void request_spectrum(const std::string& species);
     void request_total(TotalGridQuantity quantity, const SliceIndices& planes);
     void request_probe(const Vector3R& point, const std::vector<std::string>& species);
+    void request_particle_snapshot();
+    bool requires_particle_snapshot() const;
     void calculate();
 
     const std::array<FieldSlices, 6>& second_moment(const std::string& species) const;
@@ -60,6 +63,7 @@ class DiagnosticMeasurements {
     using Point = std::array<double, 3>;
     DiagnosticSources sources_;
     bool ready_ = false;
+    bool snapshot_requested_ = false;
     std::map<std::string, SliceIndices> moment_requests_;
     std::set<std::string> spectrum_requests_;
     std::set<std::string> density_requests_;
@@ -75,4 +79,5 @@ class DiagnosticMeasurements {
 };
 
 void write_diagnostics(int timestep, const Diagnostics& values, DiagnosticSources sources,
-                       const std::vector<std::unique_ptr<IDiagnosticOutput>>& outputs);
+                       const std::vector<std::unique_ptr<IDiagnosticOutput>>& outputs,
+                       const std::function<void()>& synchronize_particles = {});

@@ -92,5 +92,5 @@ void SimulationEcsim::diagnostic_values(Diagnostics& diagnostic) const {
     if (!download_resident_energy_response(response))
         field_system.prolong(field_system.L * field_system.restrict(fieldE + fieldEn), response);
     measure_ecsim_energy(diagnostic, species, energy_fields(), response, bc_handler.active_range(domain.grid), dt_,
-                         dampingEnergy_, filtered_current_power_);
+                         dampingEnergy_, filtered_current_power_, resident_moments());
 }

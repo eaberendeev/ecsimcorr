@@ -197,5 +197,5 @@ void SimulationEcsimCorr::prepare_diagnostic_currents() {
 void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     diagnostic.charge_continuity = continuity_;
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
-                        filtered_current_power_);
+                        filtered_current_power_, resident_moments());
 }

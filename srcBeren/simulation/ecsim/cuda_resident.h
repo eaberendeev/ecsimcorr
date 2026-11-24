@@ -110,7 +110,9 @@ class ResidentState {
     double apply_damping(double* damped_electric, double* damped_magnetic);
     void download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current);
     void download_energy_response(double* field);
-    void download_species(int species, ResidentParticle* particles, double* current);
+    void download_particles(int species, ResidentParticle* particles) const;
+    void download_current(int species, double* current);
+    Vector3R kinetic_components(int species) const;
     int particle_count(int species) const;
     ResidentWallEvents wall_events(int species) const;
 
