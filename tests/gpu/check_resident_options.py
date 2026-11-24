@@ -1,4 +1,4 @@
-"""Compare periodic CUDA runs with damping and live particle sources to CPU."""
+"""Compare resident CUDA options and their diagnostics with CPU runs."""
 
 import argparse
 import copy
@@ -19,35 +19,20 @@ def energy_rows(directory, steps):
     return rows
 
 
-def compare_options(binary, output, scheme, damping, mixed):
-    system, particles = configuration(scheme, "smoke", "magnetized")
-    system.update(DampingType=damping, DampCellsX_glob=[2, 1], DampCellsY_glob=[1, 2], LastTimestep=5)
-    system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
-    electrons = particles["particles"][0]
-    source = copy.deepcopy(electrons["distribution"][0])
-    source.update(type="injection", density=0.15,
-                  dist_space={"type": "rectangle", "center": [0.52, 0.52, 0.52], "half_length": [0.15] * 3})
-    electrons["distribution"].append(source)
-    bound = copy.deepcopy(source)
-    bound.update(type="injection_bound", density=0.04,
-                 dist_pulse={"type": "gaussian", "mean": [0.03, 0, 0], "sigma": [0, 0, 0]})
-    ions = dict(electrons, Name="Ions", Charge=1.0, Mass=1836.0, distribution=[bound])
-    particles["particles"].append(ions)
+def continuity_rows(directory):
+    lines = (directory / "continuity.txt").read_text().splitlines()
+    if not lines or lines[0].split() != ["Time", "L2", "Linf"]:
+        raise ValueError(f"Missing continuity columns in {directory}")
+    return [tuple(map(float, line.split())) for line in lines[1:]]
 
+
+def compare_runs(binary, output, system, particles, mixed):
     for backend, resident in (("cpu", "0"), ("cuda", "1")):
         with patch.dict(os.environ, {"BEREN_ECSIM_CUDA": "0", "BEREN_ECSIM_RESIDENT": resident}):
             execute(binary, output / backend, system, particles, 2, 120, mixed)
 
     cpu_rows = energy_rows(output / "cpu", system["LastTimestep"])
     gpu_rows = energy_rows(output / "cuda", system["LastTimestep"])
-    if not any(row["energyDamping"] > 0 for row in cpu_rows):
-        raise ValueError("Damping test did not remove energy")
-    if cpu_rows[1]["IonsParticles"] != 0:
-        raise ValueError("Bound injection did not exercise an initially empty device population")
-    for species in ("Electrons", "Ions"):
-        column = species + "Particles"
-        if cpu_rows[-1][column] <= cpu_rows[1][column]:
-            raise ValueError(f"{species} injection did not continue after the first step")
     for cpu_row, gpu_row in zip(cpu_rows, gpu_rows):
         if cpu_row.keys() != gpu_row.keys():
             raise ValueError("Energy diagnostic columns differ")
@@ -63,9 +48,69 @@ def compare_options(binary, output, scheme, damping, mixed):
         errors = component_errors(actual["values"], reference["values"], reference["components"])
         if max(errors) > 1e-9:
             raise ValueError(f"{name}: max absolute state differences {errors}")
+    if system["Scheme"] == "ecsim_corr":
+        cpu_continuity = continuity_rows(output / "cpu")
+        gpu_continuity = continuity_rows(output / "cuda")
+        if len(cpu_continuity) != system["LastTimestep"] or len(gpu_continuity) != len(cpu_continuity):
+            raise ValueError("Incomplete continuity diagnostics")
+        for cpu_row, gpu_row in zip(cpu_continuity, gpu_continuity):
+            if len(cpu_row) != len(gpu_row) or any(
+                    not math.isclose(a, b, rel_tol=1e-8, abs_tol=1e-10)
+                    for a, b in zip(cpu_row, gpu_row)):
+                raise ValueError(f"Continuity differs: CPU {cpu_row}, GPU {gpu_row}")
+    return cpu_rows
+
+
+def compare_options(binary, output, scheme, damping, mixed):
+    system, particles = configuration(scheme, "smoke", "magnetized")
+    system.update(DampingType=damping, DampCellsX_glob=[2, 1], DampCellsY_glob=[1, 2], LastTimestep=5)
+    system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
+    electrons = particles["particles"][0]
+    source = copy.deepcopy(electrons["distribution"][0])
+    source.update(type="injection", density=0.15,
+                  dist_space={"type": "rectangle", "center": [0.52, 0.52, 0.52], "half_length": [0.15] * 3})
+    electrons["distribution"].append(source)
+    bound = copy.deepcopy(source)
+    bound.update(type="injection_bound", density=0.04,
+                 dist_pulse={"type": "gaussian", "mean": [0.03, 0, 0], "sigma": [0, 0, 0]})
+    ions = dict(electrons, Name="Ions", Charge=1.0, Mass=1836.0, distribution=[bound])
+    particles["particles"].append(ions)
+
+    cpu_rows = compare_runs(binary, output, system, particles, mixed)
+    if not any(row["energyDamping"] > 0 for row in cpu_rows):
+        raise ValueError("Damping test did not remove energy")
+    if cpu_rows[1]["IonsParticles"] != 0:
+        raise ValueError("Bound injection did not exercise an initially empty device population")
+    for species in ("Electrons", "Ions"):
+        column = species + "Particles"
+        if cpu_rows[-1][column] <= cpu_rows[1][column]:
+            raise ValueError(f"{species} injection did not continue after the first step")
     if scheme == "ecsim_corr":
         check_continuity(output / "cuda", system["LastTimestep"], system["Dt"])
     print(f"{scheme}/{damping}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+
+
+def er0_configuration(scheme, mode):
+    system, particles = configuration(scheme, "smoke", "magnetized")
+    system["LastTimestep"] = 5
+    system["Boundary_conditions"] = [
+        {"periodic": {"face": "XMIN"}}, {"periodic": {"face": "YMIN"}},
+        {"open": [{"face": "ZMAX"}]},
+        {"er0": {"face": "ZMIN", "mode": mode, "profile": "cosine", "r0": 0.9,
+                 "width": 1.0, "potential_drop": 0.2}},
+    ]
+    system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
+    return system, particles
+
+
+def compare_er0(binary, output, scheme, mode, mixed):
+    system, particles = er0_configuration(scheme, mode)
+    cpu_rows = compare_runs(binary, output, system, particles, mixed)
+    if cpu_rows[-1]["ElectronsParticles"] >= cpu_rows[0]["ElectronsParticles"]:
+        raise ValueError("Er0 fixture did not exercise particle absorption")
+    if not any(row["energyRemovedJWork"] != 0 for row in cpu_rows):
+        raise ValueError("Er0 fixture did not exercise work from the masked predictor current")
+    print(f"{scheme}/er0-{mode}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
 if __name__ == "__main__":
@@ -78,3 +123,7 @@ if __name__ == "__main__":
             for mixed in (False, True):
                 compare_options(args.binary.resolve(), args.output / scheme / damping / str(mixed), scheme, damping,
                                 mixed)
+        for mode in ("overwrite", "solv"):
+            for mixed in (False, True):
+                compare_er0(args.binary.resolve(), args.output / scheme / f"er0-{mode}" / str(mixed),
+                            scheme, mode, mixed)

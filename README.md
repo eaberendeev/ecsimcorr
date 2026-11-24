@@ -160,11 +160,14 @@ the boolean overrides are `BEREN_CUDA_RESPONSE`, `BEREN_CUDA_PARTICLE_PUSH`,
 
 Set `BEREN_ECSIM_RESIDENT=1` to keep the evolving particle populations, fields,
 currents and sparse operators on the GPU between time steps. This mode supports
-both schemes with fully periodic rectangular domains, prescribed electromagnetic
-fields, damping, particle injection and checkpoint/restart. Particle sources
+both schemes with rectangular domains, periodic axes, planar open boundaries,
+electron reflection, and the `er0` overwrite and solve modes. Prescribed
+electromagnetic fields, damping, particle injection and checkpoint/restart are
+supported in these domains. Particle sources
 generate particles on the host and upload the accepted additions to the
 resident populations. The existing diagnostic and checkpoint writers read host
-snapshots. Use the hybrid mode for wall boundaries and collisions.
+snapshots. Cylindrical boundaries, secondary emission and collisions use the
+hybrid mode.
 
 ## Configuration
 

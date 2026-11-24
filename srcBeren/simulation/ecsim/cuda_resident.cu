@@ -1,3 +1,6 @@
+#include <thrust/device_ptr.h>
+#include <thrust/remove.h>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -49,10 +52,10 @@ __device__ PointStencil linear_stencil(const Vector3R& position, const ResidentG
     return stencil;
 }
 
-__device__ Vector3R wrap(Vector3R coord, const ResidentGrid& grid) {
+__device__ Vector3R wrap(Vector3R coord, const ResidentGrid& grid, const Vector3I& periods) {
     for (int axis = 0; axis < 3; ++axis) {
         const double lo = grid.lower[axis], hi = grid.upper[axis];
-        if (coord[axis] >= lo && coord[axis] < hi)
+        if (periods[axis] == 0 || (coord[axis] >= lo && coord[axis] < hi))
             continue;
         const double length = hi - lo;
         coord[axis] = lo + fmod(coord[axis] - lo, length);
@@ -110,7 +113,7 @@ __global__ void assemble(const ResidentParticle* particles, int count, ResidentG
             owners[component][node] = unknown[storage];
             weights[component][node] = weight;
             if (weight != 0.0)
-                atomicAdd(current + owners[component][node], weight * j[component]);
+                atomicAdd(current + storage, weight * j[component]);
         }
     }
     for (int a = 0; a < 3; ++a)
@@ -119,7 +122,7 @@ __global__ void assemble(const ResidentParticle* particles, int count, ResidentG
                 for (int column = 0; column < 8; ++column) {
                     const double value =
                         factor * rotation[a][b_component] * weights[a][row] * weights[b_component][column];
-                    if (value == 0.0)
+                    if (value == 0.0 || owners[a][row] < 0 || owners[b_component][column] < 0)
                         continue;
                     const int p = csr_position(owners[a][row], owners[b_component][column], csr);
                     if (p >= 0)
@@ -130,13 +133,14 @@ __global__ void assemble(const ResidentParticle* particles, int count, ResidentG
 }
 
 __device__ int period_index(int logical, int period) {
+    if (period == 0)
+        return logical + GHOST_CELLS;
     const int value = logical % period;
     return (value < 0 ? value + period : value) + GHOST_CELLS;
 }
 
 __device__ void deposit_path(const Vector3R& start, const Vector3R& end, const ResidentGrid& grid,
-                             const Vector3I& periods, const int* unknown, double macro_charge, double dt,
-                             double* current, int* error) {
+                             const Vector3I& periods, double macro_charge, double dt, double* current, int* error) {
     const Vector3R a = normalized(start, grid), b = normalized(end, grid);
     Vector3I origin;
     double wa[3][4], wb[3][4];
@@ -161,20 +165,137 @@ __device__ void deposit_path(const Vector3R& start, const Vector3R& end, const R
                 Vector3I node;
                 node[t0] = period_index(origin[t0] + i, periods[t0]);
                 node[t1] = period_index(origin[t1] + j, periods[t1]);
+                if (node[t0] < 0 || node[t0] >= grid.size[t0] || node[t1] < 0 || node[t1] >= grid.size[t1])
+                    continue;
                 double value = 0.0;
                 for (int k = 0; k < 3; ++k) {
                     value -= scale * (wb[component][k] - wa[component][k]) * transverse;
                     node[component] = period_index(origin[component] + k, periods[component]);
-                    if (value != 0.0)
-                        atomicAdd(current + unknown[node.dot(grid.strides) + component], value);
+                    if (value != 0.0 && node[component] >= 0 && node[component] < grid.size[component])
+                        atomicAdd(current + node.dot(grid.strides) + component, value);
                 }
             }
     }
 }
 
+__device__ bool outside_plane(Face face, const Vector3R& point, const ResidentGrid& grid, double eps = 0.0) {
+    const int direction = static_cast<int>(face);
+    const int axis = direction / 2;
+    return direction % 2 == 0 ? point[axis] < grid.lower[axis] + eps : point[axis] >= grid.upper[axis] - eps;
+}
+
+__device__ Face first_wall(const Vector3R& start, const Vector3R& end, const ResidentGrid& grid, unsigned wall_mask,
+                           Vector3R& hit) {
+    Face face = Face::UNAVAILABLE;
+    double first = 1.0;
+    for (int direction = 0; direction < 6; ++direction) {
+        if ((wall_mask & (1u << direction)) == 0)
+            continue;
+        const int axis = direction / 2;
+        const bool lower = direction % 2 == 0;
+        const double plane = lower ? grid.lower[axis] : grid.upper[axis];
+        if (lower ? (start[axis] < plane || end[axis] >= plane)
+                  : (start[axis] > plane || end[axis] < plane || end[axis] <= start[axis]))
+            continue;
+        const double t = (plane - start[axis]) / (end[axis] - start[axis]);
+        if (t < first || face == Face::UNAVAILABLE) {
+            first = t;
+            face = static_cast<Face>(direction);
+        }
+    }
+    if (face != Face::UNAVAILABLE) {
+        hit = start + first * (end - start);
+        const int direction = static_cast<int>(face);
+        const int axis = direction / 2;
+        hit[axis] = direction % 2 == 0 ? grid.lower[axis] : grid.upper[axis];
+    }
+    return face;
+}
+
+__device__ const ResidentWall* select_wall(const ResidentWall* walls, int count, Face hit, const Vector3R& end,
+                                           const ResidentGrid& grid) {
+    for (int i = 0; i < count; ++i) {
+        const ResidentWall& wall = walls[i];
+        if (hit != Face::UNAVAILABLE) {
+            if (wall.face == hit)
+                return &wall;
+            continue;
+        }
+        const double eps = wall.reflects_electrons ? 1e-12 : 0.0;
+        if (!outside_plane(wall.face, end, grid, eps))
+            continue;
+        bool other_face = false;
+        if (wall.reflects_electrons)
+            for (int direction = 0; direction < 6; ++direction) {
+                const Face other = static_cast<Face>(direction);
+                other_face |= other != wall.face && outside_plane(other, end, grid, eps);
+            }
+        if (!other_face)
+            return &wall;
+    }
+    return nullptr;
+}
+
+__device__ bool reflects(const ResidentWall& wall, bool electron, double mass, const Vector3R& point,
+                         const Vector3R& velocity, const ResidentGrid& grid) {
+    const double x = point[0] - grid.reflection_center[0];
+    const double y = point[1] - grid.reflection_center[1];
+    return wall.reflects_electrons && electron && x * x + y * y <= wall.radius * wall.radius &&
+           0.5 * mass * velocity[2] * velocity[2] <= wall.energy_threshold;
+}
+
+struct WallTransport {
+    const ResidentWall* walls;
+    int count;
+    unsigned mask;
+    bool electron;
+    bool follow_path;
+    double mass;
+};
+
+__device__ void finish_path(ResidentParticle& particle, const Vector3R& start, const Vector3R& trial,
+                            const ResidentGrid& grid, const Vector3I& periods, const WallTransport& transport,
+                            double macro_charge, double dt, double* current, int* error) {
+    const Vector3R wrapped = wrap(trial, grid, periods);
+    bool inside = true;
+    for (int direction = 0; direction < 6; ++direction)
+        inside &= !outside_plane(static_cast<Face>(direction), wrapped, grid);
+    if (inside) {
+        if (current != nullptr)
+            deposit_path(start, trial, grid, periods, macro_charge, dt, current, error);
+        particle.position = wrapped;
+        return;
+    }
+
+    Vector3R point = trial;
+    const Face hit = transport.follow_path ? first_wall(start, trial, grid, transport.mask, point) : Face::UNAVAILABLE;
+    const ResidentWall* wall = select_wall(transport.walls, transport.count, hit, trial, grid);
+    particle.wall_event = wall != nullptr ? static_cast<int>(wall->face) : -2;
+    particle.reflected =
+        wall != nullptr && reflects(*wall, transport.electron, transport.mass, point, particle.velocity, grid);
+    particle.position = trial;
+    if (particle.reflected) {
+        const double plane = wall->face == Face::ZMIN ? grid.lower[2] : grid.upper[2];
+        particle.position[2] = 2.0 * plane - trial[2];
+    }
+    if (current == nullptr)
+        return;
+    if (hit != Face::UNAVAILABLE && particle.reflected) {
+        deposit_path(start, point, grid, periods, macro_charge, dt, current, error);
+        deposit_path(point, particle.position, grid, periods, macro_charge, dt, current, error);
+        return;
+    }
+    if (hit != Face::UNAVAILABLE) {
+        const int direction = static_cast<int>(hit);
+        const int axis = direction / 2;
+        point[axis] += (direction % 2 == 0 ? -0.5 : 0.5) * grid.cell_size[axis];
+    }
+    deposit_path(start, point, grid, periods, macro_charge, dt, current, error);
+}
+
 __global__ void move_particles(ResidentParticle* particles, int count, ResidentGrid grid, Vector3I periods, double dt,
                                double drift, double qm, double macro_charge, double kinetic_scale,
-                               const double* electric, const double* magnetic, const int* unknown, double* current,
+                               const double* electric, const double* magnetic, WallTransport transport, double* current,
                                double* power_energy, int* error) {
     const int index = thread_index();
     if (index >= count)
@@ -194,11 +315,33 @@ __global__ void move_particles(ResidentParticle* particles, int count, ResidentG
     if (drift != 0.0) {
         const Vector3R start = particle.position;
         const Vector3R end = start + drift * particle.velocity;
-        if (current != nullptr)
-            deposit_path(start, end, grid, periods, unknown, macro_charge, dt, current, error);
-        particle.position = wrap(end, grid);
+        finish_path(particle, start, end, grid, periods, transport, macro_charge, dt, current, error);
     }
 }
+
+__global__ void finish_wall_events(ResidentParticle* particles, int count, double kinetic_scale,
+                                   ResidentWallEvents* events) {
+    const int i = thread_index();
+    if (i >= count || particles[i].wall_event < 0)
+        return;
+    ResidentParticle& particle = particles[i];
+    const int face = particle.wall_event;
+    if (particle.reflected) {
+        particle.velocity[2] = -particle.velocity[2];
+        particle.wall_event = -1;
+        particle.reflected = false;
+        atomicAdd(&events->reflected[face], 1);
+    } else {
+        atomicAdd(&events->lost[face], 1);
+        atomicAdd(&events->lost_energy[face], kinetic_scale * particle.velocity.squaredNorm());
+    }
+}
+
+struct RemovedAtWall {
+    BEREN_HOST_DEVICE bool operator()(const ResidentParticle& particle) const {
+        return particle.wall_event != -1;
+    }
+};
 
 __global__ void combine(int count, double a, const double* x, double b, const double* y, double* out) {
     const int i = thread_index();
@@ -215,8 +358,8 @@ __global__ void damp_fields(int count, const double* damping, double* electric, 
     const double magnetic_before = magnetic[i];
     electric[i] *= factor;
     magnetic[i] *= factor;
-    atomicAdd(energy, 0.5 * (1.0 - factor * factor) *
-                          (electric_before * electric_before + magnetic_before * magnetic_before));
+    atomicAdd(energy,
+              0.5 * (1.0 - factor * factor) * (electric_before * electric_before + magnetic_before * magnetic_before));
 }
 
 __global__ void restrict_field(int count, const int* owner, const double* storage, double* out) {
@@ -225,28 +368,90 @@ __global__ void restrict_field(int count, const int* owner, const double* storag
         out[i] = storage[owner[i]];
 }
 
-__global__ void prolong_field(int count, const int* unknown, const double* compact, double* out) {
+__global__ void expand_energy_response(int count, const int* unknown, const double* response, double* out) {
     const int i = thread_index();
     if (i < count)
-        out[i] = compact[unknown[i]];
+        out[i] = unknown[i] >= 0 ? response[unknown[i]] : 0.0;
 }
 
-__global__ void right_hand_side(int count, const int* owner, const double* electric, const double* curl_magnetic,
-                                const double* current, const double* extra, bool correction, double dt, double* rhs) {
+__global__ void prolong_field(int count, const int* unknown, const double* compact, const double* fixed,
+                              const double* scale, const double* offset, double* out) {
     const int i = thread_index();
     if (i < count) {
-        const int s = owner[i];
-        rhs[i] = electric[s] + dt * (curl_magnetic[s] - current[i]) + (correction ? extra[s] : -extra[i]);
+        const double value = unknown[i] >= 0 ? compact[unknown[i]] : fixed[i];
+        out[i] = scale[i] == 0.0 ? offset[i] : value;
     }
 }
 
-__global__ void work(int count, const int* owner, const double* e, const double* en, const double* external,
-                     const double* current, double* result) {
+__global__ void right_hand_side(int count, const int* unknown, const int* storage_owner, const double* electric,
+                                const double* curl_magnetic, const double* current, const double* current_scale,
+                                const double* extra, bool correction, double dt, double* rhs) {
     const int i = thread_index();
     if (i < count) {
-        const int s = owner[i];
-        atomicAdd(result, (0.5 * (e[s] + en[s]) + external[s]) * current[i]);
+        const double term = correction ? extra[i] : (unknown[i] >= 0 ? -extra[unknown[i]] : 0.0);
+        rhs[i] = electric[i] + dt * (curl_magnetic[i] - current_scale[i] * current[storage_owner[i]]) + term;
     }
+}
+
+__global__ void set_dirichlet(int count, const int* rows, const double* values, double* rhs) {
+    const int i = thread_index();
+    if (i < count)
+        rhs[rows[i]] = values[i];
+}
+
+__global__ void compact_rhs(int count, const int* owner, const double* full, const int* offsets, const int* columns,
+                            const double* values, double* rhs) {
+    const int i = thread_index();
+    if (i >= count)
+        return;
+    double fixed = 0;
+    for (int p = offsets[i]; p < offsets[i + 1]; ++p) fixed += values[p] * full[columns[p]];
+    rhs[i] = full[owner[i]] - fixed;
+}
+
+__global__ void apply_field_mask(int count, const double* scale, const double* offset, double* field) {
+    const int i = thread_index();
+    if (i < count && scale[i] == 0.0)
+        field[i] = offset != nullptr ? offset[i] : 0.0;
+}
+
+__global__ void mask_response(int count, const char* mask, double* response) {
+    const int i = thread_index();
+    if (i < count && mask[i] == 0)
+        response[i] = 0.0;
+}
+
+__global__ void assemble_predictor(int count, const double* fixed, const double* response, double* predictor) {
+    const int i = thread_index();
+    if (i < count)
+        predictor[i] = fixed[i] != 0.0 || fabs(response[i]) > LMAT_VALUE_TOLERANCE ? fixed[i] + response[i] : 0.0;
+}
+
+__global__ void expand_current(int count, const int* storage_owner, const double* scale, const double* current,
+                               double* out) {
+    const int i = thread_index();
+    if (i < count)
+        out[i] = scale[i] * current[storage_owner[i]];
+}
+
+__global__ void filtered_power(int count, const int* storage_owner, const double* port_field, const double* current,
+                               double* result) {
+    const int i = thread_index();
+    if (i < count && storage_owner[i] == i && port_field[i] != 0.0)
+        atomicAdd(result, port_field[i] * current[i]);
+}
+
+__global__ void fold_current(int count, const int* storage_owner, const double* raw, double* current) {
+    const int i = thread_index();
+    if (i < count && raw[i] != 0.0)
+        atomicAdd(current + storage_owner[i], raw[i]);
+}
+
+__global__ void work(int count, const int* storage_owner, const double* e, const double* en, const double* external,
+                     const double* current, const double* scale, double* result) {
+    const int i = thread_index();
+    if (i < count && storage_owner[i] == i)
+        atomicAdd(result, (0.5 * (e[i] + en[i]) + external[i]) * scale[i] * current[i]);
 }
 
 __global__ void rescale(ResidentParticle* particles, int count, double dt, const double* reduced, int* error) {
@@ -277,24 +482,30 @@ int checked_particle_count(std::size_t count) {
 }
 
 struct DeviceSpecies {
-    DeviceSpecies(const ResidentSpeciesInput& input, int unknown_count)
+    DeviceSpecies(const ResidentSpeciesInput& input, int field_count)
         : count(checked_particle_count(input.particles.size())),
+          mass(input.mass),
+          electron(input.reflects_as_electron),
           charge_to_mass(input.charge / input.mass),
           macro_charge(input.charge * input.weight),
           kinetic_scale(0.5 * input.mass * input.weight),
           particles(count),
-          current(unknown_count),
-          reductions(3) {
+          current(field_count),
+          reductions(3),
+          events(1) {
         particles.upload(input.particles.data());
     }
 
     int count;
+    double mass;
+    bool electron;
     double charge_to_mass;
     double macro_charge;
     double kinetic_scale;
     DeviceBuffer<ResidentParticle> particles;
     DeviceBuffer<double> current;
     DeviceBuffer<double> reductions;
+    DeviceBuffer<ResidentWallEvents> events;
 };
 }   // namespace
 
@@ -306,10 +517,27 @@ struct ResidentState::Storage {
           field_count(grid.field_count),
           unknown_count(input.correction.rows),
           nonzeros(input.response_pattern.offsets[unknown_count]),
+          has_nonperiodic(periods[0] == 0 || periods[1] == 0 || periods[2] == 0),
+          wall_count(static_cast<int>(input.walls.size())),
+          dirichlet_count(input.boundary.dirichlet_count),
           owner(unknown_count),
           unknown(field_count),
           csr_offsets(unknown_count + 1),
           csr_columns(nonzeros),
+          storage_owner(field_count),
+          fixed_offsets(unknown_count + 1),
+          fixed_indices(input.boundary.fixed_columns.offsets[unknown_count]),
+          dirichlet_rows(dirichlet_count),
+          fixed_coefficients(fixed_indices.capacity()),
+          dirichlet_values(dirichlet_count),
+          electric_scale(field_count),
+          electric_offset(field_count),
+          magnetic_scale(field_count),
+          current_scale(field_count),
+          port_field(field_count),
+          port_power(1),
+          response_mask(nonzeros),
+          walls(wall_count),
           fixed(nonzeros),
           response(nonzeros),
           predictor_values(nonzeros),
@@ -328,10 +556,12 @@ struct ResidentState::Storage {
           curl(field_count),
           dynamic_term(field_count),
           fixed_term(unknown_count),
+          storage_rhs(field_count),
           rhs(unknown_count),
           guess(unknown_count),
-          current_predicted(unknown_count),
-          current_total(unknown_count),
+          raw_predicted(field_count),
+          current_predicted(field_count),
+          current_total(field_count),
           curl_e(static_matrix(input.curl_e)),
           curl_b(static_matrix(input.curl_b)),
           maxwell(static_matrix(input.maxwell_term)),
@@ -341,6 +571,20 @@ struct ResidentState::Storage {
           response_csr{unknown_count, nonzeros, csr_offsets.data(), csr_columns.data(), response.data()} {
         owner.upload(input.unknown_to_storage);
         unknown.upload(input.storage_to_unknown);
+        storage_owner.upload(input.boundary.storage_owner);
+        fixed_offsets.upload(input.boundary.fixed_columns.offsets);
+        fixed_indices.upload(input.boundary.fixed_columns.columns);
+        fixed_coefficients.upload(input.boundary.fixed_columns.values);
+        dirichlet_rows.upload(input.boundary.dirichlet_rows);
+        dirichlet_values.upload(input.boundary.dirichlet_values);
+        electric_scale.upload(input.boundary.electric_scale);
+        electric_offset.upload(input.boundary.electric_offset);
+        magnetic_scale.upload(input.boundary.magnetic_scale);
+        current_scale.upload(input.boundary.current_scale);
+        port_field.upload(input.boundary.port_field);
+        response_mask.upload(input.boundary.response_mask);
+        walls.upload(input.walls.data());
+        for (const ResidentWall& wall : input.walls) wall_mask |= 1u << static_cast<int>(wall.face);
         csr_offsets.upload(input.response_pattern.offsets);
         csr_columns.upload(input.response_pattern.columns);
         predictor_values.clear();
@@ -358,18 +602,46 @@ struct ResidentState::Storage {
         damping.upload(input.damping);
         species.reserve(initial_species.size());
         for (const ResidentSpeciesInput& input_species : initial_species)
-            species.push_back(std::make_unique<DeviceSpecies>(input_species, unknown_count));
+            species.push_back(std::make_unique<DeviceSpecies>(input_species, field_count));
     }
 
     void move(DeviceSpecies& sp, double drift, bool push, bool deposit) {
         if (sp.count == 0)
             return;
+        const WallTransport transport{
+            walls.data(), wall_count, wall_mask, sp.electron, deposit && sp.charge_to_mass != 0.0, sp.mass};
         move_particles<<<blocks(sp.count), threads>>>(
             sp.particles.data(), sp.count, grid, periods, dt, drift, sp.charge_to_mass, sp.macro_charge,
             sp.kinetic_scale, push && sp.charge_to_mass != 0.0 ? combined_e.data() : nullptr, combined_b.data(),
-            unknown.data(), deposit && sp.macro_charge != 0.0 ? sp.current.data() : nullptr,
+            transport, deposit && sp.macro_charge != 0.0 ? sp.current.data() : nullptr,
             push && deposit ? sp.reductions.data() : nullptr, error.data());
         check(cudaGetLastError(), "advance resident CUDA particles");
+    }
+
+    void apply_wall_events(DeviceSpecies& sp) {
+        if (!has_nonperiodic || sp.count == 0)
+            return;
+        finish_wall_events<<<blocks(sp.count), threads>>>(sp.particles.data(), sp.count, sp.kinetic_scale,
+                                                          sp.events.data());
+        check(cudaGetLastError(), "account for resident CUDA wall events");
+        const thrust::device_ptr<ResidentParticle> first(sp.particles.data());
+        sp.count = static_cast<int>(thrust::remove_if(first, first + sp.count, RemovedAtWall{}) - first);
+    }
+
+    void solve_electric(FieldSolver& solver, const double* current, const double* extra, bool correction, double* out) {
+        right_hand_side<<<blocks(field_count), threads>>>(field_count, unknown.data(), storage_owner.data(), e.data(),
+                                                          curl.data(), current, current_scale.data(), extra, correction,
+                                                          correction ? dt : 0.5 * dt, storage_rhs.data());
+        if (dirichlet_count != 0)
+            set_dirichlet<<<blocks(dirichlet_count), threads>>>(dirichlet_count, dirichlet_rows.data(),
+                                                                dirichlet_values.data(), storage_rhs.data());
+        compact_rhs<<<blocks(unknown_count), threads>>>(unknown_count, owner.data(), storage_rhs.data(),
+                                                        fixed_offsets.data(), fixed_indices.data(),
+                                                        fixed_coefficients.data(), rhs.data());
+        restrict_field<<<blocks(unknown_count), threads>>>(unknown_count, owner.data(), e.data(), guess.data());
+        solver.solve_device(rhs.data(), guess.data(), SLE_SOLVER_MAX_ITERATIONS, SLE_SOLVER_TOLERANCE);
+        prolong_field<<<blocks(field_count), threads>>>(field_count, unknown.data(), guess.data(), storage_rhs.data(),
+                                                        electric_scale.data(), electric_offset.data(), out);
     }
 
     void validate_step() const {
@@ -387,12 +659,21 @@ struct ResidentState::Storage {
     const Vector3I periods;
     const double dt;
     const int field_count, unknown_count, nonzeros;
+    const bool has_nonperiodic;
+    const int wall_count, dirichlet_count;
+    unsigned wall_mask = 0;
     DeviceBuffer<int> owner, unknown, csr_offsets, csr_columns;
+    DeviceBuffer<int> storage_owner, fixed_offsets, fixed_indices, dirichlet_rows;
+    DeviceBuffer<double> fixed_coefficients, dirichlet_values;
+    DeviceBuffer<double> electric_scale, electric_offset, magnetic_scale, current_scale, port_field, port_power;
+    DeviceBuffer<char> response_mask;
+    DeviceBuffer<ResidentWall> walls;
     DeviceBuffer<double> fixed, response, predictor_values;
     DeviceBuffer<int> error;
     DeviceBuffer<double> e, en, b, bn, ep;
     DeviceBuffer<double> external_e, external_b, damping, damping_energy, combined_e, combined_b;
-    DeviceBuffer<double> curl, dynamic_term, fixed_term, rhs, guess, current_predicted, current_total;
+    DeviceBuffer<double> curl, dynamic_term, fixed_term, storage_rhs, rhs, guess;
+    DeviceBuffer<double> raw_predicted, current_predicted, current_total;
     std::unique_ptr<FieldSolver> curl_e, curl_b, maxwell, corrector;
     DeviceCsr response_csr;
     std::unique_ptr<FieldSolver> response_operator, predictor;
@@ -432,7 +713,7 @@ double ResidentState::apply_damping(double* damped_electric, double* damped_magn
     Storage& s = *state_;
     s.damping_energy.clear();
     damp_fields<<<blocks(s.field_count), threads>>>(s.field_count, s.damping.data(), s.e.data(), s.b.data(),
-                                                   s.damping_energy.data());
+                                                    s.damping_energy.data());
     check(cudaGetLastError(), "damp resident CUDA fields");
     double loss = 0.0;
     s.damping_energy.download(&loss);
@@ -441,43 +722,47 @@ double ResidentState::apply_damping(double* damped_electric, double* damped_magn
     return loss;
 }
 
-void ResidentState::step(bool correction) {
+double ResidentState::step(bool correction) {
     Storage& s = *state_;
     const unsigned storage_blocks = blocks(s.field_count), field_blocks = blocks(s.unknown_count);
     s.error.clear();
     s.response.clear();
+    s.raw_predicted.clear();
     s.current_predicted.clear();
+    s.port_power.clear();
     combine<<<storage_blocks, threads>>>(s.field_count, 1.0, s.b.data(), 1.0, s.external_b.data(), s.combined_b.data());
     for (const std::unique_ptr<DeviceSpecies>& entry : s.species) {
         DeviceSpecies& sp = *entry;
+        sp.events.clear();
         if (correction) {
             sp.current.clear();
             sp.reductions.clear();
         }
         s.move(sp, sp.charge_to_mass == 0.0 || !correction ? s.dt : 0.5 * s.dt, false, correction);
+        s.apply_wall_events(sp);
         if (sp.macro_charge == 0.0 || sp.count == 0)
             continue;
         assemble<<<blocks(sp.count), threads>>>(sp.particles.data(), sp.count, s.grid, s.combined_b.data(),
                                                 s.unknown.data(), 0.5 * sp.charge_to_mass * s.dt, 0.5 * s.dt,
                                                 sp.macro_charge, s.response_csr, s.response.data(),
-                                                s.current_predicted.data(), s.error.data());
+                                                s.raw_predicted.data(), s.error.data());
         check(cudaGetLastError(), "assemble resident CUDA response");
     }
 
     // I-M and the response share one immutable CSR pattern. The numeric values
     // of both the predictor matrix and the right-hand side stay on the device.
-    combine<<<blocks(s.nonzeros), threads>>>(s.nonzeros, 1.0, s.fixed.data(), 1.0, s.response.data(),
-                                             s.predictor_values.data());
+    filtered_power<<<storage_blocks, threads>>>(s.field_count, s.storage_owner.data(), s.port_field.data(),
+                                                s.raw_predicted.data(), s.port_power.data());
+    fold_current<<<storage_blocks, threads>>>(s.field_count, s.storage_owner.data(), s.raw_predicted.data(),
+                                              s.current_predicted.data());
+    mask_response<<<blocks(s.nonzeros), threads>>>(s.nonzeros, s.response_mask.data(), s.response.data());
+    assemble_predictor<<<blocks(s.nonzeros), threads>>>(s.nonzeros, s.fixed.data(), s.response.data(),
+                                                        s.predictor_values.data());
     restrict_field<<<field_blocks, threads>>>(s.unknown_count, s.owner.data(), s.external_e.data(), s.guess.data());
     s.response_operator->multiply_device(s.guess.data(), s.fixed_term.data());
     s.curl_b->multiply_device(s.b.data(), s.curl.data());
-    right_hand_side<<<field_blocks, threads>>>(s.unknown_count, s.owner.data(), s.e.data(), s.curl.data(),
-                                               s.current_predicted.data(), s.fixed_term.data(), false, 0.5 * s.dt,
-                                               s.rhs.data());
-    restrict_field<<<field_blocks, threads>>>(s.unknown_count, s.owner.data(), s.e.data(), s.guess.data());
     s.predictor->update_device_values();
-    s.predictor->solve_device(s.rhs.data(), s.guess.data(), SLE_SOLVER_MAX_ITERATIONS, SLE_SOLVER_TOLERANCE);
-    prolong_field<<<storage_blocks, threads>>>(s.field_count, s.unknown.data(), s.guess.data(), s.ep.data());
+    s.solve_electric(*s.predictor, s.current_predicted.data(), s.fixed_term.data(), false, s.ep.data());
     combine<<<storage_blocks, threads>>>(s.field_count, 1.0, s.ep.data(), 1.0, s.external_e.data(),
                                          s.combined_e.data());
 
@@ -488,53 +773,66 @@ void ResidentState::step(bool correction) {
             if (sp.charge_to_mass == 0.0)
                 continue;
             s.move(sp, 0.5 * s.dt, true, true);
-            combine<<<field_blocks, threads>>>(s.unknown_count, 1.0, s.current_total.data(), 1.0, sp.current.data(),
-                                               s.current_total.data());
+            combine<<<storage_blocks, threads>>>(s.field_count, 1.0, s.current_total.data(), 1.0, sp.current.data(),
+                                                 s.current_total.data());
         }
         s.maxwell->multiply_device(s.e.data(), s.dynamic_term.data());
-        right_hand_side<<<field_blocks, threads>>>(s.unknown_count, s.owner.data(), s.e.data(), s.curl.data(),
-                                                   s.current_total.data(), s.dynamic_term.data(), true, s.dt,
-                                                   s.rhs.data());
-        restrict_field<<<field_blocks, threads>>>(s.unknown_count, s.owner.data(), s.e.data(), s.guess.data());
-        s.corrector->solve_device(s.rhs.data(), s.guess.data(), SLE_SOLVER_MAX_ITERATIONS, SLE_SOLVER_TOLERANCE);
-        prolong_field<<<storage_blocks, threads>>>(s.field_count, s.unknown.data(), s.guess.data(), s.en.data());
+        s.solve_electric(*s.corrector, s.current_total.data(), s.dynamic_term.data(), true, s.en.data());
         for (const std::unique_ptr<DeviceSpecies>& entry : s.species) {
             DeviceSpecies& sp = *entry;
-            if (sp.macro_charge == 0.0 || sp.count == 0)
-                continue;
-            work<<<field_blocks, threads>>>(s.unknown_count, s.owner.data(), s.e.data(), s.en.data(),
-                                            s.external_e.data(), sp.current.data(), sp.reductions.data() + 2);
-            rescale<<<blocks(sp.count), threads>>>(sp.particles.data(), sp.count, s.dt, sp.reductions.data(),
-                                                   s.error.data());
+            if (sp.macro_charge != 0.0 && sp.count != 0) {
+                work<<<storage_blocks, threads>>>(s.field_count, s.storage_owner.data(), s.e.data(), s.en.data(),
+                                                  s.external_e.data(), sp.current.data(), s.current_scale.data(),
+                                                  sp.reductions.data() + 2);
+                rescale<<<blocks(sp.count), threads>>>(sp.particles.data(), sp.count, s.dt, sp.reductions.data(),
+                                                       s.error.data());
+            }
+            if (sp.charge_to_mass != 0.0)
+                s.apply_wall_events(sp);
         }
     } else {
         for (const std::unique_ptr<DeviceSpecies>& entry : s.species) s.move(*entry, 0.0, true, false);
         combine<<<storage_blocks, threads>>>(s.field_count, 2.0, s.ep.data(), -1.0, s.e.data(), s.en.data());
+        apply_field_mask<<<storage_blocks, threads>>>(s.field_count, s.electric_scale.data(), s.electric_offset.data(),
+                                                      s.en.data());
     }
 
     combine<<<storage_blocks, threads>>>(s.field_count, 1.0, s.e.data(), 1.0, s.en.data(), s.combined_e.data());
+    if (!correction) {
+        restrict_field<<<field_blocks, threads>>>(s.unknown_count, s.owner.data(), s.combined_e.data(), s.guess.data());
+        s.response_operator->multiply_device(s.guess.data(), s.fixed_term.data());
+    }
     s.curl_e->multiply_device(s.combined_e.data(), s.curl.data());
     combine<<<storage_blocks, threads>>>(s.field_count, 1.0, s.b.data(), -0.5 * s.dt, s.curl.data(), s.bn.data());
+    apply_field_mask<<<storage_blocks, threads>>>(s.field_count, s.magnetic_scale.data(), nullptr, s.bn.data());
     check(cudaGetLastError(), "advance resident CUDA fields");
     s.validate_step();
     check(cudaMemcpy(s.e.data(), s.en.data(), std::size_t(s.field_count) * sizeof(double), cudaMemcpyDeviceToDevice),
           "advance resident electric field level");
     check(cudaMemcpy(s.b.data(), s.bn.data(), std::size_t(s.field_count) * sizeof(double), cudaMemcpyDeviceToDevice),
           "advance resident magnetic field level");
+    double filtered = 0;
+    s.port_power.download(&filtered);
+    return filtered;
 }
 
-void ResidentState::download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current,
-                                    double* response) {
+void ResidentState::download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current) {
     Storage& s = *state_;
     s.e.download(electric);
     s.b.download(magnetic);
     s.ep.download(predictor);
-    prolong_field<<<blocks(s.field_count), threads>>>(s.field_count, s.unknown.data(), s.current_predicted.data(),
-                                                      s.combined_e.data());
+    expand_current<<<blocks(s.field_count), threads>>>(s.field_count, s.storage_owner.data(), s.current_scale.data(),
+                                                       s.current_predicted.data(), s.combined_e.data());
     check(cudaGetLastError(), "snapshot resident CUDA predictor current");
     s.combined_e.download(predicted_current);
-    if (response != nullptr)
-        s.response.download(response);
+}
+
+void ResidentState::download_energy_response(double* field) {
+    Storage& s = *state_;
+    expand_energy_response<<<blocks(s.field_count), threads>>>(s.field_count, s.unknown.data(), s.fixed_term.data(),
+                                                               s.combined_e.data());
+    check(cudaGetLastError(), "snapshot resident CUDA energy response");
+    s.combined_e.download(field);
 }
 
 void ResidentState::download_species(int species, ResidentParticle* particles, double* current) {
@@ -542,10 +840,21 @@ void ResidentState::download_species(int species, ResidentParticle* particles, d
     const DeviceSpecies& sp = *s.species.at(species);
     sp.particles.download(particles, sp.count);
     if (current != nullptr) {
-        prolong_field<<<blocks(s.field_count), threads>>>(s.field_count, s.unknown.data(), sp.current.data(),
-                                                          s.combined_e.data());
+        expand_current<<<blocks(s.field_count), threads>>>(
+            s.field_count, s.storage_owner.data(), s.current_scale.data(), sp.current.data(), s.combined_e.data());
         check(cudaGetLastError(), "snapshot resident CUDA deposited current");
         s.combined_e.download(current);
     }
+}
+
+int ResidentState::particle_count(int species) const {
+    return state_->species.at(species)->count;
+}
+
+ResidentWallEvents ResidentState::wall_events(int species) const {
+    ResidentWallEvents events{};
+    if (state_->has_nonperiodic)
+        state_->species.at(species)->events.download(&events);
+    return events;
 }
 }   // namespace ecsim_cuda

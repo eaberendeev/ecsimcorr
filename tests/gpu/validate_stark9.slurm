@@ -28,7 +28,8 @@ BEREN_CUDA_RESPONSE=1 BEREN_CUDA_RESPONSE_WMMA=0 ctest --test-dir "$build" --out
     -R '^(lmat2_assembly|kernel_invariants|operator_invariants)$'
 BEREN_ECSIM_CUDA=1 BEREN_CUDA_RESPONSE_WMMA=1 ctest --test-dir "$build" --output-on-failure \
     -R '^(lmat2_assembly|kernel_invariants|operator_invariants|simulation_scenarios|simulation_invariants|wall_scenarios|reflected_current|simulation_restart|collision_configuration|ecsim_cuda_field_solver)$'
-BEREN_ECSIM_RESIDENT=1 ctest --test-dir "$build" --output-on-failure -R '^simulation_restart$'
+BEREN_ECSIM_RESIDENT=1 ctest --test-dir "$build" --output-on-failure \
+    -R '^(simulation_restart|simulation_scenarios|wall_scenarios)$'
 
 for precision in fp64 mixed; do
     precision_args=()

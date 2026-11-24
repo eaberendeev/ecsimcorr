@@ -150,8 +150,8 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     if (check_continuity)
         charge_before = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
     if (resident_step(true)) {
+        collect_current(fieldJe);
         if (check_continuity) {
-            collect_current(fieldJe);
             const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
             continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
         }

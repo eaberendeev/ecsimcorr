@@ -5,13 +5,16 @@
 #include <vector>
 
 #include "core/vector3.h"
+#include "grid/geometry.h"
 
 namespace ecsim_cuda {
 struct ResidentGrid {
     Vector3I strides;
+    Vector3I size;
     Vector3R cell_size;
     Vector3R lower;
     Vector3R upper;
+    Vector3R reflection_center;
     int field_count;
 };
 
@@ -25,13 +28,43 @@ struct HostCsr {
 struct ResidentParticle {
     Vector3R position;
     Vector3R velocity;
+    int wall_event = -1;
+    bool reflected = false;
 };
 
 struct ResidentSpeciesInput {
     double charge;
     double mass;
     double weight;
+    bool reflects_as_electron;
     std::vector<ResidentParticle> particles;
+};
+
+struct ResidentWall {
+    Face face;
+    bool reflects_electrons;
+    double radius;
+    double energy_threshold;
+};
+
+struct ResidentBoundaryFields {
+    const int* storage_owner;
+    const double* electric_scale;
+    const double* electric_offset;
+    const double* magnetic_scale;
+    const double* current_scale;
+    const double* port_field;
+    const int* dirichlet_rows;
+    const double* dirichlet_values;
+    int dirichlet_count;
+    const char* response_mask;
+    HostCsr fixed_columns;
+};
+
+struct ResidentWallEvents {
+    double lost_energy[6];
+    int lost[6];
+    int reflected[6];
 };
 
 struct ResidentInput {
@@ -54,6 +87,8 @@ struct ResidentInput {
     const double* imposed_electric;
     const double* imposed_magnetic;
     const double* damping;
+    ResidentBoundaryFields boundary;
+    std::vector<ResidentWall> walls;
 };
 
 class ResidentState {
@@ -63,12 +98,14 @@ class ResidentState {
     ResidentState(const ResidentState&) = delete;
     ResidentState& operator=(const ResidentState&) = delete;
 
-    void step(bool correction);
+    double step(bool correction);
     void append_particles(int species, const std::vector<ResidentParticle>& particles);
     double apply_damping(double* damped_electric, double* damped_magnetic);
-    void download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current,
-                         double* response);
+    void download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current);
+    void download_energy_response(double* field);
     void download_species(int species, ResidentParticle* particles, double* current);
+    int particle_count(int species) const;
+    ResidentWallEvents wall_events(int species) const;
 
    private:
     struct Storage;

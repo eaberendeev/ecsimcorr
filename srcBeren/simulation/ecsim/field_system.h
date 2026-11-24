@@ -32,13 +32,18 @@ struct EcsimFieldSystem {
 
     std::vector<int> unknown_index;   // stored E component -> unknown, -1 if fixed
     std::vector<int> storage_index;   // unknown -> stored E component of the owner
+    static std::vector<int> periodic_storage_owners(const Domain& domain, const FieldBoundaryConditions& boundaries);
+    const Operator& fixed_columns() const {
+        return fixed_columns_;
+    }
 
     Operator M;    // -dt^2/4 curlB curlE on storage, for right-hand sides
     Operator IM;   // I-M on the unknowns, prescribed electric rows pinned to identity
     // Sum of species responses on the unknowns, cleared before each predictor
     // assembly. Its pattern is that of I-M, united with the couplings of one particle
-    // in the rows near the covered cells (cover_cells()). All matrices are
-    // reconstructed on restart, never checkpointed.
+    // in the rows near the covered cells (cover_cells()). Resident CUDA uses
+    // this host pattern and keeps its numeric response on the device.
+    // All matrices are reconstructed on restart, never checkpointed.
     Operator L;
     // Positions of the cell-block couplings in the rows of L.
     ecsim_response::ResponseLayout response_layout;

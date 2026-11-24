@@ -118,7 +118,7 @@ struct Vector3 {
         };
     }
 
-    Vector3 operator-(const Vector3& other) const {
+    BEREN_HOST_DEVICE Vector3 operator-(const Vector3& other) const {
         return Vector3{
             data[0] - other[0],
             data[1] - other[1],
