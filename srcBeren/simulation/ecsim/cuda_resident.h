@@ -53,6 +53,7 @@ struct ResidentInput {
     const double* magnetic;
     const double* imposed_electric;
     const double* imposed_magnetic;
+    const double* damping;
 };
 
 class ResidentState {
@@ -63,6 +64,8 @@ class ResidentState {
     ResidentState& operator=(const ResidentState&) = delete;
 
     void step(bool correction);
+    void append_particles(int species, const std::vector<ResidentParticle>& particles);
+    double apply_damping(double* damped_electric, double* damped_magnetic);
     void download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current,
                          double* response);
     void download_species(int species, ResidentParticle* particles, double* current);

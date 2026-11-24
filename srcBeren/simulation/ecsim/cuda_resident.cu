@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -204,6 +206,19 @@ __global__ void combine(int count, double a, const double* x, double b, const do
         out[i] = a * x[i] + b * y[i];
 }
 
+__global__ void damp_fields(int count, const double* damping, double* electric, double* magnetic, double* energy) {
+    const int i = thread_index();
+    if (i >= count || damping[i] == 1.0)
+        return;
+    const double factor = damping[i];
+    const double electric_before = electric[i];
+    const double magnetic_before = magnetic[i];
+    electric[i] *= factor;
+    magnetic[i] *= factor;
+    atomicAdd(energy, 0.5 * (1.0 - factor * factor) *
+                          (electric_before * electric_before + magnetic_before * magnetic_before));
+}
+
 __global__ void restrict_field(int count, const int* owner, const double* storage, double* out) {
     const int i = thread_index();
     if (i < count)
@@ -253,9 +268,17 @@ std::unique_ptr<FieldSolver> static_matrix(const HostCsr& csr) {
 }   // namespace
 
 namespace {
+constexpr int max_resident_particles = std::numeric_limits<int>::max() / threads * threads;
+
+int checked_particle_count(std::size_t count) {
+    if (count > max_resident_particles)
+        throw std::length_error("Resident CUDA species exceeds the particle index range");
+    return static_cast<int>(count);
+}
+
 struct DeviceSpecies {
     DeviceSpecies(const ResidentSpeciesInput& input, int unknown_count)
-        : count(input.particles.size()),
+        : count(checked_particle_count(input.particles.size())),
           charge_to_mass(input.charge / input.mass),
           macro_charge(input.charge * input.weight),
           kinetic_scale(0.5 * input.mass * input.weight),
@@ -298,6 +321,8 @@ struct ResidentState::Storage {
           ep(field_count),
           external_e(field_count),
           external_b(field_count),
+          damping(input.damping != nullptr ? field_count : 0),
+          damping_energy(input.damping != nullptr ? 1 : 0),
           combined_e(field_count),
           combined_b(field_count),
           curl(field_count),
@@ -330,6 +355,7 @@ struct ResidentState::Storage {
         b.upload(input.magnetic);
         external_e.upload(input.imposed_electric);
         external_b.upload(input.imposed_magnetic);
+        damping.upload(input.damping);
         species.reserve(initial_species.size());
         for (const ResidentSpeciesInput& input_species : initial_species)
             species.push_back(std::make_unique<DeviceSpecies>(input_species, unknown_count));
@@ -365,7 +391,7 @@ struct ResidentState::Storage {
     DeviceBuffer<double> fixed, response, predictor_values;
     DeviceBuffer<int> error;
     DeviceBuffer<double> e, en, b, bn, ep;
-    DeviceBuffer<double> external_e, external_b, combined_e, combined_b;
+    DeviceBuffer<double> external_e, external_b, damping, damping_energy, combined_e, combined_b;
     DeviceBuffer<double> curl, dynamic_term, fixed_term, rhs, guess, current_predicted, current_total;
     std::unique_ptr<FieldSolver> curl_e, curl_b, maxwell, corrector;
     DeviceCsr response_csr;
@@ -378,6 +404,42 @@ ResidentState::ResidentState(const ResidentInput& input, const std::vector<Resid
 }
 
 ResidentState::~ResidentState() = default;
+
+void ResidentState::append_particles(int species, const std::vector<ResidentParticle>& particles) {
+    if (particles.empty())
+        return;
+    DeviceSpecies& sp = *state_->species.at(species);
+    if (particles.size() > static_cast<std::size_t>(max_resident_particles - sp.count))
+        throw std::length_error("Resident CUDA species exceeds the particle index range");
+    const int new_count = sp.count + static_cast<int>(particles.size());
+    if (static_cast<std::size_t>(new_count) > sp.particles.capacity()) {
+        const std::size_t capacity = std::min<std::size_t>(
+            max_resident_particles, std::max<std::size_t>(new_count, sp.particles.capacity() * 2));
+        DeviceBuffer<ResidentParticle> next(capacity);
+        if (sp.count != 0)
+            check(cudaMemcpy(next.data(), sp.particles.data(), std::size_t(sp.count) * sizeof(ResidentParticle),
+                             cudaMemcpyDeviceToDevice),
+                  "grow resident CUDA population");
+        sp.particles.swap(next);
+    }
+    check(cudaMemcpy(sp.particles.data() + sp.count, particles.data(), particles.size() * sizeof(ResidentParticle),
+                     cudaMemcpyHostToDevice),
+          "upload newly injected resident CUDA particles");
+    sp.count = new_count;
+}
+
+double ResidentState::apply_damping(double* damped_electric, double* damped_magnetic) {
+    Storage& s = *state_;
+    s.damping_energy.clear();
+    damp_fields<<<blocks(s.field_count), threads>>>(s.field_count, s.damping.data(), s.e.data(), s.b.data(),
+                                                   s.damping_energy.data());
+    check(cudaGetLastError(), "damp resident CUDA fields");
+    double loss = 0.0;
+    s.damping_energy.download(&loss);
+    s.e.download(damped_electric);
+    s.b.download(damped_magnetic);
+    return loss;
+}
 
 void ResidentState::step(bool correction) {
     Storage& s = *state_;
@@ -478,7 +540,7 @@ void ResidentState::download_fields(double* electric, double* magnetic, double* 
 void ResidentState::download_species(int species, ResidentParticle* particles, double* current) {
     Storage& s = *state_;
     const DeviceSpecies& sp = *s.species.at(species);
-    sp.particles.download(particles);
+    sp.particles.download(particles, sp.count);
     if (current != nullptr) {
         prolong_field<<<blocks(s.field_count), threads>>>(s.field_count, s.unknown.data(), sp.current.data(),
                                                           s.combined_e.data());

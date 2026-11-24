@@ -45,3 +45,5 @@ for precision in fp64 mixed; do
         --output "$artifacts/resident-$precision" --reference "$artifacts/reference-$precision" \
         --reference-atol 1e-12 --reference-rtol 1e-9
 done
+
+python3 tests/gpu/check_resident_options.py --binary "$build/beren3d" --output "$artifacts/resident-options"

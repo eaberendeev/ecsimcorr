@@ -35,6 +35,11 @@ bool uses_cuda_field_solver() {
     return enabled;
 }
 
+bool uses_resident_cuda() {
+    const static bool enabled = envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false);
+    return enabled;
+}
+
 #ifdef BEREN_ENABLE_CUDA
 ecsim_cuda::HostCsr host_csr(const Operator& matrix) {
     return {static_cast<int>(matrix.rows()), matrix.outerIndexPtr(), matrix.innerIndexPtr(), matrix.valuePtr()};
@@ -48,8 +53,7 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
 }
 
 bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
-    const static bool enabled = envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false);
-    if (!enabled)
+    if (!uses_resident_cuda())
         return false;
 #ifdef BEREN_ENABLE_CUDA
     RECORD_TIMER;
@@ -60,11 +64,8 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
         for (const nlohmann::json& condition : system_config.at("Boundary_conditions"))
             if (condition.size() != 1 || !condition.contains("periodic"))
                 throw std::invalid_argument("Resident CUDA currently supports periodic boundary conditions only");
-        if (domain.geom.use_cylinder || damping_parameters_.type != DampingType::None || collision_manager.enabled())
-            throw std::invalid_argument("Resident CUDA currently requires rectangular geometry without damping or collisions");
-        for (const Species::value_type& entry : species)
-            if (!particle_sources.at(entry.first).injection.empty())
-                throw std::invalid_argument("Resident CUDA currently supports initial particle populations only");
+        if (domain.geom.use_cylinder || collision_manager.enabled())
+            throw std::invalid_argument("Resident CUDA currently requires rectangular geometry without collisions");
 #if defined(SET_PARTICLE_IDS) || defined(PARTICLE_MASS) || defined(PARTICLE_MPW)
         throw std::invalid_argument("Resident CUDA currently supports the default particle layout");
 #endif
@@ -88,6 +89,13 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
         }
         const std::vector<int>& positions = field_system.predictor_fixed_positions();
         const std::vector<double>& values = field_system.predictor_fixed_values();
+        Field3d damping;
+        if (damping_parameters_.type != DampingType::None) {
+            damping.resize(domain.size(), 3);
+            damping.data().setOnes();
+            Field3d magnetic_damping = damping;
+            damping_fields(damping, magnetic_damping, domain, damping_parameters_);
+        }
         const ecsim_cuda::ResidentGrid grid{ecsim_cuda::vector_field_strides(domain.grid), domain.cell_size(),
                                             domain.geom.box_min, domain.geom.box_max, fieldE.capacity()};
         const ecsim_cuda::ResidentInput input{
@@ -95,10 +103,13 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
             host_csr(stencils.curlB), host_csr(field_system.M), host_csr(field_system.IM), host_csr(field_system.L),
             field_system.unknown_index.data(), field_system.storage_index.data(), positions.data(), values.data(),
             static_cast<int>(positions.size()), fieldE.data().data(), fieldB.data().data(),
-            fieldE_external.data().data(), fieldBInit.data().data()};
+            fieldE_external.data().data(), fieldBInit.data().data(),
+            damping_parameters_.type == DampingType::None ? nullptr : damping.data().data()};
         resident_state_ = std::make_shared<ecsim_cuda::ResidentState>(input, input_species);
     }
 
+    if (damping_parameters_.type != DampingType::None)
+        dampingEnergy_ = resident_state_->apply_damping(fieldE.data().data(), fieldB.data().data());
     resident_state_->step(correction);
     // Keep a host snapshot for the existing diagnostics and restart formats.
     // Neither the fields nor the particles are uploaded from these snapshots.
@@ -298,15 +309,29 @@ void SimulationEcsimBase::init_fields() {
 void SimulationEcsimBase::prepare_step(const int timestep) {
     RECORD_TIMER;
     const double dt = dt_;
-    for (auto& kv : species) {
+    for (const Species::value_type& kv : species) {
         ParticlesArray& sp = *kv.second;
         sp.begin_step();
+        std::vector<Particle> injected;
         sp.step_state.injection_energy =
             inject_particles_step(sp, particle_sources.at(sp.name()).injection, timestep, domain, dt,
-                                  system_config.value("co_locate_species", true));
+                                  system_config.value("co_locate_species", true), resident_state_ ? &injected : nullptr);
+#ifdef BEREN_ENABLE_CUDA
+        if (!injected.empty()) {
+            const std::vector<ParticlesArray*>::const_iterator entry =
+                std::find(resident_species_.cbegin(), resident_species_.cend(), &sp);
+            assert(entry != resident_species_.cend());
+            const int index = static_cast<int>(entry - resident_species_.cbegin());
+            std::vector<ecsim_cuda::ResidentParticle> upload;
+            upload.reserve(injected.size());
+            for (const Particle& particle : injected)
+                upload.push_back({particle.coord, particle.velocity});
+            resident_state_->append_particles(index, upload);
+        }
+#endif
     }
 
-    dampingEnergy_ = damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
+    dampingEnergy_ = uses_resident_cuda() ? 0.0 : damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
     fieldE = fieldEn;
     fieldB = fieldBn;
     fieldJp.setZero();

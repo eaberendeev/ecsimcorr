@@ -1,0 +1,80 @@
+"""Compare periodic CUDA runs with damping and live particle sources to CPU."""
+
+import argparse
+import copy
+import math
+import os
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from validate_physics import check_continuity, component_errors, configuration, execute, parse_energy_file, state_arrays
+
+
+def energy_rows(directory, steps):
+    rows, error = parse_energy_file(directory)
+    if error or len(rows) != steps + 1:
+        raise ValueError(error or f"Incomplete energy diagnostics in {directory}")
+    return rows
+
+
+def compare_options(binary, output, scheme, damping, mixed):
+    system, particles = configuration(scheme, "smoke", "magnetized")
+    system.update(DampingType=damping, DampCellsX_glob=[2, 1], DampCellsY_glob=[1, 2], LastTimestep=5)
+    system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
+    electrons = particles["particles"][0]
+    source = copy.deepcopy(electrons["distribution"][0])
+    source.update(type="injection", density=0.15,
+                  dist_space={"type": "rectangle", "center": [0.52, 0.52, 0.52], "half_length": [0.15] * 3})
+    electrons["distribution"].append(source)
+    bound = copy.deepcopy(source)
+    bound.update(type="injection_bound", density=0.04,
+                 dist_pulse={"type": "gaussian", "mean": [0.03, 0, 0], "sigma": [0, 0, 0]})
+    ions = dict(electrons, Name="Ions", Charge=1.0, Mass=1836.0, distribution=[bound])
+    particles["particles"].append(ions)
+
+    for backend, resident in (("cpu", "0"), ("cuda", "1")):
+        with patch.dict(os.environ, {"BEREN_ECSIM_CUDA": "0", "BEREN_ECSIM_RESIDENT": resident}):
+            execute(binary, output / backend, system, particles, 2, 120, mixed)
+
+    cpu_rows = energy_rows(output / "cpu", system["LastTimestep"])
+    gpu_rows = energy_rows(output / "cuda", system["LastTimestep"])
+    if not any(row["energyDamping"] > 0 for row in cpu_rows):
+        raise ValueError("Damping test did not remove energy")
+    if cpu_rows[1]["IonsParticles"] != 0:
+        raise ValueError("Bound injection did not exercise an initially empty device population")
+    for species in ("Electrons", "Ions"):
+        column = species + "Particles"
+        if cpu_rows[-1][column] <= cpu_rows[1][column]:
+            raise ValueError(f"{species} injection did not continue after the first step")
+    for cpu_row, gpu_row in zip(cpu_rows, gpu_rows):
+        if cpu_row.keys() != gpu_row.keys():
+            raise ValueError("Energy diagnostic columns differ")
+        for key, value in cpu_row.items():
+            if not math.isclose(value, gpu_row[key], rel_tol=1e-8, abs_tol=1e-10):
+                raise ValueError(f"{key}: CPU {value}, GPU {gpu_row[key]}")
+    cpu_state = state_arrays(output / "cpu", particles)
+    gpu_state = state_arrays(output / "cuda", particles)
+    for name, reference in cpu_state.items():
+        actual = gpu_state[name]
+        if reference["shape"] != actual["shape"]:
+            raise ValueError(f"{name} shape differs")
+        errors = component_errors(actual["values"], reference["values"], reference["components"])
+        if max(errors) > 1e-9:
+            raise ValueError(f"{name}: max absolute state differences {errors}")
+    if scheme == "ecsim_corr":
+        check_continuity(output / "cuda", system["LastTimestep"], system["Dt"])
+    print(f"{scheme}/{damping}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    for scheme in ("ecsim", "ecsim_corr"):
+        for damping in ("Rectangle", "CircleXY"):
+            for mixed in (False, True):
+                compare_options(args.binary.resolve(), args.output / scheme / damping / str(mixed), scheme, damping,
+                                mixed)

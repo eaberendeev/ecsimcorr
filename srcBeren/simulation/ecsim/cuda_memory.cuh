@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace ecsim_cuda {
 inline void check(cudaError_t status, const char* operation) {
@@ -29,6 +30,15 @@ class DeviceBuffer {
         return data_;
     }
 
+    std::size_t capacity() const {
+        return count_;
+    }
+
+    void swap(DeviceBuffer& other) noexcept {
+        std::swap(data_, other.data_);
+        std::swap(count_, other.count_);
+    }
+
     void reserve(std::size_t count) {
         if (count <= count_)
             return;
@@ -50,8 +60,12 @@ class DeviceBuffer {
     }
 
     void download(T* host) const {
-        if (count_ != 0)
-            check(cudaMemcpy(host, data_, count_ * sizeof(T), cudaMemcpyDeviceToHost), "download CUDA buffer");
+        download(host, count_);
+    }
+
+    void download(T* host, std::size_t count) const {
+        if (count != 0)
+            check(cudaMemcpy(host, data_, count * sizeof(T), cudaMemcpyDeviceToHost), "download CUDA buffer");
     }
 
     void clear() {
