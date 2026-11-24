@@ -146,17 +146,16 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     // No density grid is allocated on unchecked steps.
     continuity_.reset();
     const bool check_continuity = charge_continuity_requested(timestep);
+    ChargeContinuityResidual resident_norms{};
+    if (resident_step(true, check_continuity ? &resident_norms : nullptr)) {
+        collect_current(fieldJe);
+        if (check_continuity)
+            continuity_ = resident_norms;
+        return;
+    }
     std::optional<Field3d> charge_before;
     if (check_continuity)
         charge_before = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
-    if (resident_step(true)) {
-        collect_current(fieldJe);
-        if (check_continuity) {
-            const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
-            continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
-        }
-        return;
-    }
     advance_neutral_particles(dt);
 
     drift_half_step_and_assemble_response();

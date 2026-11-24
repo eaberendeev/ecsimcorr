@@ -53,6 +53,7 @@ struct ResidentBoundaryFields {
     const double* electric_offset;
     const double* magnetic_scale;
     const double* current_scale;
+    const double* density_scale;
     const double* port_field;
     const int* dirichlet_rows;
     const double* dirichlet_values;
@@ -67,6 +68,11 @@ struct ResidentWallEvents {
     int reflected[6];
 };
 
+struct ResidentContinuity {
+    double l2;
+    double linf;
+};
+
 struct ResidentInput {
     Vector3I periods;
     ResidentGrid grid;
@@ -74,6 +80,7 @@ struct ResidentInput {
     bool mixed_precision;
     HostCsr curl_e;
     HostCsr curl_b;
+    HostCsr divergence;
     HostCsr maxwell_term;
     HostCsr correction;
     HostCsr response_pattern;
@@ -98,7 +105,7 @@ class ResidentState {
     ResidentState(const ResidentState&) = delete;
     ResidentState& operator=(const ResidentState&) = delete;
 
-    double step(bool correction);
+    double step(bool correction, ResidentContinuity* continuity);
     void append_particles(int species, const std::vector<ResidentParticle>& particles);
     double apply_damping(double* damped_electric, double* damped_magnetic);
     void download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current);

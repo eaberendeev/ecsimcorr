@@ -165,9 +165,10 @@ electron reflection, and the `er0` overwrite and solve modes. Prescribed
 electromagnetic fields, damping, particle injection and checkpoint/restart are
 supported in these domains. Particle sources
 generate particles on the host and upload the accepted additions to the
-resident populations. The existing diagnostic and checkpoint writers read host
-snapshots. Cylindrical boundaries, secondary emission and collisions use the
-hybrid mode.
+resident populations. On selected ECSIM-Corr steps the GPU deposits both charge
+densities and reduces the full-grid continuity residual to its L2 and Linf
+norms. The other diagnostic and checkpoint writers read host snapshots.
+Cylindrical boundaries, secondary emission and collisions use the hybrid mode.
 
 ## Configuration
 

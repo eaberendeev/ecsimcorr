@@ -72,7 +72,8 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
     : Simulation(system_config, particles_config, argc, argv) {
 }
 
-bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
+bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
+                                        [[maybe_unused]] ChargeContinuityResidual* continuity) {
     if (!uses_resident_cuda())
         return false;
 #ifdef BEREN_ENABLE_CUDA
@@ -115,18 +116,22 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
         }
         Field3d electric_scale(domain.size(), 3), electric_offset(domain.size(), 3);
         Field3d magnetic_scale(domain.size(), 3), current_scale(domain.size(), 3);
+        Field3d density_scale(domain.size(), 1);
         electric_offset.setZero();
         electric_scale.data().setOnes();
         magnetic_scale.data().setOnes();
         current_scale.data().setOnes();
+        density_scale.data().setOnes();
         bc_handler.apply_to_fields(electric_offset, FieldType::ELECTRIC, domain);
         bc_handler.apply_to_fields(electric_scale, FieldType::ELECTRIC, domain);
         bc_handler.apply_to_fields(magnetic_scale, FieldType::MAGNETIC, domain);
         bc_handler.apply_to_fields(current_scale, FieldType::CURRENT, domain);
+        bc_handler.apply_to_fields(density_scale, FieldType::DENSITY, domain);
         for (int i = 0; i < fieldE.capacity(); ++i) {
             electric_scale[i] = electric_scale[i] != electric_offset[i];
             current_scale[i] = current_scale[i] != 0.0;
         }
+        for (int i = 0; i < density_scale.capacity(); ++i) density_scale[i] = density_scale[i] != 0.0;
         Operator mask = field_system.L;
         std::fill_n(mask.valuePtr(), mask.nonZeros(), 1.0);
         bc_handler.apply_to_operator(mask, domain, field_system.storage_index);
@@ -154,12 +159,15 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
         const std::vector<int> storage_owners = EcsimFieldSystem::periodic_storage_owners(domain, bc_handler);
         const ecsim_cuda::ResidentBoundaryFields boundary{
             storage_owners.data(), electric_scale.data().data(), electric_offset.data().data(),
-            magnetic_scale.data().data(), current_scale.data().data(), fieldE0.data().data(), dirichlet_rows.data(),
+            magnetic_scale.data().data(), current_scale.data().data(), density_scale.data().data(),
+            fieldE0.data().data(), dirichlet_rows.data(),
             dirichlet_values.data(), static_cast<int>(dirichlet_rows.size()), response_mask.data(),
             host_csr(field_system.fixed_columns())};
         const ecsim_cuda::ResidentInput input{
             periods, grid, dt_, envOptions::useMixedPrecision(), host_csr(stencils.curlE),
-            host_csr(stencils.curlB), host_csr(field_system.M), host_csr(field_system.IM), host_csr(field_system.L),
+            host_csr(stencils.curlB), correction ? host_csr(stencils.divE) : ecsim_cuda::HostCsr{},
+            host_csr(field_system.M), host_csr(field_system.IM),
+            host_csr(field_system.L),
             field_system.unknown_index.data(), field_system.storage_index.data(), positions.data(), values.data(),
             static_cast<int>(positions.size()), fieldE.data().data(), fieldB.data().data(),
             fieldE_external.data().data(), fieldBInit.data().data(),
@@ -170,7 +178,10 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction) {
 
     if (damping_parameters_.type != DampingType::None)
         dampingEnergy_ = resident_state_->apply_damping(fieldE.data().data(), fieldB.data().data());
-    filtered_current_power_ = resident_state_->step(correction);
+    ecsim_cuda::ResidentContinuity norms;
+    filtered_current_power_ = resident_state_->step(correction, continuity != nullptr ? &norms : nullptr);
+    if (continuity != nullptr)
+        *continuity = {norms.l2, norms.linf};
     // Keep a host snapshot for the existing diagnostics and restart formats.
     // Neither the fields nor the particles are uploaded from these snapshots.
     resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(), fieldEp.data().data(),

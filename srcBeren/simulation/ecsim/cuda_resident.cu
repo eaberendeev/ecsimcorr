@@ -1,8 +1,10 @@
+#include <cub/block/block_reduce.cuh>
 #include <thrust/device_ptr.h>
 #include <thrust/remove.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -137,6 +139,70 @@ __device__ int period_index(int logical, int period) {
         return logical + GHOST_CELLS;
     const int value = logical % period;
     return (value < 0 ? value + period : value) + GHOST_CELLS;
+}
+
+__global__ void deposit_charge(const ResidentParticle* particles, int count, ResidentGrid grid, Vector3I periods,
+                               double macro_charge, double* density) {
+    const int i = thread_index();
+    if (i >= count)
+        return;
+    const Vector3R coord = normalized(particles[i].position, grid);
+    int nodes[3][4];
+    double weights[3][4];
+    for (int axis = 0; axis < 3; ++axis) {
+        const int origin = static_cast<int>(floor(coord[axis])) - 1;
+        for (int k = 0; k < 4; ++k) {
+            nodes[axis][k] = period_index(origin + k, periods[axis]);
+            weights[axis][k] = Shape2(double(origin + k) - coord[axis]);
+            if (nodes[axis][k] < 0 || nodes[axis][k] >= grid.size[axis])
+                weights[axis][k] = 0.0;
+        }
+    }
+    for (int x = 0; x < 4; ++x)
+        for (int y = 0; y < 4; ++y)
+            for (int z = 0; z < 4; ++z) {
+                const double value = macro_charge * weights[0][x] * weights[1][y] * weights[2][z];
+                if (value != 0.0) {
+                    const Vector3I node(nodes[0][x], nodes[1][y], nodes[2][z]);
+                    atomicAdd(density + node.dot(grid.strides) / 3, value);
+                }
+            }
+}
+
+// The CPU diagnostic includes periodic aliases and all halo rows.
+struct ContinuityReduction {
+    double square_sum;
+    unsigned long long max_bits;
+};
+
+struct CombineContinuity {
+    __device__ ContinuityReduction operator()(ContinuityReduction left, ContinuityReduction right) const {
+        return {left.square_sum + right.square_sum, left.max_bits > right.max_bits ? left.max_bits : right.max_bits};
+    }
+};
+
+__global__ void reduce_continuity(DeviceCsr divergence, const int* storage_owner, const double* density_scale,
+                                  const double* current_scale, const double* before, const double* after,
+                                  const double* current, double inv_dt, ContinuityReduction* result) {
+    using Reduction = cub::BlockReduce<ContinuityReduction, threads>;
+    __shared__ Reduction::TempStorage temp;
+    const int i = thread_index();
+    ContinuityReduction contribution{};
+    if (i < divergence.rows) {
+        const int owner = storage_owner[3 * i] / 3;
+        double div = 0.0;
+        for (int p = divergence.offsets[i]; p < divergence.offsets[i + 1]; ++p) {
+            const int column = divergence.columns[p];
+            div += divergence.values[p] * (current_scale[column] * current[storage_owner[column]]);
+        }
+        const double residual = density_scale[i] * (after[owner] - before[owner]) * inv_dt + div;
+        contribution = {residual * residual, static_cast<unsigned long long>(__double_as_longlong(fabs(residual)))};
+    }
+    const ContinuityReduction total = Reduction(temp).Reduce(contribution, CombineContinuity{});
+    if (threadIdx.x == 0) {
+        atomicAdd(&result->square_sum, total.square_sum);
+        atomicMax(&result->max_bits, total.max_bits);
+    }
 }
 
 __device__ void deposit_path(const Vector3R& start, const Vector3R& end, const ResidentGrid& grid,
@@ -562,13 +628,19 @@ struct ResidentState::Storage {
           raw_predicted(field_count),
           current_predicted(field_count),
           current_total(field_count),
+          divergence_offsets(input.divergence.rows == 0 ? 0 : input.divergence.rows + 1),
+          divergence_columns(input.divergence.rows == 0 ? 0 : input.divergence.offsets[input.divergence.rows]),
+          divergence_values(divergence_columns.capacity()),
+          density_scale(input.divergence.rows),
           curl_e(static_matrix(input.curl_e)),
           curl_b(static_matrix(input.curl_b)),
           maxwell(static_matrix(input.maxwell_term)),
           corrector(std::make_unique<FieldSolver>(input.correction.rows, input.correction.offsets,
                                                   input.correction.columns, input.correction.values,
                                                   input.mixed_precision)),
-          response_csr{unknown_count, nonzeros, csr_offsets.data(), csr_columns.data(), response.data()} {
+          response_csr{unknown_count, nonzeros, csr_offsets.data(), csr_columns.data(), response.data()},
+          divergence_csr{input.divergence.rows, static_cast<int>(divergence_columns.capacity()),
+                         divergence_offsets.data(), divergence_columns.data(), divergence_values.data()} {
         owner.upload(input.unknown_to_storage);
         unknown.upload(input.storage_to_unknown);
         storage_owner.upload(input.boundary.storage_owner);
@@ -581,6 +653,10 @@ struct ResidentState::Storage {
         electric_offset.upload(input.boundary.electric_offset);
         magnetic_scale.upload(input.boundary.magnetic_scale);
         current_scale.upload(input.boundary.current_scale);
+        density_scale.upload(input.boundary.density_scale);
+        divergence_offsets.upload(input.divergence.offsets);
+        divergence_columns.upload(input.divergence.columns);
+        divergence_values.upload(input.divergence.values);
         port_field.upload(input.boundary.port_field);
         response_mask.upload(input.boundary.response_mask);
         walls.upload(input.walls.data());
@@ -603,6 +679,37 @@ struct ResidentState::Storage {
         species.reserve(initial_species.size());
         for (const ResidentSpeciesInput& input_species : initial_species)
             species.push_back(std::make_unique<DeviceSpecies>(input_species, field_count));
+    }
+
+    void measure_charge(DeviceBuffer<double>& density) {
+        density.reserve(divergence_csr.rows);
+        density.clear();
+        for (const std::unique_ptr<DeviceSpecies>& entry : species) {
+            const DeviceSpecies& sp = *entry;
+            if (sp.macro_charge != 0.0 && sp.count != 0)
+                deposit_charge<<<blocks(sp.count), threads>>>(sp.particles.data(), sp.count, grid, periods,
+                                                              sp.macro_charge, density.data());
+        }
+        check(cudaGetLastError(), "deposit resident CUDA charge density");
+    }
+
+    ResidentContinuity measure_continuity() {
+        measure_charge(charge_after);
+        continuity_result.reserve(1);
+        continuity_result.clear();
+        reduce_continuity<<<blocks(divergence_csr.rows), threads>>>(
+            divergence_csr, storage_owner.data(), density_scale.data(), current_scale.data(), charge_before.data(),
+            charge_after.data(), current_total.data(), 1.0 / dt, continuity_result.data());
+        check(cudaGetLastError(), "reduce resident CUDA charge continuity residual");
+        ContinuityReduction result{};
+        continuity_result.download(&result);
+        double maximum = 0.0;
+        static_assert(sizeof(maximum) == sizeof(result.max_bits));
+        std::memcpy(&maximum, &result.max_bits, sizeof(maximum));
+        const double norm = std::sqrt(result.square_sum);
+        if (!std::isfinite(norm) || !std::isfinite(maximum))
+            throw std::runtime_error("Nonfinite resident CUDA charge continuity norm");
+        return {norm, maximum};
     }
 
     void move(DeviceSpecies& sp, double drift, bool push, bool deposit) {
@@ -674,8 +781,11 @@ struct ResidentState::Storage {
     DeviceBuffer<double> external_e, external_b, damping, damping_energy, combined_e, combined_b;
     DeviceBuffer<double> curl, dynamic_term, fixed_term, storage_rhs, rhs, guess;
     DeviceBuffer<double> raw_predicted, current_predicted, current_total;
+    DeviceBuffer<int> divergence_offsets, divergence_columns;
+    DeviceBuffer<double> divergence_values, density_scale, charge_before, charge_after;
+    DeviceBuffer<ContinuityReduction> continuity_result;
     std::unique_ptr<FieldSolver> curl_e, curl_b, maxwell, corrector;
-    DeviceCsr response_csr;
+    DeviceCsr response_csr, divergence_csr;
     std::unique_ptr<FieldSolver> response_operator, predictor;
     std::vector<std::unique_ptr<DeviceSpecies>> species;
 };
@@ -722,7 +832,7 @@ double ResidentState::apply_damping(double* damped_electric, double* damped_magn
     return loss;
 }
 
-double ResidentState::step(bool correction) {
+double ResidentState::step(bool correction, ResidentContinuity* continuity) {
     Storage& s = *state_;
     const unsigned storage_blocks = blocks(s.field_count), field_blocks = blocks(s.unknown_count);
     s.error.clear();
@@ -730,6 +840,8 @@ double ResidentState::step(bool correction) {
     s.raw_predicted.clear();
     s.current_predicted.clear();
     s.port_power.clear();
+    if (continuity != nullptr)
+        s.measure_charge(s.charge_before);
     combine<<<storage_blocks, threads>>>(s.field_count, 1.0, s.b.data(), 1.0, s.external_b.data(), s.combined_b.data());
     for (const std::unique_ptr<DeviceSpecies>& entry : s.species) {
         DeviceSpecies& sp = *entry;
@@ -807,10 +919,10 @@ double ResidentState::step(bool correction) {
     apply_field_mask<<<storage_blocks, threads>>>(s.field_count, s.magnetic_scale.data(), nullptr, s.bn.data());
     check(cudaGetLastError(), "advance resident CUDA fields");
     s.validate_step();
-    check(cudaMemcpy(s.e.data(), s.en.data(), std::size_t(s.field_count) * sizeof(double), cudaMemcpyDeviceToDevice),
-          "advance resident electric field level");
-    check(cudaMemcpy(s.b.data(), s.bn.data(), std::size_t(s.field_count) * sizeof(double), cudaMemcpyDeviceToDevice),
-          "advance resident magnetic field level");
+    if (continuity != nullptr)
+        *continuity = s.measure_continuity();
+    s.e.swap(s.en);
+    s.b.swap(s.bn);
     double filtered = 0;
     s.port_power.download(&filtered);
     return filtered;

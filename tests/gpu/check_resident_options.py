@@ -48,13 +48,15 @@ def compare_runs(binary, output, system, particles, mixed):
         errors = component_errors(actual["values"], reference["values"], reference["components"])
         if max(errors) > 1e-9:
             raise ValueError(f"{name}: max absolute state differences {errors}")
-    if system["Scheme"] == "ecsim_corr":
+    for continuity in (entry for entry in system["diagnostics"]["outputs"] if entry["type"] == "charge_continuity"):
         cpu_continuity = continuity_rows(output / "cpu")
         gpu_continuity = continuity_rows(output / "cuda")
-        if len(cpu_continuity) != system["LastTimestep"] or len(gpu_continuity) != len(cpu_continuity):
+        interval = continuity["interval"]
+        expected_times = [step * system["Dt"] for step in range(interval, system["LastTimestep"] + 1, interval)]
+        if len(cpu_continuity) != len(expected_times) or len(gpu_continuity) != len(expected_times):
             raise ValueError("Incomplete continuity diagnostics")
-        for cpu_row, gpu_row in zip(cpu_continuity, gpu_continuity):
-            if len(cpu_row) != len(gpu_row) or any(
+        for time, cpu_row, gpu_row in zip(expected_times, cpu_continuity, gpu_continuity):
+            if len(cpu_row) != 3 or len(gpu_row) != 3 or not math.isclose(cpu_row[0], time) or any(
                     not math.isclose(a, b, rel_tol=1e-8, abs_tol=1e-10)
                     for a, b in zip(cpu_row, gpu_row)):
                 raise ValueError(f"Continuity differs: CPU {cpu_row}, GPU {gpu_row}")
@@ -100,6 +102,9 @@ def er0_configuration(scheme, mode):
                  "width": 1.0, "potential_drop": 0.2}},
     ]
     system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
+    for entry in system["diagnostics"]["outputs"]:
+        if entry["type"] == "charge_continuity":
+            entry["interval"] = 2
     return system, particles
 
 
