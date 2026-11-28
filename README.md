@@ -151,6 +151,7 @@ Configure simulation parameters by editing **`gen_config.py`** directly. This fi
 | `Dt`, `MaxTime`, `Tau` | Time step, duration, injection timescale |
 | `Scheme_name` | `"ecsim"` or `"ecsim_corr"` |
 | `CorrectorPasses` | `ecsim_corr` only: extra velocity pushes per step (default `0`). Use `1` when `Omega_e * Dt > 0.3`; see [the wave tests](tests/integration/wave_cases/README.md) |
+| `EnergyCorrection` | ECSIM-Corr JSON option. `global` is the default. Experimental `local` uses each particle’s trajectory work. |
 | `Boundary_conditions` | Open, periodic, reflecting, secondary emission |
 | `ExternalFieldB` | Uniform B-field + coil configuration |
 | `CylinderDomain` | Optional cylindrical boundary in XY |
@@ -300,6 +301,15 @@ trajectory current: `(rho_after - rho_before)/dt + div J`. It does not use the p
 `continuity.txt` contains `Time L2 Linf`, including ghosts as in the former logged norm. Step 0 has no
 completed transport interval and produces no row. ECSIM point current cannot supply this discrete
 trajectory check, so that scheme rejects the entry. After restart, endpoints are measured afresh.
+
+In ECSIM-Corr the field solve uses the full trajectory current at an absorbing
+wall. The work up to impact contributes to the lost particle energy. The signed
+work of the charge transfer after impact is written as `energyWallTransfer` and
+is included in `energyResidualDiscrete`. The remaining work defect is applied
+to the surviving species with `EnergyCorrection: "global"`, or to individual
+particles with `"local"`. Local correction keeps the Boris velocity direction
+and reports unapplied work in `energyLocalWorkResidual`, including when the
+target kinetic energy is negative. It requires an extra pass over the particles.
 
 **Default config** (matches original hardcoded behavior):
 

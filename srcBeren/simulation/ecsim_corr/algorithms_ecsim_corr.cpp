@@ -21,21 +21,21 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 
     const double corrected_field_power = dot_product_sum(fieldEp_corr_full, currentOnGrid, irange);
 
+    rescale_kinetic_energy(sort, dt * (corrected_field_power - predictor_power));
+}
+
+void SimulationEcsimCorr::rescale_kinetic_energy(ParticlesArray& sort, double correction) {
     const double energyK = sort.get_kinetic_energy();
     if (energyK <= 0.0)
         return;
-    // K' is the kinetic energy after the Boris predictor, including particles
-    // whose saved wall fate has not yet been applied. Both P values are powers
-    // in code energy/time units: P_corr = <(E^n+E^{n+1})/2 + E_ext, J_Esirkepov>,
-    // P_pred = sum(q*mpw*(v^n+v')/2 . E_predictor). Scaling v' by lambda gives
-    // K_scaled = K' + dt*(P_corr-P_pred), hence lambda^2 = 1+dt*(P_corr-P_pred)/K'.
-    // This is the discrete scheme correction; no port-work term is added.
-    const double lambda = std::sqrt(1 + dt * (corrected_field_power - predictor_power) / energyK);
+    const double lambda = std::sqrt(1 + correction / energyK);
     if (!std::isfinite(lambda) || lambda <= 0.0)
         throw std::runtime_error("Invalid velocity correction factor for " + sort.name() +
                                  ": lambda=" + std::to_string(lambda));
 
     LOG_STEP("  lambda " << sort.name() << "=" << lambda << "\n");
+    if (lambda == 1)
+        return;
 
     int64_t totalParticles = 0;
     timer::FlatTimer timerWrap("OMP section wrap");
@@ -43,12 +43,10 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
     {
         timer::FlatTimer timerOMP("OMP section", sort.size());
 #pragma omp for schedule(dynamic, sort.omp_granularity())
-        for (auto pk = 0; pk < sort.size(); ++pk) {
+        for (int pk = 0; pk < sort.size(); ++pk) {
             std::vector<Particle>& currVec = sort(pk);
             totalParticles += currVec.size();
-            for (auto& particle : currVec) {
-                particle.velocity = lambda * particle.velocity;
-            }
+            for (Particle& particle : currVec) particle.velocity = lambda * particle.velocity;
         }
 
         timerOMP.m = sizeof(double) * 3 * totalParticles;

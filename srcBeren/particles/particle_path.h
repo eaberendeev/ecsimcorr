@@ -30,6 +30,18 @@ struct BoundaryCrossing {
     ParticleFate fate = ParticleFate::Unhandled;
 };
 
+// Current path of one particle: start -> turn, then turn -> end for a reflected
+// leg or for the absorption tail beyond the wall (tail: turn is the hit).
+// reflected and tail are mutually exclusive: a particle is either reflected
+// from the wall or absorbed.
+struct ParticleCurrentPath {
+    Vector3R turn;
+    Vector3R end;
+    BoundaryCrossing crossing;
+    bool reflected = false;
+    bool tail = false;
+};
+
 // Sparse snapshots: only particles touching a wall consume entries. Each deposit
 // thread owns its vector; lookup happens after the deposit's OpenMP barrier.
 // sort_for_lookup() must be called once before the first find() of a step; it
@@ -44,6 +56,8 @@ class ParticleBoundaryEvents {
     struct Entry {
         const Particle* particle;
         ParticleFateResult fate;
+        Vector3R start;
+        ParticleCurrentPath path;
     };
 
     std::vector<std::vector<Entry>> threads_;
@@ -53,7 +67,27 @@ class ParticleBoundaryEvents {
     }
 
     void record(const Particle& p, ParticleFateResult fate) {
-        threads_[omp_get_thread_num()].push_back({&p, fate});
+        threads_[omp_get_thread_num()].push_back({&p, fate, p.coord, {}});
+    }
+
+    void record_path(const Particle& trial, const Vector3R& start, const ParticleCurrentPath& path) {
+        threads_[omp_get_thread_num()].push_back({&trial, {path.crossing.fate, path.crossing.face}, start, path});
+    }
+
+    bool has_absorbed_path() const {
+        for (const std::vector<Entry>& entries : threads_)
+            for (const Entry& entry : entries)
+                if (entry.path.crossing.fate == ParticleFate::Removed)
+                    return true;
+        return false;
+    }
+
+    template <typename Visitor>
+    void for_each_absorbed_path(const Visitor& visitor) const {
+        for (const std::vector<Entry>& entries : threads_)
+            for (const Entry& entry : entries)
+                if (entry.path.crossing.fate == ParticleFate::Removed)
+                    visitor(*entry.particle, entry.start, entry.path);
     }
 
     void sort_for_lookup() {
@@ -335,18 +369,6 @@ inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3
     }
     return {};
 }
-
-// Current path of one particle: start -> turn, then turn -> end for a reflected
-// leg or for the absorption tail beyond the cylinder (tail: turn is the hit).
-// reflected and tail are mutually exclusive: a particle is either reflected
-// from the wall or absorbed by the cylinder.
-struct ParticleCurrentPath {
-    Vector3R turn;
-    Vector3R end;
-    BoundaryCrossing crossing;
-    bool reflected = false;
-    bool tail = false;
-};
 
 // support_radius: half-width of the deposit shape in cells (1 linear, 1.5 quadratic).
 inline ParticleCurrentPath current_particle_path(const Vector3R& start, const Particle& trial, const Domain& domain,

@@ -5,6 +5,15 @@
 #include "particles/boris_pusher.h"
 #include "particles/particle_array.h"
 
+template <ShapeFunction ShapeFn>
+inline Vector3R corr_electric_at(const GridNodeView<const Field3d>& field, const Vector3R& coord,
+                                 const Stencil3D<2>& no, const Stencil3D<2>& sh) {
+    if constexpr (ShapeFn == ShapeKernel<ShapeType::Quadratic>::weight)
+        return gather_quadratic_electric(field, make_point_stencil<ShapeType::Quadratic>(coord), sh);
+    else
+        return interpolateE(field, no, sh);
+}
+
 // Accumulate predictor_power = sum(q*mpw*v_mid . E_predictor), without dt.
 // fieldJ receives the second half-path current normalized by half_dt; the
 // caller averages it with the first half-path current after this kernel.
@@ -50,11 +59,7 @@ inline void update_v_move_and_calc_current_impl(ParticlesArray& sp, const Field3
             const Stencil3D<2> no = make_linear_stencil_at(coord, point_origin);
             const Vector3I shifted_origin = linear_half_shifted_origin(coord, point_origin);
             const Stencil3D<2> sh = make_linear_stencil_at(coord, shifted_origin, Vector3R::Constant(0.5));
-            Vector3R E_p;
-            if constexpr (ShapeFn == ShapeKernel<ShapeType::Quadratic>::weight)
-                E_p = gather_quadratic_electric(fieldE, make_point_stencil<ShapeType::Quadratic>(coord), sh);
-            else
-                E_p = interpolateE(fieldE, no, sh);
+            const Vector3R E_p = corr_electric_at<ShapeFn>(fieldE, coord, no, sh);
             const Vector3R B_p = interpolateB(fieldB, no, sh);
             borisPusher::update_vEB(particle, qm, E_p, B_p, dt);
 

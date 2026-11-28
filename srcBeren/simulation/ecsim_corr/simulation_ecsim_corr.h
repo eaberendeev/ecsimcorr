@@ -9,6 +9,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 #include "grid/domain.h"
 #include "particles/particle_array.h"
@@ -38,6 +39,19 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
    private:
     std::optional<ChargeContinuityResidual> continuity_;
     void prepare_diagnostic_currents() override;
+    void rescale_kinetic_energy(ParticlesArray& sort, double correction);
+    Field3d path_work_field(const Field3d& corrected) const;
+
+    struct AbsorbedPath {
+        Vector3R start;
+        ParticleCurrentPath path;
+    };
+
+    std::map<std::string, std::vector<AbsorbedPath>> absorbed_first_half_;
+    Field3d current_mask_;
+    bool local_correction_ = false;
+    double wall_transfer_ = 0;
+    double local_work_residual_ = 0;
 
     // One species' Boris power and wall decisions belong to the same half-step.
     // Particle addresses in boundary_events remain valid until boundary application;

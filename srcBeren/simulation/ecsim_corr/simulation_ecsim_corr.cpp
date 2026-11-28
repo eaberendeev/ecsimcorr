@@ -4,6 +4,8 @@
 
 #include "simulation_ecsim_corr.h"
 
+#include <cmath>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -24,6 +26,7 @@
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
+#include "trajectory_work.h"
 #include "utils/containers.h"
 
 void SimulationEcsimCorr::init_fields() {
@@ -31,6 +34,15 @@ void SimulationEcsimCorr::init_fields() {
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
     if (corrector_passes_ < 0)
         throw std::invalid_argument("CorrectorPasses must not be negative");
+    const std::string correction = system_config.value("EnergyCorrection", std::string("global"));
+    if (correction != "global" && correction != "local")
+        throw std::invalid_argument("EnergyCorrection must be global or local");
+    local_correction_ = correction == "local";
+    if (bc_handler.path_policy().active()) {
+        current_mask_.resize(domain.size(), 3);
+        current_mask_.data().setOnes();
+        bc_handler.apply_to_fields(current_mask_, FieldType::CURRENT, domain);
+    }
     fieldJe.resize(domain.size(), 3);
     fieldJe.setZero();
 }
@@ -124,6 +136,13 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
         ParticleBoundaryEvents events;
         coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid,
                                                       bc_handler.path_policy(sp, domain, &events));
+        std::vector<AbsorbedPath>& absorbed = absorbed_first_half_[sp.name()];
+        absorbed.clear();
+        const std::function<void(const Particle&, const Vector3R&, const ParticleCurrentPath&)> save =
+            [&absorbed](const Particle&, const Vector3R& start, const ParticleCurrentPath& path) {
+                absorbed.push_back({start, path});
+            };
+        events.for_each_absorbed_path(save);
         // Apply the x^n -> x^{n+1/2} decisions before redistribution changes
         // particle addresses. The snapshots are not used after this call.
         bc_handler.apply_to_particles(sp, species, domain, &events);
@@ -140,20 +159,132 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
 }
 
-// The deposited paths already fixed absorption/reflection. Rescale first,
-// then apply those saved decisions before redistributing particles.
+Field3d SimulationEcsimCorr::path_work_field(const Field3d& corrected) const {
+    // Adjoint of current folding: each source edge sees its periodic owner.
+    const Vector3I size = domain.size();
+    Field3d field(size, 3);
+    const bool masked = current_mask_.capacity() != 0;
+#pragma omp parallel for collapse(3)
+    for (int i = 0; i < size.x(); ++i)
+        for (int j = 0; j < size.y(); ++j)
+            for (int k = 0; k < size.z(); ++k) {
+                const int x = bc_handler.is_periodic(0) ? domain.grid.periodic_node_owner(i, 0) : i;
+                const int y = bc_handler.is_periodic(1) ? domain.grid.periodic_node_owner(j, 1) : j;
+                const int z = bc_handler.is_periodic(2) ? domain.grid.periodic_node_owner(k, 2) : k;
+                for (int d = 0; d < 3; ++d)
+                    field(i, j, k, d) = masked && current_mask_(x, y, z, d) == 0 ? 0 : corrected(x, y, z, d);
+            }
+    return field;
+}
+
+namespace {
+double correct_local_paths(ParticlesArray& species, const Field3d& work_field, const Field3d& predictor,
+                           const Field3d& magnetic, double dt, const BoundaryConditionHandler& boundaries,
+                           ParticleBoundaryEvents& absorbed, const Vector3R& scale) {
+    const Domain& domain = species.get_domain();
+    const double half_dt = dt / 2;
+    const double mass = species.mass(), mpw = species.mpw(), qm = species.charge() / mass;
+    const PathPolicy policy = boundaries.path_policy(species, domain);
+    absorbed.sort_for_lookup();
+    double work_applied = 0;
+#pragma omp parallel for schedule(dynamic, 64) reduction(+ : work_applied)
+    for (int i = 0; i < species.size(); ++i)
+        for (Particle& particle : species(i)) {
+            if (!domain.contains(particle.coord)) {
+                const ParticleFateResult* fate = absorbed.find(particle);
+                if (fate && fate->fate == ParticleFate::Removed)
+                    continue;
+            }
+            const Vector3R middle = particle.coord - half_dt * particle.velocity;
+            Particle first = corr_work::before_push(particle, middle, domain, predictor, magnetic, qm, dt);
+            Vector3R start;
+            if (!corr_work::rewind_drift(first, half_dt, start, domain, boundaries, policy))
+                continue;
+
+            const ParticleCurrentPath leg1 =
+                current_particle_path(start, first, domain, policy, shape_support_radius<corr_work::shape>());
+            const ParticleCurrentPath leg2 =
+                current_particle_path(middle, particle, domain, policy, shape_support_radius<corr_work::shape>());
+            const double work = corr_work::measure(work_field, domain, start, leg1, scale).particle +
+                                corr_work::measure(work_field, domain, middle, leg2, scale).particle;
+            const double before = get_energy_particle(first.velocity, mass, mpw);
+            const double after = get_energy_particle(particle.velocity, mass, mpw);
+            // Keep the Boris direction and apply only this marker's energy defect.
+            const double target = std::max(0.0, before + work);
+            if (after > 0) {
+                particle.velocity *= std::sqrt(target / after);
+                work_applied += target - after;
+            } else if (before > 0) {
+                particle.velocity = first.velocity * std::sqrt(target / before);
+                work_applied += target;
+            }
+        }
+    return work_applied;
+}
+}   // namespace
+
 void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step) {
     RECORD_TIMER;
     const double dt = dt_;
+    const Field3d corrected = 0.5 * (fieldE + fieldEn) + fieldE_external;
+    const IndexRange range = bc_handler.active_range(domain.grid);
+    bool trace_paths = local_correction_;
+    for (const SecondHalfStepResults::value_type& entry : second_half_step)
+        trace_paths = trace_paths || entry.second.boundary_events.has_absorbed_path() ||
+                      !absorbed_first_half_.at(entry.first).empty();
+    const Field3d work_field = trace_paths ? path_work_field(corrected) : Field3d();
+    const Field3d predictor = trace_paths ? fieldEp + fieldE_external : Field3d();
+    wall_transfer_ = 0;
+    local_work_residual_ = 0;
 
-    for (auto& kv : charged_species) {
-        auto& sp = kv.second.get();
-        auto& result = second_half_step.at(sp.name());
-        // Only velocities may change here. Apply the decisions made at the
-        // crossing velocity before discarding the address snapshots.
-        rescale_velocities_for_energy_balance(sp, dt, result.predictor_power);
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
+        ParticlesArray& sp = entry.second.get();
+        SpeciesSecondHalfStep& result = second_half_step.at(sp.name());
+        const double mass = sp.mass(), mpw = sp.mpw(), qm = sp.charge() / mass;
+        const Vector3R scale = (sp.charge() * mpw / 6) * domain.cell_size();
+        std::array<double, ALL_FACES.size()> added_loss{};
+        double wall = 0, outgoing_correction = 0;
+        for (const AbsorbedPath& absorbed : absorbed_first_half_.at(sp.name())) {
+            const corr_work::Work work = corr_work::measure(work_field, domain, absorbed.start, absorbed.path, scale);
+            outgoing_correction += work.particle;
+            added_loss[static_cast<size_t>(absorbed.path.crossing.face)] += work.particle;
+            wall += work.wall;
+        }
+        const PathPolicy policy = bc_handler.path_policy(sp, domain);
+        const std::function<void(const Particle&, const Vector3R&, const ParticleCurrentPath&)> account =
+            [&](const Particle& particle, const Vector3R& middle, const ParticleCurrentPath& path) {
+                Particle first = corr_work::before_push(particle, middle, domain, predictor, fieldBFull, qm, dt);
+                const double predictor_work =
+                    get_energy_particle(particle.velocity, mass, mpw) - get_energy_particle(first.velocity, mass, mpw);
+                const corr_work::Work second = corr_work::measure(work_field, domain, middle, path, scale);
+                Vector3R start;
+                double physical = second.particle;
+                if (!corr_work::rewind_drift(first, 0.5 * dt, start, domain, bc_handler, policy))
+                    throw std::runtime_error("Cannot reconstruct the first drift of an absorbed particle");
+                const ParticleCurrentPath first_path =
+                    current_particle_path(start, first, domain, policy, shape_support_radius<corr_work::shape>());
+                physical += corr_work::measure(work_field, domain, start, first_path, scale).particle;
+                outgoing_correction += physical - predictor_work;
+                added_loss[static_cast<size_t>(path.crossing.face)] += physical - predictor_work;
+                wall += second.wall;
+            };
+        result.boundary_events.for_each_absorbed_path(account);
+
+        const double target = dt * (dot_product_sum(corrected, sp.currentOnGrid, range) - result.predictor_power) -
+                              outgoing_correction - wall;
+        if (local_correction_)
+            local_work_residual_ += target - correct_local_paths(sp, work_field, predictor, fieldBFull, dt, bc_handler,
+                                                                 result.boundary_events, scale);
+
         bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
-        second_half_step.erase(sp.name());
+        for (Face face : ALL_FACES) {
+            const double work = added_loss[static_cast<size_t>(face)];
+            if (work != 0)
+                sp.step_state.boundary[face].lost_energy += work;
+        }
+        if (!local_correction_)
+            rescale_kinetic_energy(sp, target);
+        wall_transfer_ += wall;
         sp.update_cells(domain);
     }
 }
@@ -211,5 +342,7 @@ void SimulationEcsimCorr::prepare_diagnostic_currents() {
 void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     diagnostic.charge_continuity = continuity_;
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
-                        filtered_current_power_);
+                        filtered_current_power_, wall_transfer_);
+    if (local_correction_)
+        diagnostic.addValue("energyLocalWorkResidual", local_work_residual_);
 }
