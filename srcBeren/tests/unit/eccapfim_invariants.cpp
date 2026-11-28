@@ -73,7 +73,8 @@ void orbit_invariants() {
             algorithmsECCAPFIM::deposit_orbit(current, start, end, velocity, charge, domain);
             continuity(before, after, current, dt, domain, 2e-14);
             check::near(physical_sum(before, domain), charge, 2e-15, "charge normalization");
-            const algorithmsECCAPFIM::OrbitFields gather = algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain);
+            const algorithmsECCAPFIM::OrbitFields gather =
+                algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain);
             // Explicit physical range avoids counting the duplicated periodic nodes.
             IndexRange range;
             range.start = Vector3I::Constant(ghost);
@@ -100,9 +101,10 @@ void orbit_invariants() {
         const Particle initial({3.49, 6.59, 2.79}, {0.4, -0.2, 0.1});
         const double dt = 2.3, qm = -0.8;
         const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, qm, -0.7, dt,
-                                                              domain, 1e-13, 100);
+                                                                  domain, 1e-13, 100);
         const Vector3R b(0, 0, 0.5 * dt * qm * 1.7);
-        const Vector3R vh = (initial.velocity + initial.velocity.cross(b) + b * initial.velocity.dot(b)) / (1 + b.dot(b));
+        const Vector3R vh =
+            (initial.velocity + initial.velocity.cross(b) + b * initial.velocity.dot(b)) / (1 + b.dot(b));
         check::vector(end.velocity, 2.0 * vh - initial.velocity, 2e-13, "analytic CN gyro rotation");
         check::near(end.velocity.dot(end.velocity), initial.velocity.dot(initial.velocity), 2e-14,
                     "magnetic work is zero");
@@ -208,8 +210,9 @@ void wall_orbits() {
             const double sign = high ? 1 : -1;
             const Particle initial({2.79, 5.49, high ? length - 0.1 : 0.1}, {0.3, 0.2, sign * 0.5});
             algorithmsECCAPFIM::OrbitBoundaryEvents event;
-            const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, dt,
-                                                                  domain, 1e-13, 100, &sim->bc_handler, policy, &event);
+            const Particle end =
+                algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, dt, domain, 1e-13,
+                                                     100, &sim->bc_handler, policy, &event);
             const Face face = high ? Face::ZMAX : Face::ZMIN;
             check::near(end.velocity.squaredNorm(), initial.velocity.squaredNorm(), 1e-14, "wall does no kinetic work");
             if (reflecting) {
@@ -311,8 +314,9 @@ void decelerating_wall_orbits() {
                     for (int k = 0; k < domain.size().z(); ++k) electric(i, j, k, Z) = sign * acceleration;
             const Particle initial({1.4, 2.75, wall - sign * distance}, {0.03, -0.01, sign * speed});
             algorithmsECCAPFIM::OrbitBoundaryEvents event;
-            const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, dt,
-                                                                  domain, 1e-14, 100, &sim->bc_handler, policy, &event);
+            const Particle end =
+                algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, dt, domain, 1e-14,
+                                                     100, &sim->bc_handler, policy, &event);
             const double rest = dt - hit_time;
             const double final_speed = reflecting ? -hit_speed - acceleration * rest : hit_speed;
             const double final_position =
@@ -392,7 +396,8 @@ void mixed_boundary_deposit() {
                 algorithmsECCAPFIM::deposit_charge(before, start, charge, domain, &bc);
                 algorithmsECCAPFIM::deposit_charge(at_wall, end, charge, domain, &bc);
                 algorithmsECCAPFIM::deposit_orbit(current, start, end, (end - start) / dt, charge, domain, &bc);
-                const algorithmsECCAPFIM::OrbitFields fields = algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain, &bc);
+                const algorithmsECCAPFIM::OrbitFields fields =
+                    algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain, &bc);
                 check::near(dt * dot_product_sum(electric, current, bc.active_range(domain.grid)),
                             charge * (end - start).dot(fields.electric), 2e-13,
                             "mixed boundary gather/scatter work with periodic corner crossing");
@@ -496,7 +501,8 @@ void coupled_invariants() {
             const ParticlesArray& gas = *sim->species.at("Gas");
             check::require(gas.get_total_num_of_particles() == 1, "long neutral orbit rebin lost a particle");
             for (int c = 0; c < gas.size(); ++c)
-                for (const Particle& p : gas(c)) check::vector(p.velocity, {5, -4, 3}, 0, "neutral accelerated by fields");
+                for (const Particle& p : gas(c))
+                    check::vector(p.velocity, {5, -4, 3}, 0, "neutral accelerated by fields");
         }
         sim->finalize();
         sim->finalize();
@@ -717,7 +723,8 @@ void mass_matrix_response() {
     config["NumCellsZ"] = 8;
     config["Dt"] = 1.0;
     config["Eccapfim"] = {{"preconditioner", "mass_matrix"}, {"particle_tolerance", 1e-14}};
-    const nlohmann::json cfg = nlohmann::json{{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
+    const nlohmann::json cfg =
+        nlohmann::json{{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
     char name[] = "eccapfim_invariants";
     char* argv[] = {name};
     MassProbe sim(config, cfg, 1, argv);
@@ -760,7 +767,8 @@ void mass_matrix_preconditioners(const Vector3I& cells, bool walls = false) {
             R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
     config["Dt"] = 3.0;
     config["Eccapfim"] = {{"preconditioner", "mass_matrix"}};
-    const nlohmann::json cfg = nlohmann::json{{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
+    const nlohmann::json cfg =
+        nlohmann::json{{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
     char name[] = "eccapfim_invariants";
     char* argv[] = {name};
     MassProbe sim(config, cfg, 1, argv);
@@ -990,7 +998,7 @@ void magnetized_orbits() {
                                {thermal(rng), thermal(rng), thermal(rng)});
         current.setZero();
         const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, qm, -1e-3, dt,
-                                                              domain, 1e-12, 100);
+                                                                  domain, 1e-12, 100);
         Vector3R displacement = end.coord - initial.coord;
         for (int a = 0; a < 3; ++a) displacement[a] -= 8.0 * std::round(displacement[a] / 8.0);
         const algorithmsECCAPFIM::OrbitFields fields =

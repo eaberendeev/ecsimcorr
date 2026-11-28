@@ -88,7 +88,8 @@ class DriftKineticParticles {
     }
 
     std::unique_ptr<DriftKineticParticles> clone() const {
-        std::unique_ptr<DriftKineticParticles> copy = std::make_unique<DriftKineticParticles>(domain_, name_, charge_, mass_, weight_);
+        std::unique_ptr<DriftKineticParticles> copy =
+            std::make_unique<DriftKineticParticles>(domain_, name_, charge_, mass_, weight_);
         copy->cells_ = cells_;
         return copy;
     }

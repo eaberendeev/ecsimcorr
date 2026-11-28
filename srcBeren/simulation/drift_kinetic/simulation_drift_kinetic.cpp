@@ -180,6 +180,7 @@ void SimulationDriftKinetic::init_fields() {
 // v x b / (q/m |B|) (xpic `from_particle_position`); with `coord_is_gc` the
 // marker already is the centre. mu = m v_perp^2 / (2 |B|) uses B at the marker.
 void SimulationDriftKinetic::convert_initial_particles() {
+    RECORD_TIMER;
     const std::string scheme = system_config.value("Scheme", std::string("drift_kinetic"));
     const bool all_species = scheme == "drift_kinetic";
     const Field3d magnetic = fieldB + fieldBInit;
@@ -240,6 +241,7 @@ void SimulationDriftKinetic::convert_initial_particles() {
 }
 
 double SimulationDriftKinetic::guiding_center_energy(const Field3d& magnetic) const {
+    RECORD_TIMER;
     double energy = 0.0;
     for (const Species::value_type& entry : particles_) {
         const driftKinetic::DriftKineticParticles& sp = *entry.second;
@@ -254,6 +256,7 @@ double SimulationDriftKinetic::guiding_center_energy(const Field3d& magnetic) co
 }
 
 Vector3R SimulationDriftKinetic::extra_momentum() const {
+    RECORD_TIMER;
     const Field3d magnetic = fieldBn + fieldBInit;
     Vector3R momentum(0, 0, 0);
     for (const Species::value_type& entry : particles_)
@@ -366,6 +369,7 @@ double SimulationDriftKinetic::extra_external_work() const {
 }
 
 void SimulationDriftKinetic::begin_nonlinear_step() {
+    RECORD_TIMER;
     SimulationEccapfim::begin_nonlinear_step();
     initial_particles_.clear();
     trial_particles_.clear();
@@ -512,6 +516,7 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
         long invalid = 0;
         std::exception_ptr failure;
         const int chunk = algorithmsECCAPFIM::particle_cell_chunk(initial.size());
+        timer::commonTimer timerPush("guiding-centre push");
 #pragma omp parallel
         {
             driftKinetic::PushStatistics local;
@@ -594,6 +599,7 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
 #pragma omp critical(drift_kinetic_stats)
             stats.merge(local);
         }
+        timerPush.finish();
         if (failure)
             std::rethrow_exception(failure);
         if (invalid > 0)
@@ -621,6 +627,10 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
         for (Field3d* field : {&species_current, &species_magnetization})
             if (field->capacity() != fieldJ_guiding.capacity())
                 field->resize(domain.size(), 3);
+        timer::commonTimer timerFold(
+            "guiding-centre current fold",
+            static_cast<int64_t>(fieldJ_guiding.capacity()) * (2 * threads + 4) * sizeof(double),
+            timer::MeasureUnit::byte);
 #pragma omp parallel for schedule(static)
         for (int p = 0; p < fieldJ_guiding.capacity(); ++p) {
             double j = 0.0, m = 0.0;
@@ -633,6 +643,7 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
             fieldJ_guiding(p) += j;
             fieldM(p) += m;
         }
+        timerFold.finish();
     }
     algorithmsECCAPFIM::copy_periodic_nodes(fieldJ_guiding, domain, &bc_handler);
     algorithmsECCAPFIM::copy_periodic_nodes(fieldM, domain, &bc_handler);
@@ -644,6 +655,7 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
 }
 
 void SimulationDriftKinetic::accept_nonlinear_step() {
+    RECORD_TIMER;
     SimulationEccapfim::accept_nonlinear_step();
     // Guiding centres absorbed by the walls in the accepted evaluation leave
     // the species; their energy at the wall is the lost energy of the step.
@@ -683,7 +695,8 @@ void SimulationDriftKinetic::accept_nonlinear_step() {
             throw std::runtime_error("drift_kinetic: accepted push has " + std::to_string(stats.failed_particles) +
                                      " non-converged particles of " + entry.first);
         for (int cell = 0; cell < trial.size(); ++cell)
-            for (driftKinetic::GuidingCenter& p : trial(cell)) p.position = bc_handler.wrap_periodic(p.position, domain);
+            for (driftKinetic::GuidingCenter& p : trial(cell))
+                p.position = bc_handler.wrap_periodic(p.position, domain);
         trial.update_cells();
     }
     particles_ = std::move(trial_particles_);
@@ -724,6 +737,7 @@ void SimulationDriftKinetic::make_step(int timestep) {
 // (dt/2) dJ/dE = (dt/2)^2 q^2 w / m b b^T + (dt/2) q w / B [. x b]
 // (xpic hybrid_drift_kinetic::form_mass_matrix, straight field lines).
 void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
+    RECORD_TIMER;
     SimulationEccapfim::assemble_mass_matrix(magnetic);
     const bool have_trial = !trial_particles_.empty();
     const Species& source = have_trial ? trial_particles_ : particles_;
@@ -753,6 +767,7 @@ void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
 }
 
 void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
+    RECORD_TIMER;
     const Field3d magnetic = fieldBn + fieldBInit;
     for (const Species::value_type& entry : particles_) {
         const std::string& name = entry.first;
@@ -787,7 +802,8 @@ void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
         const char* face_names[7] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
         const auto it = lost_by_face_.find(name);
         for (int f = 0; f < (domain.geom.use_cylinder ? 7 : 6); ++f) {
-            const std::pair<double, long> stats = it != lost_by_face_.end() ? it->second[f] : std::pair<double, long>{0.0, 0};
+            const std::pair<double, long> stats =
+                it != lost_by_face_.end() ? it->second[f] : std::pair<double, long>{0.0, 0};
             diag.addBoundary(name + "_" + face_names[f] + "LostE", stats.first);
             diag.addBoundary(name + "_" + face_names[f] + "LostN", static_cast<double>(stats.second));
         }

@@ -5,6 +5,8 @@
 #include <fstream>
 #include <type_traits>
 
+#include "runtime/profiler.h"
+
 namespace driftKinetic {
 namespace {
 constexpr char kTag[8] = {'B', 'E', 'R', 'E', 'N', 'G', 'C', '1'};
@@ -13,6 +15,7 @@ static_assert(std::is_trivially_copyable_v<GuidingCenter>, "guiding centres are 
 }   // namespace
 
 void write_guiding_centers(const DriftKineticParticles& particles, const std::string& filename) {
+    RECORD_TIMER;
     std::ofstream file(filename, std::ios::binary | std::ios::trunc);
     if (!file)
         throw std::runtime_error("drift_kinetic: cannot write recovery file " + filename);
@@ -34,6 +37,7 @@ void write_guiding_centers(const DriftKineticParticles& particles, const std::st
 }
 
 void read_guiding_centers(DriftKineticParticles& particles, const std::string& filename) {
+    RECORD_TIMER;
     std::ifstream file(filename, std::ios::binary);
     if (!file)
         throw std::runtime_error("drift_kinetic: recovery file not found: " + filename);

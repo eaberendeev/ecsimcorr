@@ -8,6 +8,7 @@
 #include <unsupported/Eigen/FFT>
 #include <utility>
 
+#include "runtime/profiler.h"
 #include "utils/blas.h"
 #include "utils/sparse.h"
 
@@ -140,6 +141,8 @@ void YeeStencilMatrix::multiply(const Vector& x, Vector& y) const {
 }
 
 void YeeStencilMatrix::compress() {
+    RECORD_TIMER_PARAMS(static_cast<int64_t>(rows_) * kSlots * (sizeof(double) + sizeof(int) + sizeof(enabled_[0])),
+                        timer::MeasureUnit::byte);
     std::vector<int> start(rows_ + 1, 0);
 #pragma omp parallel for schedule(static)
     for (int r = 0; r < rows_; ++r) {
@@ -180,6 +183,7 @@ void YeeStencilMatrix::compress() {
 }
 
 void YeeStencilMatrix::factor(Preconditioner preconditioner) {
+    RECORD_TIMER;
     if (preconditioner != Preconditioner::BlockJacobi && !circulant_ok_)
         throw std::invalid_argument(
             "YeeStencilMatrix: circulant preconditioner needs periodic axes or conducting wall pairs");
@@ -192,6 +196,7 @@ void YeeStencilMatrix::factor(Preconditioner preconditioner) {
 }
 
 void YeeStencilMatrix::apply_preconditioner(const Vector& x, Vector& y) const {
+    RECORD_TIMER;
     switch (preconditioner_) {
         case Preconditioner::BlockJacobi:
             apply_block_jacobi(x, y);
@@ -232,6 +237,7 @@ std::pair<int, double> YeeStencilMatrix::image(int m, int axis, int c) const {
 // K_o is the mean of each slot over the free rows of its component; with
 // walls the modes are those of the doubled (image) period.
 void YeeStencilMatrix::factor_circulant() {
+    RECORD_TIMER;
     const int px = period_[0], py = period_[1], pz = period_[2], modes = px * py * pz;
     // Rows next to a wall miss the columns beyond it: average only rows whose
     // whole stencil is enabled, so that the mean is the interior stencil (all
@@ -324,6 +330,7 @@ void fft3(std::vector<std::complex<double>>& data, int nx, int ny, int nz, bool 
 }   // namespace
 
 void YeeStencilMatrix::apply_circulant(const Vector& x, Vector& y) const {
+    RECORD_TIMER;
     const int px = period_[0], py = period_[1], pz = period_[2], modes = px * py * pz;
     const int ny = nodes_[1], nz = nodes_[2];
     // Image extension of each component to the Fourier grid; fixed rows are zero.
@@ -367,19 +374,22 @@ void YeeStencilMatrix::apply_circulant(const Vector& x, Vector& y) const {
 }
 
 void YeeStencilMatrix::factor_block_jacobi() {
+    RECORD_TIMER;
     const int nodes = rows_ / 3;
     block_inverse_.resize(nodes);
 #pragma omp parallel for schedule(static)
     for (int node = 0; node < nodes; ++node) {
         Eigen::Matrix3d block = Eigen::Matrix3d::Zero();
         for (int c1 = 0; c1 < 3; ++c1)
-            for (const std::pair<size_t, int>& slot : block_slots_[3 * node + c1]) block(c1, slot.second) += values_[slot.first];
+            for (const std::pair<size_t, int>& slot : block_slots_[3 * node + c1])
+                block(c1, slot.second) += values_[slot.first];
         block_inverse_[node] =
             std::abs(block.determinant()) > 0 ? Eigen::Matrix3d(block.inverse()) : Eigen::Matrix3d::Identity();
     }
 }
 
 void YeeStencilMatrix::apply_block_jacobi(const Vector& x, Vector& y) const {
+    RECORD_TIMER_PARAMS(static_cast<int64_t>(rows_) * (2 + 3) * sizeof(double), timer::MeasureUnit::byte);
     y.resize(rows_);
 #pragma omp parallel for schedule(static)
     for (int node = 0; node < rows_ / 3; ++node) y.segment<3>(3 * node) = block_inverse_[node] * x.segment<3>(3 * node);

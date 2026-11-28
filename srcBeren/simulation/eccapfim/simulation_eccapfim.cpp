@@ -778,6 +778,7 @@ void SimulationEccapfim::make_step(int timestep) {
 }
 
 Vector3R SimulationEccapfim::field_momentum(const Field3d& electric, const Field3d& magnetic) const {
+    RECORD_TIMER;
     // Cell (i, j, k) has its centre at (i + 1/2, j + 1/2, k + 1/2): E_x at
     // (i + 1/2, j, k) is averaged over the four edges, B_x at (i, j + 1/2, k + 1/2)
     // over the two faces, and cyclically for y and z.

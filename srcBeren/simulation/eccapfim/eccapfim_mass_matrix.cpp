@@ -73,6 +73,7 @@ void SimulationEccapfim::deposit_particle_mass(const Vector3R& position, const E
 }
 
 void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
+    RECORD_TIMER;
     // Crank-Nicolson response: v_h = R(beta) (v^n + alpha E), alpha = dt q / 2m,
     // beta = alpha B, so (dt/2) dJ/dE = (dt/2)^2 q^2 w / m R(beta).
     for (const std::pair<const std::string, ParticleIteration>& entry : kinetic_states_) {
@@ -122,6 +123,7 @@ Vector3R SimulationEccapfim::mass_matrix_point(const Vector3R& start, const Vect
 // coloured so that cells of one colour are at least four apart on every axis
 // (also across periodic faces); a colour is processed in parallel.
 void SimulationEccapfim::deposit_mass_points() {
+    RECORD_TIMER;
     const Vector3I n = domain.num_cells();
     int colours[3], colour_of_first_remainder[3];
     for (int a = 0; a < 3; ++a) {
@@ -147,7 +149,10 @@ void SimulationEccapfim::deposit_mass_points() {
                             (c[0] * n.y() + c[1]) * n.z() + c[2];
             keyed.emplace_back(key, &point);
         }
-    std::sort(keyed.begin(), keyed.end(), [](const std::pair<int, const MassPoint*>& a, const std::pair<int, const MassPoint*>& b) { return a.first < b.first; });
+    std::sort(keyed.begin(), keyed.end(),
+              [](const std::pair<int, const MassPoint*>& a, const std::pair<int, const MassPoint*>& b) {
+                  return a.first < b.first;
+              });
     size_t begin = 0;
     while (begin < keyed.size()) {
         const int group = keyed[begin].first / cells;

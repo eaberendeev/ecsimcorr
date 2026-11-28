@@ -453,7 +453,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     const OrbitFields accepted = gather_orbit(electric, magnetic, start.coord, end.coord, domain, bc);
                     const Vector3R vh = 0.5 * (start.velocity + end.velocity);
                     const Vector3R residual = end.velocity - start.velocity -
-                                          (tau * charge_mass) * (accepted.electric + vh.cross(accepted.magnetic));
+                                              (tau * charge_mass) * (accepted.electric + vh.cross(accepted.magnetic));
                     last_fields = accepted;
                     trace.velocity_residual = residual.length();
                     converged = residual.length() <= tolerance * (1 + end.velocity.length());
@@ -486,7 +486,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
         if (hit.clipped) {
             start.coord = wrap_position(hit.point, domain, bc);
             const ParticleFateResult fate = policy.classify ? policy.classify(start, hit.face)
-                                              : ParticleFateResult{ParticleFate::Removed, hit.face};
+                                                            : ParticleFateResult{ParticleFate::Removed, hit.face};
             if (fate.fate == ParticleFate::Removed) {
                 events->removed = hit.face;
                 return start;

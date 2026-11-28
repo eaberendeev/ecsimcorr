@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "runtime/profiler.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
 
 namespace driftKinetic {
@@ -62,8 +63,8 @@ struct SplineTables {
         for (int a = 0; a < 3; ++a) {
             const int b = (a + 1) % 3, c = (a + 2) % 3;
             for (int m = 0; m < (derivatives ? 4 : 1); ++m) {
-                const double(&Sb)[2][kWidth] = S2[b][m / 2];
-                const double(&Sc)[2][kWidth] = S2[c][m % 2];
+                const double (&Sb)[2][kWidth] = S2[b][m / 2];
+                const double (&Sc)[2][kWidth] = S2[c][m % 2];
                 // (Sb0 (2 Sc0 + Sc1) + Sb1 (2 Sc1 + Sc0)) / 6: Esirkepov average over the piece.
                 double u0[kWidth], u1[kWidth];
                 for (int kc = 0; kc < kWidth; ++kc) {
@@ -166,6 +167,7 @@ YeeCoupling::YeeCoupling(const Domain& domain, const BoundaryConditionHandler* b
 // Forward differences d_a B_c = (B_c(g + e_a) - B_c(g)) / h_a of the three
 // levels at every owner node; component a * 3 + c. Valid until the levels change.
 void YeeCoupling::prepare(const MagneticLevels& magnetic) {
+    RECORD_TIMER;
     const Field3d* sources[3] = {magnetic.begin, magnetic.half, magnetic.end};
     const Vector3R h = domain_.cell_size();
     // Physical node range: the owners on periodic axes, every stored node

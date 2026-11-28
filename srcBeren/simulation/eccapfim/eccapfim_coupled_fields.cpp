@@ -16,6 +16,7 @@
 
 SimulationEccapfim::Vector SimulationEccapfim::pack6(const Field3d& electric, const Field3d& magnetic) const {
     const Vector3I n = unknown_range_.end - unknown_range_.start;
+    RECORD_TIMER_PARAMS(2 * 6 * n.prod() * sizeof(double), timer::MeasureUnit::byte);
     const Vector3I first = unknown_range_.start;
     Vector result(6 * n.prod());
     int p = 0;
@@ -30,6 +31,7 @@ SimulationEccapfim::Vector SimulationEccapfim::pack6(const Field3d& electric, co
 
 void SimulationEccapfim::unpack6(const Vector& vector, Field3d& electric, Field3d& magnetic) const {
     const Vector3I n = unknown_range_.end - unknown_range_.start;
+    RECORD_TIMER_PARAMS(2 * 6 * n.prod() * sizeof(double), timer::MeasureUnit::byte);
     const Vector3I first = unknown_range_.start;
     int p = 0;
     for (int i = 0; i < n.x(); ++i)
@@ -45,6 +47,7 @@ void SimulationEccapfim::unpack6(const Vector& vector, Field3d& electric, Field3
 }
 
 SimulationEccapfim::Vector SimulationEccapfim::coupled_residual(const Vector& state) {
+    RECORD_TIMER;
     if (!state.allFinite())
         throw std::runtime_error("ECCAPFIM: nonfinite coupled field iterate");
     unpack6(state, fieldEp, fieldBHalf);
@@ -84,6 +87,7 @@ SimulationEccapfim::Vector SimulationEccapfim::jacobian_vector(const Vector& sta
 }
 
 SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const Vector& vector) {
+    RECORD_TIMER;
     if (!use_mass_matrix_)
         return vector;
     // fieldBHalf holds the last evaluated iterate: B^n at the first call.
@@ -168,6 +172,7 @@ SimulationEccapfim::Vector SimulationEccapfim::gmres(const Vector& state, const 
 // Newton-Krylov: GMRES on finite-difference Jacobian products, each of which
 // pushes all particles, with the mass matrix as right linear preconditioner.
 void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& residual) {
+    RECORD_TIMER;
     const double initial_norm = residual.norm();
     bool converged = false;
     for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
@@ -224,6 +229,7 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
 // linearized residual over the history of iterates. Every candidate is judged
 // by the full nonlinear residual, i.e. by a complete particle push.
 bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm) {
+    RECORD_TIMER;
     constexpr double gamma_a = 2.0, epsilon_b = 0.1, delta_b = 0.9, gamma_c = 2.0;
     constexpr int restart_after = 2;
     const double target = coupled_atol_ + coupled_rtol_ * initial_norm;
@@ -332,6 +338,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
 // -npc_mass_matrix_check): compares P v with the finite-difference Jacobian
 // product (F(x + eps v) - F(x)) / eps for random E and B directions.
 void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& residual) {
+    RECORD_TIMER;
     orbit_tolerance_ = 0.0;   // finite differences need the configured orbit accuracy
     std::mt19937 rng(12345);
     std::uniform_real_distribution<double> u(-1, 1);
@@ -390,6 +397,7 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
 // N x m matrix. Convergence and acceptance use the full nonlinear residual F,
 // and the accepted state is always the last evaluated one.
 bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) {
+    RECORD_TIMER;
     const double initial_norm = residual.norm();
     const double target = coupled_atol_ + coupled_rtol_ * initial_norm;
     constexpr double restart_growth = 10.0;

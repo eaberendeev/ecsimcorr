@@ -861,7 +861,8 @@ void model_switch_in_coupled_step() {
         {{1.5, 2.3, 1.4}, {0.3, 0.2, 0.2}},         // rho ~ 0.36: kinetic
         {{2.1, 4.0, 0.1}, {-0.25, 0.3, -0.7}},      // kinetic
         {{1.0, 1.0, 1.0}, {0.0, 0.1, 0.0}}};        // rho ~ 0.1: between the thresholds, stays kinetic
-    for (const std::pair<Vector3R, Vector3R>& marker : markers) kinetic.add_particle(Particle(marker.first, marker.second));
+    for (const std::pair<Vector3R, Vector3R>& marker : markers)
+        kinetic.add_particle(Particle(marker.first, marker.second));
     sim->species.at("Ions")->add_particle(Particle({2.79, 5.49, 2.69}, {-0.1, 0.2, 0.05}));
     const int total = static_cast<int>(markers.size());
 

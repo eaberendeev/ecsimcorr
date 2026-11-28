@@ -4,12 +4,14 @@
 
 #include "coupling/moments.h"
 #include "coupling/stencil.h"
+#include "runtime/profiler.h"
 
 namespace driftKinetic {
 namespace {
 
 template <ShapeType ST>
 void deposit_point_density(const DriftKineticParticles& particles, Field3d& density) {
+    RECORD_TIMER;
     const Domain& domain = particles.domain();
 #pragma omp parallel for schedule(dynamic, 64)
     for (int cell = 0; cell < particles.size(); ++cell)
@@ -41,6 +43,7 @@ void GuidingCenterMoments::deposit_density(Field3d& density, ShapeType shape) co
 }
 
 void GuidingCenterMoments::deposit_second_moment(Field3d& moment, int a, int b) const {
+    RECORD_TIMER;
     const DriftKineticParticles& sp = particles();
     const Domain& domain = sp.domain();
     const Field3d magnetic = magnetic_ + external_magnetic_;
