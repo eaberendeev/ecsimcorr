@@ -26,8 +26,20 @@
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
+#include "simulation/ecsim/cuda_options.h"
 #include "trajectory_work.h"
 #include "utils/containers.h"
+
+#ifdef BEREN_ENABLE_CUDA
+#include "cuda_trajectory.h"
+#endif
+
+namespace {
+bool uses_cuda_trajectory() {
+    const static bool enabled = ecsim_cuda::stage_enabled("BEREN_CUDA_TRAJECTORY");
+    return enabled;
+}
+}   // namespace
 
 void SimulationEcsimCorr::init_fields() {
     SimulationEcsimBase::init_fields();
@@ -38,6 +50,10 @@ void SimulationEcsimCorr::init_fields() {
     if (correction != "global" && correction != "local")
         throw std::invalid_argument("EnergyCorrection must be global or local");
     local_correction_ = correction == "local";
+    if ((corrector_passes_ > 0 || local_correction_) &&
+        (envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false) || uses_cuda_trajectory() ||
+         ecsim_cuda::stage_enabled("BEREN_CUDA_PARTICLE_PUSH")))
+        throw std::invalid_argument("ECSIM-Corr corrector passes and local correction require CPU particles");
     if (bc_handler.path_policy().active()) {
         current_mask_.resize(domain.size(), 3);
         current_mask_.data().setOnes();
@@ -56,16 +72,31 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
     RECORD_TIMER;
     const double dt = dt_;
 
+    [[maybe_unused]] const bool cuda_trajectory = uses_cuda_trajectory();
+
     fieldBFull = fieldB + fieldBInit;
-    Field3d fieldE_full = fieldEp + fieldE_external;
+    const Field3d fieldE_full = fieldEp + fieldE_external;
 
     SecondHalfStepResults second_half_step;
-    for (auto& kv : charged_species) {
-        auto& sp = kv.second.get();
-        auto& result = second_half_step[sp.name()];
-        fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
-                                         result.predictor_power,
-                                         bc_handler.path_policy(sp, domain, &result.boundary_events));
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
+        ParticlesArray& sp = kv.second.get();
+        SpeciesSecondHalfStep& result = second_half_step[sp.name()];
+        const PathPolicy policy = bc_handler.path_policy(sp, domain, &result.boundary_events);
+        const bool pushed = push_velocities_on_gpu(sp, fieldE_full, fieldBFull, &result.predictor_power);
+#ifdef BEREN_ENABLE_CUDA
+        if (cuda_trajectory) {
+            if (pushed)
+                ecsim_cuda::drift_and_deposit(sp, 0.5 * dt, sp.currentOnGrid, policy);
+            else
+                ecsim_cuda::push_and_deposit(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
+                                              result.predictor_power, policy);
+        } else
+#endif
+        if (pushed)
+            coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
+        else
+            fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
+                                             result.predictor_power, policy);
         sp.currentOnGrid *= 0.5;
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
@@ -128,14 +159,20 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::push_velocities_
 void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     RECORD_TIMER;
     const double dt = dt_;
+    [[maybe_unused]] const bool cuda_trajectory = uses_cuda_trajectory();
 
     fieldBFull = fieldB + fieldBInit;
 
     for (auto& kv : charged_species) {
         auto& sp = kv.second.get();
         ParticleBoundaryEvents events;
-        coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid,
-                                                      bc_handler.path_policy(sp, domain, &events));
+        const PathPolicy policy = bc_handler.path_policy(sp, domain, &events);
+#ifdef BEREN_ENABLE_CUDA
+        if (cuda_trajectory)
+            ecsim_cuda::drift_and_deposit(sp, 0.5 * dt, sp.currentOnGrid, policy);
+        else
+#endif
+            coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
         std::vector<AbsorbedPath>& absorbed = absorbed_first_half_[sp.name()];
         absorbed.clear();
         const std::function<void(const Particle&, const Vector3R&, const ParticleCurrentPath&)> save =
@@ -297,6 +334,13 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     // No density grid is allocated on unchecked steps.
     continuity_.reset();
     const bool check_continuity = charge_continuity_requested(timestep);
+    ChargeContinuityResidual resident_norms{};
+    if (resident_step(true, check_continuity ? &resident_norms : nullptr)) {
+        collect_current(fieldJe);
+        if (check_continuity)
+            continuity_ = resident_norms;
+        return;
+    }
     std::optional<Field3d> charge_before;
     if (check_continuity)
         charge_before = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
@@ -342,7 +386,7 @@ void SimulationEcsimCorr::prepare_diagnostic_currents() {
 void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     diagnostic.charge_continuity = continuity_;
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
-                        filtered_current_power_, wall_transfer_);
+                        filtered_current_power_, wall_transfer_, resident_moments());
     if (local_correction_)
         diagnostic.addValue("energyLocalWorkResidual", local_work_residual_);
 }

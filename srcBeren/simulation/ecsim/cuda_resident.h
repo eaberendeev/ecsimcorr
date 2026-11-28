@@ -1,0 +1,136 @@
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+#include "core/vector3.h"
+#include "grid/geometry.h"
+
+namespace ecsim_response::cuda {
+struct HostStencilColumns;
+struct HostResponseSlots;
+struct RegularPositions;
+}
+
+namespace ecsim_cuda {
+struct ResidentGrid {
+    Vector3I strides;
+    Vector3I size;
+    Vector3R cell_size;
+    Vector3R exact_inverse_cell_size;
+    Vector3R lower;
+    Vector3R upper;
+    Vector3R reflection_center;
+    int field_count;
+};
+
+struct HostCsr {
+    int rows;
+    const int* offsets;
+    const int* columns;
+    const double* values;
+};
+
+struct ResidentParticle {
+    Vector3R position;
+    Vector3R velocity;
+    int wall_event = -1;
+    bool reflected = false;
+};
+
+struct ResidentSpeciesInput {
+    double charge;
+    double mass;
+    double weight;
+    bool reflects_as_electron;
+    // Same predicate as ParticlesArray::is_neutral() for field coupling.
+    bool neutral;
+    std::vector<ResidentParticle> particles;
+};
+
+struct ResidentWall {
+    Face face;
+    bool reflects_electrons;
+    double radius;
+    double energy_threshold;
+};
+
+struct ResidentBoundaryFields {
+    const int* storage_owner;
+    const double* electric_scale;
+    const double* electric_offset;
+    const double* magnetic_scale;
+    const double* current_scale;
+    const double* density_scale;
+    const double* port_field;
+    const int* dirichlet_rows;
+    const double* dirichlet_values;
+    int dirichlet_count;
+    const char* response_mask;
+    HostCsr fixed_columns;
+};
+
+struct ResidentWallEvents {
+    double lost_energy[6];
+    int lost[6];
+    int reflected[6];
+};
+
+struct ResidentContinuity {
+    double l2;
+    double linf;
+};
+
+struct ResidentInput {
+    Vector3I periods;
+    ResidentGrid grid;
+    double dt;
+    bool mixed_precision;
+    const int* curl_e_offsets;
+    const int* curl_b_offsets;
+    HostCsr divergence;
+    HostCsr correction;
+    const int* response_offsets;
+    const int* response_csr_columns;
+    const ecsim_response::cuda::RegularPositions* regular_response_positions;
+    const ecsim_response::cuda::HostResponseSlots* response_slots;
+    const ecsim_response::cuda::HostStencilColumns* response_columns;
+    const int* storage_to_unknown;
+    const int* unknown_to_storage;
+    const int* fixed_positions;
+    const double* fixed_values;
+    int fixed_count;
+    const double* electric;
+    const double* magnetic;
+    const double* imposed_electric;
+    const double* imposed_magnetic;
+    const double* damping;
+    ResidentBoundaryFields boundary;
+    std::vector<ResidentWall> walls;
+};
+
+class ResidentState {
+   public:
+    ResidentState(const ResidentInput& input, const std::vector<ResidentSpeciesInput>& species);
+    ~ResidentState();
+    ResidentState(const ResidentState&) = delete;
+    ResidentState& operator=(const ResidentState&) = delete;
+
+    double step(bool correction, ResidentContinuity* continuity);
+    void append_particles(int species, const std::vector<ResidentParticle>& particles);
+    double apply_damping(double* damped_electric, double* damped_magnetic);
+    // Predictor snapshots are optional when diagnostics only use corrected fields.
+    void download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current);
+    void download_energy_response(double* field);
+    void download_particles(int species, ResidentParticle* particles) const;
+    void download_current(int species, double* current);
+    Vector3R kinetic_components(int species) const;
+    int particle_count(int species) const;
+    ResidentWallEvents wall_events(int species) const;
+
+   private:
+    struct Storage;
+    std::unique_ptr<Storage> state_;
+};
+}   // namespace ecsim_cuda

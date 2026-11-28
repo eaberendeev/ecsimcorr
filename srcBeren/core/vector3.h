@@ -16,10 +16,10 @@ struct Vector3 {
     static constexpr int dim = 3;
     T data[dim];
 
-    constexpr Vector3() : data{T{0}, T{0}, T{0}} {
+    BEREN_HOST_DEVICE constexpr Vector3() : data{T{0}, T{0}, T{0}} {
     }
 
-    constexpr Vector3(const T& x, const T& y, const T& z) : data{x, y, z} {
+    BEREN_HOST_DEVICE constexpr Vector3(const T& x, const T& y, const T& z) : data{x, y, z} {
     }
 
     static constexpr Vector3 Constant(const T xyz) {
@@ -48,11 +48,11 @@ struct Vector3 {
 
     // clang-format on
 
-    constexpr T& operator[](int i) {
+    BEREN_HOST_DEVICE constexpr T& operator[](int i) {
         return data[i];
     }
 
-    constexpr const T& operator[](int i) const {
+    BEREN_HOST_DEVICE constexpr const T& operator[](int i) const {
         return data[i];
     }
 
@@ -110,7 +110,7 @@ struct Vector3 {
         return *this;
     }
 
-    Vector3 operator+(const Vector3& other) const {
+    BEREN_HOST_DEVICE Vector3 operator+(const Vector3& other) const {
         return Vector3{
             data[0] + other[0],
             data[1] + other[1],
@@ -118,7 +118,7 @@ struct Vector3 {
         };
     }
 
-    Vector3 operator-(const Vector3& other) const {
+    BEREN_HOST_DEVICE Vector3 operator-(const Vector3& other) const {
         return Vector3{
             data[0] - other[0],
             data[1] - other[1],
@@ -135,7 +135,7 @@ struct Vector3 {
     }
 
     template <typename U = T, typename = std::enable_if_t<std::is_floating_point_v<U>>>
-    Vector3<double> operator/(T scalar) const {
+    BEREN_HOST_DEVICE Vector3<double> operator/(T scalar) const {
         if (scalar == static_cast<T>(0))
             return {};
         return Vector3{
@@ -180,14 +180,14 @@ struct Vector3 {
         return data[0] + data[1] + data[2];
     }
 
-    T dot(const Vector3& other) const {
+    BEREN_HOST_DEVICE T dot(const Vector3& other) const {
         return                     //
             data[0] * other[0] +   //
             data[1] * other[1] +   //
             data[2] * other[2];
     }
 
-    T squaredNorm() const {
+    BEREN_HOST_DEVICE T squaredNorm() const {
         return dot(*this);
     }
 
@@ -210,7 +210,7 @@ struct Vector3 {
         std::swap(data[0], data[2]);
     }
 
-    Vector3 cross(const Vector3& other) const {
+    BEREN_HOST_DEVICE Vector3 cross(const Vector3& other) const {
         return Vector3{
             +(data[1] * other[2] - data[2] * other[1]),
             -(data[0] * other[2] - data[2] * other[0]),
@@ -239,7 +239,7 @@ using Vector3R = Vector3<double>;
 using Vector3I = Vector3<int>;
 
 template <typename T>
-Vector3<T> operator*(const Vector3<T>& vector, T scalar) {
+BEREN_HOST_DEVICE Vector3<T> operator*(const Vector3<T>& vector, T scalar) {
     return Vector3{
         vector[0] * scalar,
         vector[1] * scalar,
@@ -248,7 +248,7 @@ Vector3<T> operator*(const Vector3<T>& vector, T scalar) {
 }
 
 template <typename T>
-Vector3<T> operator*(T scalar, const Vector3<T>& vector) {
+BEREN_HOST_DEVICE Vector3<T> operator*(T scalar, const Vector3<T>& vector) {
     return vector * scalar;
 }
 

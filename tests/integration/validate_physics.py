@@ -94,12 +94,12 @@ def finite_values(values, label):
     return values
 
 
-def read_field(path):
+def read_field(path, components=3):
     payload = path.read_bytes()
     if len(payload) < 12:
         raise ValueError(f"{path}: missing field header")
     shape = struct.unpack("=3i", payload[:12])
-    count = 3 * math.prod(shape)
+    count = components * math.prod(shape)
     if min(shape) <= 0 or len(payload) != 12 + 8 * count:
         raise ValueError(f"{path}: invalid field dimensions or payload")
     return shape, finite_values(struct.unpack(f"={count}d", payload[12:]), str(path))
@@ -259,7 +259,7 @@ def save_reference(directory, arrays, noise, input_id, producer, factor, repeats
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False))
 
 
-def compare_reference(directory, arrays, input_id):
+def compare_reference(directory, arrays, input_id, atol=0.0, rtol=0.0):
     manifest = json.loads((directory / "manifest.json").read_text())
     if manifest["format"] != "ecsim-state-v1" or manifest["input_sha256"] != input_id:
         raise ValueError("reference belongs to another scenario, solver mode or thread count")
@@ -277,9 +277,12 @@ def compare_reference(directory, arrays, input_id):
             raise ValueError("invalid reference tolerances or component layout")
         expected = read_payload(directory, descriptor)
         errors = component_errors(item["values"], expected, item["components"])
-        if any(error > limit for error, limit in zip(errors, descriptor["abs_limits"])):
-            raise ValueError(f"{name}: state errors {errors} exceed calibrated limits {descriptor['abs_limits']}")
-        result[name] = {"max_abs_errors": errors, "limits": descriptor["abs_limits"]}
+        if atol or rtol:
+            scales = [max(abs(v) for v in expected[c::item["components"]]) for c in range(item["components"])]
+            limits = [max(limit, atol + rtol * scale) for limit, scale in zip(limits, scales)]
+        if any(error > limit for error, limit in zip(errors, limits)):
+            raise ValueError(f"{name}: state errors {errors} exceed reference limits {limits}")
+        result[name] = {"max_abs_errors": errors, "limits": limits}
     return result
 
 
@@ -351,6 +354,8 @@ def main():
     parser.add_argument("--timeout", type=float, default=3600)
     parser.add_argument("--save-reference", type=Path, help="create a separate state artifact; never overwrites")
     parser.add_argument("--reference", type=Path, help="optionally compare complete states with a saved reference")
+    parser.add_argument("--reference-atol", type=float, default=0.0, help="absolute floor for cross-backend state comparison")
+    parser.add_argument("--reference-rtol", type=float, default=0.0, help="relative floor scaled by each reference component")
     parser.add_argument("--calibration-runs", type=int, default=3)
     parser.add_argument("--noise-factor", type=float, default=5.0)
     args = parser.parse_args()
@@ -363,6 +368,8 @@ def main():
         parser.error("dt, energy tolerance and timeout must be finite and positive")
     if args.calibration_runs < 2 or not 2 <= args.noise_factor <= 10:
         parser.error("reference calibration needs >=2 runs and a safety factor in [2,10]")
+    if not all(math.isfinite(v) and v >= 0 for v in (args.reference_atol, args.reference_rtol)):
+        parser.error("reference tolerances must be finite and nonnegative")
     args.binary = args.binary.resolve()
     if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
         parser.error("binary must be an executable file")
@@ -405,7 +412,8 @@ def main():
                     if needs_state:
                         current = state_arrays(directory, particles)
                         if args.reference:
-                            result["reference"] = compare_reference(args.reference / case / scheme, current, input_id)
+                            result["reference"] = compare_reference(args.reference / case / scheme, current, input_id,
+                                                                    args.reference_atol, args.reference_rtol)
                         if first is None:
                             first = current
                             noise = {name: [0.0] * item["components"] for name, item in current.items()}

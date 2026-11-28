@@ -137,6 +137,105 @@ Example:
 ./run.sh --type Debug --rebuild
 ```
 
+### ECSIM and ECSIM-Corr on NVIDIA GPUs
+
+On Stark9, submit the A100 validation from the repository root.
+
+```bash
+sbatch tests/gpu/validate_stark9.slurm
+```
+
+The script builds with `-DENABLE_CUDA=ON` and checks the response matrix,
+particle–field coupling, wall cases, restart and CPU/GPU state agreement
+in both solver precision modes. Its Slurm log lists the result directory.
+
+To profile a periodic ECSIM-Corr workload on the same node, submit
+`sbatch tests/gpu/profile_stark9.slurm` from the repository root. It runs the CPU,
+hybrid scalar, hybrid WMMA and resident backends on identical inputs. By
+default Nsight Systems captures steps 3–10 after warm-up. The Slurm log points
+to the run directory with configurations, profiler reports and `step-times.tsv`.
+
+```bash
+BEREN_PROFILE_WORKLOAD=sparse BEREN_PROFILE_SCHEME=ecsim sbatch tests/gpu/profile_stark9.slurm
+BEREN_PROFILE_TOOL=ncu BEREN_PROFILE_KERNEL=assemble sbatch tests/gpu/profile_stark9.slurm
+BEREN_PROFILE_TOOL=none sbatch tests/gpu/profile_stark9.slurm
+BEREN_PROFILE_TOOL=none BEREN_PROFILE_BACKENDS='resident-csr resident' sbatch tests/gpu/profile_stark9.slurm
+BEREN_PROFILE_TOOL=none BEREN_PROFILE_WORKLOAD=dense BEREN_PROFILE_BACKENDS='resident-direct resident' sbatch tests/gpu/profile_stark9.slurm
+BEREN_PROFILE_TOOL=none BEREN_PROFILE_WORKLOAD=dense BEREN_PROFILE_BACKENDS='resident-direct-paths resident' sbatch tests/gpu/profile_stark9.slurm
+BEREN_PROFILE_TOOL=none BEREN_PROFILE_BACKENDS='resident-host-bicgstab resident-batched resident' sbatch tests/gpu/profile_stark9.slurm
+```
+
+Use `BEREN_PROFILE_CELLS` (default `24 24 24`), `BEREN_PROFILE_PPC`,
+`BEREN_PROFILE_STEPS`, `BEREN_CUDA_PROFILE_START` and `BEREN_CUDA_PROFILE_END`
+to set the workload and capture window. `BEREN_PROFILE_BACKENDS` accepts a
+space-separated list of `cpu hybrid wmma resident resident-csr`
+and the solver controls `resident-host-bicgstab resident-batched`. The
+`resident-csr` run uses the same coefficients and physics with a CSR predictor
+matrix instead of the slot-major stencil.
+
+The resident backend needs FP64 Tensor Cores (compute capability 8.0 or newer).
+Each step it sorts every species by storage cell and linear-support octant
+(struct of arrays, one plane per coordinate), so all particle kernels read
+contiguous memory. The velocity correction of ECSIM-Corr is applied while the
+next sort moves the particles. One block assembles the response of a cell for
+all species: a warp reduces whole octants with FP64 MMA and the warps merge the
+cell block in shared memory before one write to the predictor matrix.
+Esirkepov paths are binned by the first node of their four-node envelope; one
+warp reduces a whole bin with FP64 MMA and the bins of a run along z share a
+brick of current in shared memory. Power-of-two cell spacings use
+multiplication by an exact inverse; set `BEREN_CUDA_EXACT_CELL_SCALING=0` to
+measure the division path.
+
+Device solves keep BiCGStab scalars on the GPU and verify the final residual
+in FP64. An iteration issues the two products with their dot products fused
+and three vector updates; warp partial sums are reduced by single-block
+kernels. On supported CUDA versions, a conditional graph runs the iterations.
+`resident-batched` disables the graph and checks convergence between batches.
+`resident-host-bicgstab` selects the host-driven AMGCL iterations on CUDA.
+Set `BEREN_CUDA_STATIC_SELL=1` to test cuSPARSE SELL for the constant matrix.
+The predictor starts from the line through the previous predicted field and
+E^n, the ECSIM-Corr endpoint solve from 2E' - E^n.
+
+Compare steady-state
+step times from `BEREN_PROFILE_TOOL=none`, then use the timeline to locate
+CUDA API stalls, transfers and expensive kernels. Set `BEREN_PROFILE_GRAPH_TRACE=node`
+to include the individual kernels inside CUDA graphs in Nsight Systems. With `ncu`, the default
+captures the first two resident response assembly launches in the window.
+Set `BEREN_PROFILE_NCU_SET=full` for a wider set of counters. The job expects
+the selected profiler on `PATH`.
+
+Set `BEREN_ECSIM_CUDA=1` to run a simulation with CUDA response assembly and
+predictor current, Boris velocity updates, the field solver and ECSIM-Corr
+trajectory-current deposition. `BEREN_CUDA_RESPONSE_WMMA=1` selects FP64
+Tensor Cores for response assembly on compute capability 8.0 and later.
+`USE_MIXED_PRECISION` selects the field solver precision as in the CPU path.
+Boundary decisions, cell redistribution, collisions and diagnostics use the
+host implementations in this hybrid backend. For profiling individual stages,
+the boolean overrides are `BEREN_CUDA_RESPONSE`, `BEREN_CUDA_PARTICLE_PUSH`,
+`BEREN_CUDA_FIELD_SOLVER` and `BEREN_CUDA_TRAJECTORY`.
+
+Set `BEREN_ECSIM_RESIDENT=1` to keep the evolving particle populations, fields,
+currents and sparse operators on the GPU between time steps. This mode supports
+both schemes with rectangular domains, periodic axes, planar open boundaries,
+electron reflection, and the `er0` overwrite and solve modes. Prescribed
+electromagnetic fields, damping, particle injection and checkpoint/restart are
+supported in these domains. Particle sources
+generate particles on the host and upload the accepted additions to the
+resident populations. On selected ECSIM-Corr steps the GPU deposits both charge
+densities and reduces the full-grid continuity residual to its L2 and Linf
+norms. Both schemes measure kinetic energy on the GPU. ECSIM deposits its
+diagnostic point current there, while ECSIM-Corr keeps its path current.
+The executable downloads full particle snapshots on steps that request density,
+pressure, energy spectra or recovery. The fields and currents that host
+diagnostics use are copied each step. Cylindrical boundaries, secondary emission
+and collisions use the hybrid mode.
+
+The resident predictor stores its coefficients slot-major (slot s of row r at
+s * rows + r), so one thread per row reads every slot coalesced. Regular rows
+share neighbor offsets; rows that differ, including periodic seams, keep
+explicit columns. `BEREN_CUDA_RESIDENT_PREDICTOR_CSR=1` selects a CSR matrix
+for comparison.
+
 ## Configuration
 
 For short performance runs (dense, sparse, mixed, cylindrical,

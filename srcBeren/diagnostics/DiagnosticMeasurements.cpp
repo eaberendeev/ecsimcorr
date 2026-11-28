@@ -135,6 +135,15 @@ void DiagnosticMeasurements::request_probe(const Vector3R& point, const std::vec
     for (const auto& name : names) request_density(name);
 }
 
+void DiagnosticMeasurements::request_particle_snapshot() {
+    require_requests_open();
+    snapshot_requested_ = true;
+}
+
+bool DiagnosticMeasurements::requires_particle_snapshot() const {
+    return snapshot_requested_ || !density_requests_.empty() || !spectrum_requests_.empty() || !moment_requests_.empty();
+}
+
 void DiagnosticMeasurements::calculate() {
     RECORD_TIMER;
     if (ready_)
@@ -229,10 +238,13 @@ const ProbeSample& DiagnosticMeasurements::probe(const Vector3R& point) const {
 }
 
 void write_diagnostics(int timestep, const Diagnostics& values, DiagnosticSources sources,
-                       const std::vector<std::unique_ptr<IDiagnosticOutput>>& outputs) {
+                       const std::vector<std::unique_ptr<IDiagnosticOutput>>& outputs,
+                       const std::function<void()>& synchronize_particles) {
     RECORD_TIMER;
     DiagnosticMeasurements measured(sources);
     for (const auto& output : outputs) output->request_measurements(timestep, measured);
+    if (synchronize_particles && measured.requires_particle_snapshot())
+        synchronize_particles();
     measured.calculate();
     for (const auto& output : outputs) output->output(timestep, values, measured);
 }

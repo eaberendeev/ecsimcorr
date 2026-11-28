@@ -90,6 +90,13 @@ class ElectronReflectionCondition : public OpenBoundaryCondition {
     ParticleFateResult classify_particle(const Particle& p, const ParticlesArray& particles, const Domain& domain,
                                          Face hit_face = Face::UNAVAILABLE) const override;
 
+    double reflection_radius() const {
+        return radius_;
+    }
+    double reflection_energy_threshold() const {
+        return energy_threshold_;
+    }
+
    private:
     bool is_inside_central_circle(const Vector3R& pos, const Domain& domain) const;
     double radius_;
@@ -170,6 +177,7 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
     BoundaryConditionHandler(std::vector<std::unique_ptr<FieldBoundaryCondition>> conditions,
                              BoundaryEmissionModels emissions, std::array<bool, 3> periodic)
         : FieldBoundaryConditions(std::move(conditions), periodic), emissions_(std::move(emissions)) {
+        pathPolicy_.periodic = periodic;
         std::vector<Face> faces;
         for (const std::unique_ptr<FieldBoundaryCondition>& condition : conditions_) {
             if (ParticleBoundaryCondition* particle = dynamic_cast<ParticleBoundaryCondition*>(condition.get())) {
@@ -207,6 +215,10 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
 
     const PathPolicy& path_policy() const {
         return pathPolicy_;
+    }
+
+    const std::vector<ParticleBoundaryCondition*>& particle_wall_conditions() const {
+        return particle_conditions_;
     }
 
    private:

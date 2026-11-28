@@ -45,12 +45,15 @@ void SimulationEcsim::advance_particle_velocities() {
     for (auto& kv : species) {
         auto& sp = *kv.second;
         // +++ get v'_{n+1} from v_{n} and E'_{n+1/2}
-        algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
+        if (!push_velocities_on_gpu(sp, fieldE_full, fieldBFull))
+            algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
     }
 }
 
 void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
     RECORD_TIMER_PARAMS(timestep);
+    if (resident_step(false))
+        return;
 
     drift_particles_and_assemble_response();
 
@@ -82,7 +85,8 @@ void SimulationEcsim::prepare_diagnostic_currents() {
 
 void SimulationEcsim::diagnostic_values(Diagnostics& diagnostic) const {
     Field3d response(domain.size(), 3);
-    field_system.prolong(field_system.L * field_system.restrict(fieldE + fieldEn), response);
+    if (!download_resident_energy_response(response))
+        field_system.prolong(field_system.L * field_system.restrict(fieldE + fieldEn), response);
     measure_ecsim_energy(diagnostic, species, energy_fields(), response, bc_handler.active_range(domain.grid), dt_,
-                         dampingEnergy_, filtered_current_power_);
+                         dampingEnergy_, filtered_current_power_, resident_moments());
 }

@@ -5,7 +5,8 @@
 
 namespace {
 void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& species, double& kineticEnergy,
-                                     double& kineticEnergyNew, double& totalLostEnergy) {
+                                     double& kineticEnergyNew, double& totalLostEnergy,
+                                     const std::map<std::string, ParticleMoments>* endpoint_moments) {
     RECORD_TIMER;
     static const Face all_faces[] = {Face::XMIN, Face::XMAX, Face::YMIN,    Face::YMAX,
                                      Face::ZMIN, Face::ZMAX, Face::CYLINDER};
@@ -16,7 +17,8 @@ void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& spe
 
     for (const Species::value_type& kv : species) {
         const ParticlesArray& sp = *kv.second;
-        const ParticleMoments moments = sp.diagnostic_moments();
+        const ParticleMoments moments = endpoint_moments != nullptr ? endpoint_moments->at(kv.first)
+                                                                    : sp.diagnostic_moments();
         diagnostic.addValue(sp.name(), moments.energy());
         diagnostic.addValue(sp.name() + "Particles", static_cast<double>(moments.count));
         diagnostic.addValue(sp.name() + "Inject", sp.step_state.injection_energy);
@@ -88,7 +90,7 @@ void measure_field_energy_and_conservation(Diagnostics& diagnostic, const Energy
 
 void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const EnergyFields& fields,
                           const Field3d& response, const IndexRange& irange, double dt, double damping_energy,
-                          double filtered_current_power) {
+                          double filtered_current_power, const std::map<std::string, ParticleMoments>* moments) {
     RECORD_TIMER;
     double kineticEnergy = 0;
     double kineticEnergyNew = 0;
@@ -96,7 +98,7 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
     double particle_current_power = 0;
     double totalLostEnergy = 0;
 
-    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy);
+    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy, moments);
 
     for (const Species::value_type& kv : species) {
         const ParticlesArray& sp = *kv.second;
@@ -124,7 +126,7 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
 
 void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const EnergyFields& fields,
                          const IndexRange& irange, double dt, double damping_energy, double filtered_current_power,
-                         double wall_transfer) {
+                         double wall_transfer, const std::map<std::string, ParticleMoments>* moments) {
     RECORD_TIMER;
     const Field3d fieldEn12 = 0.5 * (fields.E + fields.En);
     double kineticEnergy = 0;
@@ -133,7 +135,7 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
     double particle_current_power = 0;
     double totalLostEnergy = 0;
 
-    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy);
+    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy, moments);
 
     for (const Species::value_type& kv : species) {
         const ParticlesArray& sp = *kv.second;

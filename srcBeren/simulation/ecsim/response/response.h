@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include "fields/row_block.h"
@@ -10,6 +11,8 @@
 #include "particles/particle_array.h"
 #include "utils/containers.h"
 
+class ParticlesArray;
+
 namespace ecsim_response {
 // Nodes of one component in the block of a cell (3 x 2 x 2).
 constexpr int block_nodes = 12;
@@ -17,6 +20,17 @@ constexpr int block_nodes = 12;
 constexpr int layout_entries = 3 * block_nodes * 3 * block_nodes;
 // Block couplings at or below this magnitude are not added to the response.
 constexpr double response_value_tolerance = 1e-16;
+namespace cuda {
+class ResponseAssembly;
+struct HostStencilColumns;
+struct HostResponseSlots;
+
+HostStencilColumns stencil_columns(const Operator& response, const Domain& domain,
+                                   const std::vector<int>& storage_index, const std::vector<char>& regular_rows);
+HostResponseSlots response_slots(const Operator& response, const Domain& domain, const std::array<bool, 3>& periodic,
+                                 const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
+                                 const std::vector<char>& regular_rows);
+}   // namespace cuda
 
 // Fixed pattern of the response on field unknowns: every column that one Linear
 // particle couples to a row (offsets per axis [-1,1] for equal components,
@@ -47,6 +61,13 @@ struct ResponseLayout {
 ResponseLayout response_layout(const Operator& response, const Domain& domain, const std::vector<int>& unknown_index,
                                const std::vector<int>& storage_index);
 
+bool uses_cuda_response();
+// A supplied workspace reuses the CSR pattern. The caller resets the workspace
+// when the pattern changes and supplies zeroed numeric storage on each step.
+void accumulate_cuda(const std::vector<const ParticlesArray*>& charged_species, const Field3d& fieldB,
+                     const Domain& domain, double dt, const std::vector<int>& unknown_index, Operator& response,
+                     Field3d* predicted_current, std::shared_ptr<cuda::ResponseAssembly>* workspace = nullptr);
+
 // Add the response of the charged species to `response`, whose pattern comes
 // from response_pattern() and whose layout is `layout`. Particles must already
 // be grouped by cell, all species on the same cell grid.
@@ -58,6 +79,7 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 // cell are written once for all species.
 // With `current`, the predicted current J(x^{n+1/2}, v^n) of all species is
 // added to it in the same pass, from the same magnetic field.
+// The CUDA pass can also accumulate the unmasked predictor current.
 template <ShapeType ST = SHAPE>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, double dt,
                         const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,

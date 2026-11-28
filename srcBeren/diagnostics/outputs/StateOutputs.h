@@ -17,6 +17,7 @@ class RecoveryOutput : public IDiagnosticOutput {
 
    public:
     RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval);
+    void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };
 
