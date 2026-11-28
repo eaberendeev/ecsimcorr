@@ -322,8 +322,8 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
                                               field_system.response_layout, field_system.L, &fieldJp);
 }
 
-void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
-                                                 Field3d& J) {
+const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
+                                                            const Field3d& B, Field3d& J) {
     RECORD_TIMER;
     const double dt = dt_;
 
@@ -342,6 +342,7 @@ void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, 
     const double err = solve_predictor(rhs, solution);
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
+    return field_system.prepared_predictor_matrix();
 }
 
 double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solution) {
