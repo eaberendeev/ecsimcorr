@@ -73,18 +73,23 @@ class AdaptiveSubstepping {
     }
 
     // Returns false for a non-finite orbit; `leaves` then must not be deposited.
-    // `guess` is the end state of the previous field evaluation.
+    // `guess` is the end state of the previous field evaluation. `level` is
+    // the substep depth kept across the field evaluations of one step: leaves
+    // are at most dt / 2^level long, and the level grows to the deepest leaf.
+    // A split, once needed, stays, so the source J[E] is continuous between
+    // the evaluations; the caller resets the level to 0 at a new step.
     bool advance(const GuidingCenterPush& pusher, const GuidingCenter& initial, const GuidingCenter& guess, double dt,
-                 const IntervalFieldFunction& fields, bool use_aitken, std::vector<Leaf>& leaves,
-                 PushStatistics& stats) const {
+                 const IntervalFieldFunction& fields, bool use_aitken, std::vector<Leaf>& leaves, PushStatistics& stats,
+                 int& level) const {
         leaves.clear();
         PushStatistics step;
         step.particles = 1;
         GuidingCenter finish = guess;
-        const bool valid = advance(pusher, 0.0, 1.0, initial, finish, 0, dt, fields, use_aitken, leaves, step);
+        const bool valid = advance(pusher, 0.0, 1.0, initial, finish, 0, level, dt, fields, use_aitken, leaves, step);
         if (valid) {
             step.leaves = static_cast<long>(leaves.size());
             step.failed_particles = step.leaf_failures > 0;
+            level = std::max(level, step.depth);
         }
         stats.merge(step);
         return valid;
@@ -93,7 +98,7 @@ class AdaptiveSubstepping {
    private:
     template <typename FieldFn>
     bool advance(const GuidingCenterPush& pusher, double begin, double end, const GuidingCenter& start,
-                 GuidingCenter& finish, int depth, double dt, const FieldFn& fields, bool use_aitken,
+                 GuidingCenter& finish, int depth, int level, double dt, const FieldFn& fields, bool use_aitken,
                  std::vector<Leaf>& leaves, PushStatistics& step) const {
         const double tau = (end - begin) * dt;
         step.depth = std::max(step.depth, depth);
@@ -102,42 +107,44 @@ class AdaptiveSubstepping {
                 ++step.root_failures;
             return false;
         }
-        const auto interval_fields = [&](const Vector3R& a, const Vector3R& b) { return fields(a, b, begin, end); };
         const int limit = enabled_ ? max_depth_ : 0;
-        // Newton only where the interval cannot be split any more.
-        const PushResult result = pusher.push(start, finish, tau, interval_fields, use_aitken, depth >= limit);
-        step.iteration_sum += result.iterations;
-        step.max_iterations = std::max(step.max_iterations, result.iterations);
-        if (depth == 0 && !result.converged)
-            ++step.root_failures;
-        const auto& p = result.state;
-        if (!std::isfinite(p.v_parallel) || !std::isfinite(p.position.x()) || !std::isfinite(p.position.y()) ||
-            !std::isfinite(p.position.z()) || !std::isfinite(result.position_residual) ||
-            !std::isfinite(result.velocity_residual))
-            return false;
-        finish = p;
-
-        if (!result.converged && depth < limit) {
-            const double half = begin + 0.5 * (end - begin);
-            if (!(begin < half && half < end))
+        // Intervals above the kept level are split without a solve.
+        if (depth >= std::min(level, limit)) {
+            const auto interval_fields = [&](const Vector3R& a, const Vector3R& b) { return fields(a, b, begin, end); };
+            // Newton only where the interval cannot be split any more.
+            const PushResult result = pusher.push(start, finish, tau, interval_fields, use_aitken, depth >= limit);
+            step.iteration_sum += result.iterations;
+            step.max_iterations = std::max(step.max_iterations, result.iterations);
+            if (depth == 0 && !result.converged)
+                ++step.root_failures;
+            const GuidingCenter& p = result.state;
+            if (!std::isfinite(p.v_parallel) || !std::isfinite(p.position.x()) || !std::isfinite(p.position.y()) ||
+                !std::isfinite(p.position.z()) || !std::isfinite(result.position_residual) ||
+                !std::isfinite(result.velocity_residual))
                 return false;
+            finish = p;
+            if (result.converged || depth >= limit) {
+                if (!result.converged) {
+                    ++step.leaf_failures;
+                    step.max_leaf_residue_r = std::max(step.max_leaf_residue_r, result.position_residual);
+                    step.max_leaf_residue_v = std::max(step.max_leaf_residue_v, result.velocity_residual);
+                }
+                leaves.push_back({begin, end, start, finish});
+                return true;
+            }
             ++step.retries;
-            GuidingCenter mid = start;
-            if (!advance(pusher, begin, half, start, mid, depth + 1, dt, fields, use_aitken, leaves, step))
-                return false;
-            finish = mid;
-            return advance(pusher, half, end, mid, finish, depth + 1, dt, fields, use_aitken, leaves, step);
         }
-        if (!result.converged) {
-            ++step.leaf_failures;
-            step.max_leaf_residue_r = std::max(step.max_leaf_residue_r, result.position_residual);
-            step.max_leaf_residue_v = std::max(step.max_leaf_residue_v, result.velocity_residual);
-        }
-        leaves.push_back({begin, end, start, finish});
-        return true;
+        const double half = begin + 0.5 * (end - begin);
+        if (!(begin < half && half < end))
+            return false;
+        GuidingCenter mid = start;
+        if (!advance(pusher, begin, half, start, mid, depth + 1, level, dt, fields, use_aitken, leaves, step))
+            return false;
+        finish = mid;
+        return advance(pusher, half, end, mid, finish, depth + 1, level, dt, fields, use_aitken, leaves, step);
     }
 
-    bool enabled_ = false;
+    bool enabled_ = true;
     int max_depth_ = 4;
 };
 

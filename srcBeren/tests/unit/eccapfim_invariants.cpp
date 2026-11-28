@@ -2,6 +2,7 @@
 #include <fstream>
 #include <limits>
 #include <random>
+#include <string_view>
 
 #include "simulation/eccapfim/algorithms_eccapfim.h"
 #include "simulation/eccapfim/simulation_eccapfim.h"
@@ -500,6 +501,147 @@ void coupled_invariants() {
     }
 }
 
+struct OrbitAccuracyProbe : SimulationEccapfim {
+    using SimulationEccapfim::SimulationEccapfim;
+    static constexpr double resolved_current = 1e-3;
+
+    void evaluate_current(const Field3d&, const Field3d&) override {
+        fieldJ.setZero();
+        if (orbit_tolerance_ > 0.0)
+            return;
+        for (int i = 0; i < fieldJ.capacity(); i += 3)
+            fieldJ[i] = resolved_current;
+    }
+};
+
+void coupled_orbit_accuracy() {
+    for (const char* solver : {"anderson", "ngmres"}) {
+        nlohmann::json config = settings();
+        config["Eccapfim"] = {{"preconditioner", "mass_matrix"},
+                              {"coupled_fields", true},
+                              {"coupled_solver", solver},
+                              {"inexact_orbits", 0.1},
+                              {"coupled_history", std::string_view(solver) == "anderson" ? 0 : 3}};
+        const nlohmann::json species = {{"particles", nlohmann::json::array()}};
+        char name[] = "eccapfim_invariants";
+        char* argv[] = {name};
+        OrbitAccuracyProbe sim(config, species, 1, argv);
+        sim.init();
+        sim.prepare_step(1);
+        sim.make_step(1);
+
+        // The cheap current gives F=0 at the initial fields. The resolved
+        // current is uniform, so Ampere changes E by -dt J and B stays zero.
+        const double expected = -sim.dt_ * OrbitAccuracyProbe::resolved_current;
+        check::near(sim.fieldEn(GHOST_CELLS, GHOST_CELLS, GHOST_CELLS, 0), expected, 1e-12,
+                    "accepted field solves Ampere with the resolved current");
+        check::near(sim.fieldJ[0], OrbitAccuracyProbe::resolved_current, 1e-15, "accepted current is resolved");
+        sim.finalize();
+    }
+}
+
+// Cylinder wall, er0 (Dirichlet E on the ZMIN layer) and damping layers in one
+// coupled run: particles leave through the cylinder, the prescribed ring does
+// boundary work, and the step balance closes with both.
+void cylinder_er0_damping_balance() {
+    auto config = settings();
+    config["NumCellsX"] = 8;
+    config["NumCellsY"] = 8;
+    config["NumCellsZ"] = 5;
+    config["Dx"] = config["Dy"] = config["Dz"] = 1.0;
+    config["Dt"] = 0.8;
+    config["CylinderDomain"] = {{"radius", 3.5}, {"center", {4.0, 4.0}}};
+    config["Boundary_conditions"] = nlohmann::json::parse(
+        R"([{"open":[{"face":"CYLINDER"},{"face":"ZMAX"}]},
+            {"er0":{"face":"ZMIN","mode":"solv","profile":"cosine","r0":2.0,"width":1.0,"potential_drop":30.0}}])");
+    config["DampingType"] = "Rectangle";
+    config["DampCellsX_glob"] = {0, 0};
+    config["DampCellsY_glob"] = {0, 0};
+    config["DampCellsZ_glob"] = {0, 5};
+    config["Eccapfim"] = {{"preconditioner", "mass_matrix"}, {"coupled_fields", true}};
+    auto sim = simulation(config);
+    sim->fieldBInit.data().setConstant(0.2);
+    for (const Vector3R& r : {Vector3R(6.9, 4.1, 2.5), Vector3R(4.2, 1.1, 1.5), Vector3R(3.0, 4.0, 3.5)}) {
+        sim->species.at("Electrons")->add_particle(Particle(r, {0.6, -0.5, 0.2}));
+        sim->species.at("Ions")->add_particle(Particle(r, {-0.05, 0.05, 0.02}));
+    }
+    // Free E DOFs: the open masks without the prescribed er0 DOFs.
+    Field3d mask(sim->domain.size(), 3);
+    mask.data().setOnes();
+    sim->bc_handler.apply_to_fields(mask, FieldType::ELECTRIC, sim->domain);
+    for (const ElectricDirichletEntry& entry : sim->bc_handler.electric_dirichlet(sim->domain)) {
+        const std::array<int, 4> index = sim->domain.grid.pos_vind_range(entry.row);
+        mask(index[0], index[1], index[2], index[3]) = 0.0;
+    }
+    const IndexRange range = sim->bc_handler.active_range(sim->domain.grid);
+    double lost_total = 0, work_total = 0, damped_total = 0;
+    for (int step = 1; step <= 4; ++step) {
+        const double undamped = energy(*sim);
+        sim->prepare_step(step);
+        const double before = energy(*sim);
+        damped_total += undamped - before;
+        sim->make_step(step);
+        Field3d prescribed = sim->fieldEp, free_electric = sim->fieldEp;
+        prescribed.data().array() *= 1.0 - mask.data().array();
+        free_electric.data().array() *= mask.data().array();
+        const double work = sim->dt_ * (dot_product_sum(prescribed, sim->fieldJ, range) +
+                                        dot_product_sum(free_electric, sim->maxwell.curlB * sim->fieldBHalf, range) -
+                                        dot_product_sum(sim->fieldBHalf, sim->maxwell.curlE * sim->fieldEp, range));
+        double lost = 0;
+        for (const auto& [name, sp] : sim->species) lost += sp->step_state.total_lost_energy();
+        check::near(energy(*sim) - before + lost - work, 0, 1e-9, "cylinder + er0 step energy balance");
+        lost_total += lost;
+        work_total += std::abs(work);
+        sim->make_diagnostic(step);
+    }
+    check::require(lost_total > 0, "no particle left through the cylinder");
+    check::require(work_total > 1e-6, "er0 ring did no boundary work");
+    check::require(damped_total > 0, "damping layer removed no field energy");
+    sim->finalize();
+}
+
+// A grazing electron at the cylinder wall (initial state of the Canon restart
+// failure, with uniform fields): the orbit ends inside or on the wall. The
+// failure itself needs the dumped fields (eccapfim_replay).
+void grazing_cylinder_orbit() {
+    auto config = settings();
+    config["NumCellsX"] = 120;
+    config["NumCellsY"] = 120;
+    config["NumCellsZ"] = 40;
+    config["Dx"] = config["Dy"] = config["Dz"] = 0.5;
+    config["Dt"] = 10.0;
+    config["CylinderDomain"] = {{"radius", 30.0}, {"center", {30.0, 30.0}}};
+    config["Boundary_conditions"] =
+        nlohmann::json::parse(R"([{"open":[{"face":"CYLINDER"},{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+    auto sim = simulation(config);
+    const auto& domain = sim->domain;
+    const auto policy = sim->bc_handler.path_policy(*sim->species.at("Electrons"), domain);
+    Field3d electric(domain.size(), 3), magnetic(domain.size(), 3), current(domain.size(), 3);
+    current.setZero();
+    const Vector3R e_field(0.00032201865255260676, -9.627104040384685e-05, 0.0004557704378659335);
+    const Vector3R b_field(-0.029299428028536162, -0.0037228725304128793, 0.03863710138731549);
+    for (int i = 0; i < domain.size().x(); ++i)
+        for (int j = 0; j < domain.size().y(); ++j)
+            for (int k = 0; k < domain.size().z(); ++k)
+                for (int c = 0; c < 3; ++c) {
+                    electric(i, j, k, c) = e_field[c];
+                    magnetic(i, j, k, c) = b_field[c];
+                }
+    // The wall masks make the gathered fields jump at the cylinder.
+    sim->bc_handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
+    sim->bc_handler.apply_to_fields(magnetic, FieldType::MAGNETIC, domain);
+    const Particle initial({59.608846141180244, 34.827092484133544, 8.114589802587274},
+                           {0.0007919688820674304, -0.0036242047577712943, -0.03936669479247835});
+    algorithmsECCAPFIM::OrbitBoundaryEvents event;
+    const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1.0, -0.001, 10.0,
+                                                              domain, 1e-3, 100, &sim->bc_handler, policy, &event);
+    const double radius = std::hypot(end.coord.x() - 30.0, end.coord.y() - 30.0);
+    check::require(radius <= 30.0 + 1e-12, "grazing orbit ends outside the cylinder");
+    if (event.removed == Face::CYLINDER)
+        check::near(radius, 30.0, 1e-12, "grazing orbit is absorbed on the wall");
+    sim->finalize();
+}
+
 void cold_plasma() {
     auto config = settings();
     config["NumCellsZ"] = 1;   // Degenerate periodic direction, including all duplicated stencil columns.
@@ -694,6 +836,36 @@ void failure_is_not_a_step() {
     }
     check::require(failed, "nonperiodic boundaries silently accepted");
 }
+
+// Eccapfim.accept_rtol accepts a coupled solve that stops above the tolerance
+// but within accept_rtol |F_0|; without it the same step stops the run.
+void accept_unconverged_step() {
+    for (const double accept : {0.0, 1.0}) {
+        auto config = settings();
+        config["Eccapfim"] = {{"preconditioner", "mass_matrix"},
+                              {"coupled_fields", true},
+                              {"coupled_solver", "ngmres"},
+                              {"coupled_max_outer", 1},
+                              {"coupled_atol", 1e-16},
+                              {"coupled_rtol", 0.0},
+                              {"accept_rtol", accept}};
+        auto sim = simulation(config);
+        sim->species.at("Electrons")->add_particle(Particle({2.79, 1.0, 1.0}, {0.3, 0.1, 0}));
+        sim->prepare_step(1);
+        bool failed = false;
+        try {
+            sim->make_step(1);
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
+        check::require(failed == (accept == 0.0), "accept_rtol decides whether an unconverged step stops the run");
+        if (!failed)
+            check::require(
+                sim->fieldEn.data().allFinite() && sim->species.at("Electrons")->get_total_num_of_particles() == 1,
+                "accepted unconverged step keeps a consistent state");
+        sim->finalize();
+    }
+}
 void external_work() {
     auto sim = simulation(settings());
     sim->fieldE_external.data().setConstant(0.07);
@@ -877,11 +1049,14 @@ int main() {
         orbit_invariants();
         sticky_substeps();
         coupled_invariants();
+        check::scenario("ECCAPFIM checks apparent convergence with resolved orbits", coupled_orbit_accuracy);
         wall_orbits();
         accelerated_wall_orbits();
         decelerating_wall_orbits();
         mixed_boundary_deposit();
         wall_coupled_invariants();
+        check::scenario("ECCAPFIM grazing orbit at the cylinder wall", grazing_cylinder_orbit);
+        check::scenario("ECCAPFIM cylinder, er0 and damping energy balance", cylinder_er0_damping_balance);
         cold_plasma();
         check::scenario("ECCAPFIM magnetized orbits converge without substeps", magnetized_orbits);
         check::scenario("ECCAPFIM mass matrix equals frozen-orbit response", mass_matrix_response);
@@ -895,5 +1070,6 @@ int main() {
         restart();
         particle_failure_dump();
         failure_is_not_a_step();
+        check::scenario("ECCAPFIM accept_rtol for unconverged coupled steps", accept_unconverged_step);
     });
 }

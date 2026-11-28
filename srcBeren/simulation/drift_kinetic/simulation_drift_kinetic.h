@@ -47,6 +47,7 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     double extra_kinetic_energy() const override;
     double extra_previous_kinetic_energy() const override;
     double extra_external_work() const override;
+    double extra_dirichlet_work() const override;
 
     double extra_lost_energy() const override {
         return lost_energy_;
@@ -99,11 +100,11 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     using Species = std::map<std::string, std::unique_ptr<driftKinetic::DriftKineticParticles>>;
     void convert_initial_particles();
     // Open walls: the orbit of a guiding centre that leaves the box is cut at
-    // the wall, at the step fraction theta found by bisection.
-    bool outside_box(const Vector3R& position) const;
+    // the wall (planes or cylinder), at the step fraction theta found by bisection.
+    bool outside_walls(const Vector3R& position) const;
     template <typename FieldFn>
     bool cut_at_wall(const driftKinetic::GuidingCenter& start, const FieldFn& fields,
-                     std::vector<driftKinetic::Leaf>& leaves, double& theta) const;
+                     std::vector<driftKinetic::Leaf>& leaves, double& theta, int level) const;
     bool walls_ = false;   // some axis is nonperiodic (open faces)
 
     // Adaptive species, by the name of the guiding-centre part.
@@ -125,8 +126,13 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     };
 
     std::map<std::string, std::vector<std::vector<Absorption>>> absorbed_;
+    // Substep level of every marker, kept over the field evaluations of a step
+    // (AdaptiveSubstepping::advance), per cell and marker.
+    std::map<std::string, std::vector<std::vector<int>>> substep_levels_;
+    // B^n gathered at the initial position of each marker, per cell.
+    std::map<std::string, std::vector<std::vector<Vector3R>>> step_start_magnetic_;
     double lost_energy_ = 0.0;                                                     // of the accepted step
-    std::map<std::string, std::array<std::pair<double, long>, 6>> lost_by_face_;   // energy, count
+    std::map<std::string, std::array<std::pair<double, long>, 7>> lost_by_face_;   // energy, count
     // Recovery file of a guiding-centre species under `root` (".", or ".." on restart).
     static std::string recovery_file(const std::string& root, const std::string& name);
     int recovery_interval_ = 0;   // of the `recovery` output; 0: none
@@ -135,6 +141,8 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     Species particles_, initial_particles_, trial_particles_;
     std::map<std::string, driftKinetic::PushStatistics> push_stats_;
     driftKinetic::GuidingCenterPush push_;
+    double push_atol_ = 1e-16, push_rtol_ = 1e-13;   // configured; scaled by inexact orbits
+    int push_iterations_ = 100;
     driftKinetic::AdaptiveSubstepping adaptive_;
     Field3d magnetic_begin_, magnetic_end_;                        // full B^n and B^{n+1} of the current iterate
     std::vector<Field3d> thread_current_, thread_magnetization_;   // per-thread deposits of one evaluation

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "particles/particle_path.h"
 #include "runtime/profiler.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
 #include "utils/containers.h"
@@ -46,19 +47,23 @@ void SimulationDriftKinetic::init() {
         coupled_fields_ = true;
     if (!coupled_fields_)
         throw std::invalid_argument("drift_kinetic requires Eccapfim.coupled_fields=true");
-    // Nonperiodic axes: open (absorbing) faces only. The guiding-centre stencil
-    // with the B differences reaches two nodes past a wall: two ghost layers.
-    const char* face_names[6] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"};
-    std::array<bool, 6> open_faces{};
+    // Nonperiodic axes: open (absorbing) faces only; er0 absorbs particles like
+    // open. The guiding-centre stencil with the B differences reaches two nodes
+    // past a wall: two ghost layers.
+    const char* face_names[7] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
+    std::array<bool, 7> open_faces{};
     for (const auto& entry : system_config.value("Boundary_conditions", nlohmann::json::array()))
-        if (entry.is_object() && entry.contains("open")) {
-            const auto& faces = entry.at("open");
+        for (const char* absorbing : {"open", "er0"}) {
+            if (!entry.is_object() || !entry.contains(absorbing))
+                continue;
+            const auto& faces = entry.at(absorbing);
             for (const auto& face : faces.is_array() ? faces : nlohmann::json::array({faces}))
-                for (int f = 0; f < 6; ++f)
+                for (int f = 0; f < 7; ++f)
                     if (face.value("face", std::string()) == face_names[f])
                         open_faces[f] = true;
         }
-    for (int d = 0; d < 3; ++d) {
+    // A cylinder (inside the X-Y box, checked by ECCAPFIM) replaces the X and Y faces.
+    for (int d = domain.geom.use_cylinder ? 2 : 0; d < 3; ++d) {
         if (bc_handler.is_periodic(d))
             continue;
         walls_ = true;
@@ -67,6 +72,11 @@ void SimulationDriftKinetic::init() {
                 "drift_kinetic with walls needs two ghost layers: configure with -DBEREN_GHOST_CELLS=2");
         if (!open_faces[2 * d] || !open_faces[2 * d + 1])
             throw std::invalid_argument("drift_kinetic guiding centres support open (absorbing) walls only");
+    }
+    if (domain.geom.use_cylinder) {
+        walls_ = true;
+        if (!open_faces[static_cast<int>(Face::CYLINDER)])
+            throw std::invalid_argument("drift_kinetic with CylinderDomain needs an open CYLINDER face");
     }
     // Guiding centres have their own recovery files next to the kinetic ones.
     for (const auto& output :
@@ -83,8 +93,12 @@ void SimulationDriftKinetic::init() {
     if (solver != "picard" && solver != "aitken")
         throw std::invalid_argument("DriftKineticPush.solver must be picard or aitken");
     use_aitken_ = solver == "aitken";
-    push_.set_tolerances(push.value("atol", 1e-16), push.value("rtol", 1e-13), push.value("max_iterations", 100));
-    adaptive_.configure(push.value("substepping", false), push.value("max_substep_depth", 4));
+    push_atol_ = push.value("atol", 1e-16);
+    push_rtol_ = push.value("rtol", 1e-13);
+    orbit_tolerance_floor_ = std::min(orbit_tolerance_floor_, push_rtol_);
+    push_iterations_ = push.value("max_iterations", 100);
+    push_.set_tolerances(push_atol_, push_rtol_, push_iterations_);
+    adaptive_.configure(push.value("substepping", true), push.value("max_substep_depth", 4));
     coord_is_gc_ = push.value("coord_is_gc", false);
     fail_on_terminal_nonconvergence_ = push.value("fail_on_terminal_nonconvergence", false);
     fail_on_final_nonconvergence_ = push.value("fail_on_final_nonconvergence", false);
@@ -338,6 +352,12 @@ double SimulationDriftKinetic::extra_previous_kinetic_energy() const {
     return previous_energy_;
 }
 
+double SimulationDriftKinetic::extra_dirichlet_work() const {
+    const IndexRange range = bc_handler.active_range(domain.grid);
+    return dt_ * (dot_product_sum(fieldM, maxwell.curlE * fieldEp, range) -
+                  dot_product_sum(fieldEp, maxwell.curlB * fieldM, range));
+}
+
 double SimulationDriftKinetic::extra_external_work() const {
     return dt_ * dot_product_sum(fieldE_external, fieldJ_guiding, bc_handler.active_range(domain.grid));
 }
@@ -346,19 +366,42 @@ void SimulationDriftKinetic::begin_nonlinear_step() {
     SimulationEccapfim::begin_nonlinear_step();
     initial_particles_.clear();
     trial_particles_.clear();
-    for (const auto& [name, ptr] : particles_) {
-        initial_particles_[name] = ptr->clone();
-        trial_particles_[name] = ptr->clone();
-    }
+    substep_levels_.clear();
     magnetic_begin_ = fieldB + fieldBInit;
+    for (const Species::value_type& entry : particles_) {
+        const std::string& name = entry.first;
+        const driftKinetic::DriftKineticParticles& markers_by_cell = *entry.second;
+        initial_particles_[name] = markers_by_cell.clone();
+        trial_particles_[name] = markers_by_cell.clone();
+        std::vector<std::vector<int>>& levels = substep_levels_[name];
+        std::vector<std::vector<Vector3R>>& start_magnetic = step_start_magnetic_[name];
+        const int cells = markers_by_cell.size();
+        levels.resize(cells);
+        start_magnetic.resize(cells);
+        for (int cell = 0; cell < cells; ++cell) {
+            levels[cell].assign(markers_by_cell(cell).size(), 0);
+            start_magnetic[cell].resize(markers_by_cell(cell).size());
+        }
+        // Each field evaluation starts from these same positions and B^n.
+        const int chunk = algorithmsECCAPFIM::particle_cell_chunk(cells);
+#pragma omp parallel for schedule(dynamic, chunk)
+        for (int cell = 0; cell < cells; ++cell) {
+            const std::vector<driftKinetic::GuidingCenter>& markers = markers_by_cell(cell);
+            for (size_t p = 0; p < markers.size(); ++p)
+                start_magnetic[cell][p] = coupling_->magnetic_at(magnetic_begin_, markers[p].position);
+        }
+    }
 }
 
-bool SimulationDriftKinetic::outside_box(const Vector3R& position) const {
+bool SimulationDriftKinetic::outside_walls(const Vector3R& position) const {
     for (int d = 0; d < 3; ++d)
         if (!bc_handler.is_periodic(d) &&
             (position[d] < domain.geom.box_min[d] || position[d] > domain.geom.box_max[d]))
             return true;
-    return false;
+    if (!domain.geom.use_cylinder)
+        return false;
+    const double dx = position.x() - domain.geom.cyl_center.x(), dy = position.y() - domain.geom.cyl_center.y();
+    return dx * dx + dy * dy > domain.geom.cyl_radius * domain.geom.cyl_radius;
 }
 
 // The guiding centre whose step ends outside the box is advanced again over
@@ -367,19 +410,14 @@ bool SimulationDriftKinetic::outside_box(const Vector3R& position) const {
 // the wall plane. On return `leaves` cover [0, theta] in step fractions.
 template <typename FieldFn>
 bool SimulationDriftKinetic::cut_at_wall(const driftKinetic::GuidingCenter& start, const FieldFn& fields,
-                                         std::vector<driftKinetic::Leaf>& leaves, double& theta) const {
+                                         std::vector<driftKinetic::Leaf>& leaves, double& theta, int level) const {
     const Vector3R full_end = leaves.back().finish.position;
-    // Chord estimate of the wall hit, then bisection.
-    double lo = 0.0, hi = 1.0, guess = 1.0;
-    for (int d = 0; d < 3; ++d) {
-        if (bc_handler.is_periodic(d))
-            continue;
-        const double wall = full_end[d] < domain.geom.box_min[d]   ? domain.geom.box_min[d]
-                            : full_end[d] > domain.geom.box_max[d] ? domain.geom.box_max[d]
-                                                                   : full_end[d];
-        if (wall != full_end[d] && full_end[d] != start.position[d])
-            guess = std::min(guess, (wall - start.position[d]) / (full_end[d] - start.position[d]));
-    }
+    // Chord estimate of the wall hit (planes and cylinder), then bisection.
+    double lo = 0.0, hi = 1.0;
+    Vector3R chord_end = full_end;
+    const BoundaryCrossing chord =
+        shape_particle_path(start.position, full_end, domain, bc_handler.path_policy(), chord_end);
+    const double guess = chord.clipped ? chord.t_hit : 1.0;
     std::vector<driftKinetic::Leaf> inside, trial;
     driftKinetic::PushStatistics scratch;
     const double length = (domain.geom.box_max - domain.geom.box_min).length();
@@ -388,8 +426,10 @@ bool SimulationDriftKinetic::cut_at_wall(const driftKinetic::GuidingCenter& star
         const auto scaled = [&](const Vector3R& a, const Vector3R& b, double t0, double t1) {
             return fields(a, b, fraction * t0, fraction * t1);
         };
-        const bool valid = adaptive_.advance(push_, start, start, fraction * dt_, scaled, use_aitken_, trial, scratch);
-        if (valid && !outside_box(trial.back().finish.position)) {
+        int trial_level = level;
+        const bool valid =
+            adaptive_.advance(push_, start, start, fraction * dt_, scaled, use_aitken_, trial, scratch, trial_level);
+        if (valid && !outside_walls(trial.back().finish.position)) {
             lo = fraction;
             inside.swap(trial);
         } else {
@@ -405,16 +445,27 @@ bool SimulationDriftKinetic::cut_at_wall(const driftKinetic::GuidingCenter& star
         leaf.begin *= theta;
         leaf.end *= theta;
     }
-    // The end lies within the tolerance of the wall: put it on the plane.
+    // The end lies within the tolerance of the wall: put it on the wall.
     Vector3R& end = inside.back().finish.position;
+    const double tolerance = 1e-9 * length;
     for (int d = 0; d < 3; ++d) {
         if (bc_handler.is_periodic(d))
             continue;
-        const double tolerance = 1e-9 * length;
         if (end[d] - domain.geom.box_min[d] < tolerance)
             end[d] = domain.geom.box_min[d];
         else if (domain.geom.box_max[d] - end[d] < tolerance)
             end[d] = domain.geom.box_max[d];
+    }
+    if (domain.geom.use_cylinder) {
+        const Vector3R& center = domain.geom.cyl_center;
+        const double radius = domain.geom.cyl_radius;
+        const double dx = end.x() - center.x(), dy = end.y() - center.y();
+        const double r = std::hypot(dx, dy);
+        // Inside by construction; the bisection leaves it within the tolerance.
+        if (r > 0 && radius - r < tolerance) {
+            end.x() = center.x() + dx * (radius / r);
+            end.y() = center.y() + dy * (radius / r);
+        }
     }
     leaves.swap(inside);
     return true;
@@ -426,6 +477,8 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
 
     // `magnetic` is the full B^{n+1/2} iterate; B^{n+1} follows from the midpoint rule.
     magnetic_end_ = 2.0 * magnetic - magnetic_begin_;
+    const double push_rtol = std::max(push_rtol_, orbit_tolerance_);
+    push_.set_tolerances(push_atol_ * push_rtol / push_rtol_, push_rtol, push_iterations_);
     const driftKinetic::MagneticLevels levels{&magnetic_begin_, &magnetic, &magnetic_end_};
     coupling_->prepare(levels);
     // Thread-private source arrays, summed per species after its push: no atomic updates.
@@ -449,6 +502,8 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
         auto& trial = *trial_particles_.at(name);
         auto& absorbed = absorbed_[name];
         absorbed.assign(initial.size(), {});
+        std::vector<std::vector<int>>& substep_levels = substep_levels_.at(name);
+        const std::vector<std::vector<Vector3R>>& start_magnetic = step_start_magnetic_.at(name);
         driftKinetic::PushStatistics stats;
         long invalid = 0;
         std::exception_ptr failure;
@@ -459,10 +514,12 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
             std::vector<driftKinetic::Leaf> leaves;
             Field3d& current = thread_current_[omp_get_thread_num()];
             Field3d& magnetization = thread_magnetization_[omp_get_thread_num()];
-            // B at the orbit start does not change during the orbit iteration.
+            // B at an interior substep start is reused within the orbit iteration.
             Vector3R cached_start(0, 0, 0), cached_field(0, 0, 0);
             double cached_theta = -1.0;
-            const auto fields = [&](const Vector3R& a, const Vector3R& end, double theta0, double theta1) {
+            const Vector3R* step_start_field = nullptr;
+            const driftKinetic::IntervalFieldFunction fields = [&](const Vector3R& a, const Vector3R& end,
+                                                                  double theta0, double theta1) -> driftKinetic::Fields {
                 // A trial end past an open wall is evaluated at the wall: the stencil
                 // stays in storage, and such orbits are cut at the wall anyway.
                 Vector3R b = end;
@@ -470,12 +527,13 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                     for (int d = 0; d < 3; ++d)
                         if (!bc_handler.is_periodic(d))
                             b[d] = std::clamp(b[d], domain.geom.box_min[d], domain.geom.box_max[d]);
-                if (theta0 != cached_theta || !(a == cached_start)) {
+                if (theta0 > 0.0 && (theta0 != cached_theta || !(a == cached_start))) {
                     cached_field = coupling_->start_magnetic(levels, a, {theta0, theta1});
                     cached_start = a;
                     cached_theta = theta0;
                 }
-                return coupling_->interpolate(electric, levels, a, b, {theta0, theta1}, &cached_field);
+                return coupling_->interpolate(electric, levels, a, b, {theta0, theta1},
+                                              theta0 == 0.0 ? step_start_field : &cached_field);
             };
 #pragma omp for schedule(dynamic, chunk) reduction(+ : invalid)
             for (int cell = 0; cell < initial.size(); ++cell) {
@@ -484,13 +542,16 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                     auto& end = trial(cell);
                     absorbed[cell].assign(start.size(), {});
                     for (size_t p = 0; p < start.size(); ++p) {
-                        if (!adaptive_.advance(push_, start[p], end[p], dt_, fields, use_aitken_, leaves, local)) {
+                        step_start_field = &start_magnetic[cell][p];
+                        int& level = substep_levels[cell][p];
+                        if (!adaptive_.advance(push_, start[p], end[p], dt_, fields, use_aitken_, leaves, local,
+                                               level)) {
                             ++invalid;
                             continue;
                         }
                         double theta = 1.0;
-                        if (walls_ && outside_box(leaves.back().finish.position)) {
-                            if (!cut_at_wall(start[p], fields, leaves, theta)) {
+                        if (walls_ && outside_walls(leaves.back().finish.position)) {
+                            if (!cut_at_wall(start[p], fields, leaves, theta, level)) {
                                 ++invalid;
                                 continue;
                             }
@@ -506,6 +567,8 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                                     else if (hit.position[d] >= domain.geom.box_max[d])
                                         a.face = 2 * d + 1;
                                 }
+                            if (a.face < 0 && domain.geom.use_cylinder)
+                                a.face = static_cast<int>(Face::CYLINDER);
                         }
                         const double qw = start[p].charge * start[p].weight;
                         const double muw = start[p].mu * start[p].weight;
@@ -514,7 +577,7 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                             const Vector3R velocity = (leaf.finish.position - leaf.start.position) / (fraction * dt_);
                             coupling_->deposit(current, magnetization, levels, leaf.start.position,
                                                leaf.finish.position, velocity, qw * fraction, muw * fraction,
-                                               {leaf.begin, leaf.end});
+                                               {leaf.begin, leaf.end}, leaf.begin == 0.0 ? step_start_field : nullptr);
                         }
                         end[p] = leaves.back().finish;
                     }
@@ -543,6 +606,11 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
             }
         }
         push_stats_[name] = stats;
+        if (iteration_log_)
+            std::cout << "DRIFT_KINETIC_PUSH step=" << current_timestep_ << " species=" << name
+                      << " particles=" << stats.particles << " leaves=" << stats.leaves << " retries=" << stats.retries
+                      << " leaf_failures=" << stats.leaf_failures << " depth=" << stats.depth
+                      << " mean_iterations=" << stats.average_iterations() << std::endl;
 
         Field3d& species_current = species_free_current_[name];
         Field3d& species_magnetization = species_magnetization_[name];
@@ -564,6 +632,9 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
     }
     algorithmsECCAPFIM::copy_periodic_nodes(fieldJ_guiding, domain, &bc_handler);
     algorithmsECCAPFIM::copy_periodic_nodes(fieldM, domain, &bc_handler);
+    // B does not change on the masked wall nodes, so the guiding centres do no
+    // work M . dB there; M on those nodes must not drive a current either.
+    bc_handler.apply_to_fields(fieldM, FieldType::MAGNETIC, domain);
     // Magnetization current curl_B M on the same Yee operator as curl_B B.
     fieldJ += fieldJ_guiding + maxwell.curlB * fieldM;
 }
@@ -655,21 +726,22 @@ void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
         const double q = sp.charge(), m = sp.mass(), w = sp.weight();
 #pragma omp parallel for schedule(dynamic, 16)
         for (int cell = 0; cell < sp.size(); ++cell)
-            for (size_t p = 0; p < sp(cell).size(); ++p) {
-                const Vector3R point = mass_matrix_point(start(cell)[p].position, sp(cell)[p].position);
-                const Vector3R B = coupling_->magnetic_at(magnetic, point);
-                const double lenB = B.length();
-                if (!(lenB > 0.0) || !std::isfinite(lenB))
-                    continue;
-                const Vector3R b = B / lenB;
-                const double a = 0.25 * dt_ * dt_ * q * q * w / m;
-                const double c = 0.5 * dt_ * q * w / lenB;
-                Eigen::Matrix3d T;
-                T << a * b.x() * b.x(), a * b.x() * b.y() + c * b.z(), a * b.x() * b.z() - c * b.y(),
-                    a * b.y() * b.x() - c * b.z(), a * b.y() * b.y(), a * b.y() * b.z() + c * b.x(),
-                    a * b.z() * b.x() + c * b.y(), a * b.z() * b.y() - c * b.x(), a * b.z() * b.z();
-                add_particle_mass(bc_handler.wrap_periodic(point, domain), T);
-            }
+            for (size_t p = 0; p < sp(cell).size(); ++p)
+                for (int sample = 0; sample < mass_matrix_samples_; ++sample) {
+                    const Vector3R point = mass_matrix_point(start(cell)[p].position, sp(cell)[p].position, sample);
+                    const Vector3R B = coupling_->magnetic_at(magnetic, point);
+                    const double lenB = B.length();
+                    if (!(lenB > 0.0) || !std::isfinite(lenB))
+                        continue;
+                    const Vector3R b = B / lenB;
+                    const double a = 0.25 * dt_ * dt_ * q * q * w / m / mass_matrix_samples_;
+                    const double c = 0.5 * dt_ * q * w / lenB / mass_matrix_samples_;
+                    Eigen::Matrix3d T;
+                    T << a * b.x() * b.x(), a * b.x() * b.y() + c * b.z(), a * b.x() * b.z() - c * b.y(),
+                        a * b.y() * b.x() - c * b.z(), a * b.y() * b.y(), a * b.y() * b.z() + c * b.x(),
+                        a * b.z() * b.x() + c * b.y(), a * b.z() * b.y() - c * b.x(), a * b.z() * b.z();
+                    add_particle_mass(bc_handler.wrap_periodic(point, domain), T);
+                }
     }
 }
 
@@ -702,9 +774,9 @@ void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
         diag.addValue("modelSwitchEnergyDefect", switch_defect);
     // Absorption per face, for every guiding-centre species (the table columns are fixed at step 0).
     for (const auto& [name, ptr] : particles_) {
-        const char* face_names[6] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"};
+        const char* face_names[7] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
         const auto it = lost_by_face_.find(name);
-        for (int f = 0; f < 6; ++f) {
+        for (int f = 0; f < (domain.geom.use_cylinder ? 7 : 6); ++f) {
             const auto stats = it != lost_by_face_.end() ? it->second[f] : std::pair<double, long>{0.0, 0};
             diag.addBoundary(name + "_" + face_names[f] + "LostE", stats.first);
             diag.addBoundary(name + "_" + face_names[f] + "LostN", static_cast<double>(stats.second));

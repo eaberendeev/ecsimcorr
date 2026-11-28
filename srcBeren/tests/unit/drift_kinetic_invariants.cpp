@@ -19,8 +19,8 @@ using driftKinetic::DriftKineticParticles;
 using driftKinetic::Fields;
 using driftKinetic::GuidingCenter;
 using driftKinetic::GuidingCenterPush;
-using driftKinetic::PushResult;
 using driftKinetic::MagneticLevels;
+using driftKinetic::PushResult;
 using driftKinetic::YeeCoupling;
 
 Fields uniform_fields(const Vector3R& electric, const Vector3R& magnetic) {
@@ -71,7 +71,7 @@ void parallel_electric_acceleration() {
 void stiff_parallel_well() {
     const double k = 4.0, dt = 2.0;
     const std::function<Fields(const Vector3R&, const Vector3R&)> fields = [&](const Vector3R& start,
-                                                                              const Vector3R& end) {
+                                                                               const Vector3R& end) {
         const double z = 0.5 * (start.z() + end.z());
         return uniform_fields(Vector3R(0, 0, -k * z), Vector3R(0, 0, 1));
     };
@@ -140,7 +140,9 @@ void adaptive_substep_mirror() {
     std::vector<driftKinetic::Leaf> leaves;
     driftKinetic::PushStatistics stats;
     const GuidingCenter initial = particle(Vector3R(0, 0, 0), 1.0, 0.5);
-    check::require(adaptive.advance(push, initial, initial, 0.2, mirror, false, leaves, stats), "valid adaptive push");
+    int level = 0;
+    check::require(adaptive.advance(push, initial, initial, 0.2, mirror, false, leaves, stats, level),
+                   "valid adaptive push");
     check::require(stats.retries > 0 && leaves.size() > 1, "non-converged root step is bisected");
     double covered = 0.0;
     for (size_t i = 0; i < leaves.size(); ++i) {
@@ -151,6 +153,17 @@ void adaptive_substep_mirror() {
         }
     }
     check::near(covered, 1.0, 1e-15, "leaves cover the step");
+    // The kept level reproduces the split without retries: the next field
+    // evaluation of the step deposits on the same leaves.
+    check::require(level > 0, "bisection raises the kept substep level");
+    std::vector<driftKinetic::Leaf> repeated;
+    driftKinetic::PushStatistics repeated_stats;
+    const int kept_level = level;
+    check::require(adaptive.advance(push, initial, initial, 0.2, mirror, false, repeated, repeated_stats, level),
+                   "valid push at the kept level");
+    check::require(level == kept_level && repeated_stats.retries == 0, "kept level needs no new bisection");
+    check::require(repeated.size() >= leaves.size(), "kept level keeps the split");
+    check::near(repeated.back().end, 1.0, 0.0, "kept-level leaves cover the step");
     bool rejected = false;
     try {
         adaptive.configure(true, 31);
@@ -547,9 +560,12 @@ void perturb_fields(SimulationDriftKinetic& sim) {
 void coupled_energy_and_charge(const std::string& scheme, const std::string& solver, bool substepping) {
     auto config = settings(scheme);
     config["Eccapfim"]["coupled_solver"] = solver;
-    if (substepping)
+    if (substepping) {
         config["DriftKineticPush"] = {
             {"solver", "picard"}, {"substepping", true}, {"max_substep_depth", 8}, {"max_iterations", 6}};
+        // Exact orbits in every evaluation: the six Picard iterations then fail and split the step.
+        config["Eccapfim"]["inexact_orbits"] = 0.0;
+    }
     auto sim = simulation(config);
     perturb_fields(*sim);
     add_guiding_centers(*sim);
@@ -558,7 +574,7 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
             sim->species.at("Ions")->add_particle(Particle(r, {-0.1, 0.2, 0.05}));
     const double initial = total_energy(*sim);
     const auto range = sim->bc_handler.active_range(sim->domain.grid);
-    long retries = 0;
+    int split_steps = 0;
     for (int step = 1; step <= 6; ++step) {
         Field3d before, after;
         guiding_charge(*sim, before);
@@ -593,11 +609,12 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
         check::near(energy_after - energy_before - work + moment_work, 0, 1e-11, "guiding-centre energy theorem");
         check::near(total_energy(*sim), initial, 1e-10, "particle + field energy conservation");
         check::require(sim->nonlinear_residual < 1e-11, "accepted coupled field residual");
-        retries += sim->push_statistics("Electrons").retries;
+        // The accepted evaluation keeps the split of the step without new retries.
+        split_steps += sim->push_statistics("Electrons").depth > 0;
         sim->make_diagnostic(step);
     }
     if (substepping)
-        check::require(retries > 0, "substepping was exercised");
+        check::require(split_steps > 0, "substepping was exercised");
     check::require(sim->guiding_centers("Electrons").get_total_num_of_particles() == 4, "guiding centres kept");
     sim->finalize();
 }

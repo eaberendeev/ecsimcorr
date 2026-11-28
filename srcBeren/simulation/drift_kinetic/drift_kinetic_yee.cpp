@@ -365,11 +365,11 @@ Fields YeeCoupling::interpolate_impl(const Field3d& electric, const MagneticLeve
 
 void YeeCoupling::deposit(Field3d& current, Field3d& magnetization, const MagneticLevels& magnetic,
                           const Vector3R& start, const Vector3R& end, const Vector3R& velocity, double charge_weight,
-                          double moment_weight, StepInterval interval) const {
+                          double moment_weight, StepInterval interval, const Vector3R* start_magnetic) const {
     const Vector3R a = domain_.to_cell_coordinates(start), b = domain_.to_cell_coordinates(end);
     const double total = (b - a).length();
 
-    const Vector3R B0 = magnetic_at(magnetic, start, interval.begin);
+    const Vector3R B0 = start_magnetic ? *start_magnetic : magnetic_at(magnetic, start, interval.begin);
     const Vector3R B1 = magnetic_at(magnetic, end, interval.end);
     const Vector3R mean_b = 0.5 * (B0.normalized() + B1.normalized());
     const Vector3R hat_b = mean_b / mean_b.squaredNorm();

@@ -3,8 +3,8 @@
 #include <omp.h>
 
 #include <Eigen/Core>
-#include <algorithm>
 #include <Eigen/QR>
+#include <algorithm>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -13,17 +13,18 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "algorithms_eccapfim.h"
+#include "config/field_config.h"
+#include "coupling/stencil.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/OutputFactory.h"
-#include "config/field_config.h"
-#include "particles/particle_sources.h"
-#include "algorithms_eccapfim.h"
-#include "coupling/stencil.h"
+#include "fields/Damping.h"
 #include "fields/external_fieldsB.h"
 #include "fields/external_fieldsE.h"
-#include "io/recovery.h"
 #include "io/field_io.h"
+#include "io/recovery.h"
+#include "particles/particle_sources.h"
 #include "runtime/profiler.h"
 
 SimulationEccapfim::~SimulationEccapfim() = default;
@@ -41,14 +42,24 @@ void SimulationEccapfim::init() {
     for (const auto* key : {"NumCellsX", "NumCellsY", "NumCellsZ"})
         if (system_config.at(key).get<int>() < 1)
             throw std::invalid_argument("ECCAPFIM requires positive grid sizes");
-    if (system_config.contains("CylinderDomain") || system_config.value("DampingType", std::string("None")) != "None")
-        throw std::invalid_argument("ECCAPFIM requires a rectangular box without damping");
+    damping_parameters_ = damping_parameters_from_config(system_config);
     if (!system_config.contains("Boundary_conditions") || !system_config["Boundary_conditions"].is_array())
         throw std::invalid_argument("ECCAPFIM requires Boundary_conditions");
+    bool has_er0 = false;
     for (const auto& entry : system_config["Boundary_conditions"]) {
         if (!entry.is_object() || entry.size() != 1 ||
-            !(entry.contains("periodic") || entry.contains("open") || entry.contains("electron_reflection")))
-            throw std::invalid_argument("ECCAPFIM supports periodic, open and electron_reflection boundaries");
+            !(entry.contains("periodic") || entry.contains("open") || entry.contains("electron_reflection") ||
+              entry.contains("er0")))
+            throw std::invalid_argument("ECCAPFIM supports periodic, open, electron_reflection and er0 boundaries");
+        // er0 prescribes E on the open layer of its face: a Dirichlet condition
+        // of the coupled E+B solve, not an overwrite after it.
+        if (entry.contains("er0")) {
+            const auto& params = entry.at("er0");
+            for (const auto& face : params.is_array() ? params : nlohmann::json::array({params}))
+                if (face.value("mode", std::string("overwrite")) != "solv")
+                    throw std::invalid_argument("ECCAPFIM er0 requires mode \"solv\"");
+            has_er0 = true;
+        }
         if (entry.contains("electron_reflection")) {
             const auto check_face = [](const auto& params) {
                 const auto face = params.at("face").template get<std::string>();
@@ -96,15 +107,22 @@ void SimulationEccapfim::init() {
     coupled_history_ = cfg.value("coupled_history", 30);
     mass_matrix_every_iteration_ = cfg.value("mass_matrix_every_iteration", false);
     mass_matrix_check_ = cfg.value("mass_matrix_check", false);
+    mass_matrix_check_epsilon_ = cfg.value("mass_matrix_check_epsilon", 1e-7);
     const std::string mass_point = cfg.value("mass_matrix_point", std::string("orbit_midpoint"));
     if (mass_point != "orbit_midpoint" && mass_point != "orbit_end")
         throw std::invalid_argument("Eccapfim.mass_matrix_point must be orbit_midpoint or orbit_end");
     mass_matrix_at_end_ = mass_point == "orbit_end";
+    mass_matrix_samples_ = mass_matrix_at_end_ ? 1 : cfg.value("mass_matrix_samples", 1);
+    if (mass_matrix_samples_ < 1)
+        throw std::invalid_argument("Eccapfim.mass_matrix_samples must be >= 1");
     const std::string mass_solver = cfg.value("mass_matrix_solver", std::string("gmres"));
     if (mass_solver != "sparse_lu" && mass_solver != "gmres")
         throw std::invalid_argument("Eccapfim.mass_matrix_solver must be gmres or sparse_lu");
     mass_matrix_lu_ = mass_solver == "sparse_lu";
-    mass_matrix_tolerance_ = cfg.value("mass_matrix_tolerance", 1e-6);
+    mass_matrix_tolerance_ = cfg.value("mass_matrix_tolerance", 1e-2);
+    mass_matrix_max_iterations_ = cfg.value("mass_matrix_max_iterations", 20);
+    if (mass_matrix_max_iterations_ < 1)
+        throw std::invalid_argument("Eccapfim.mass_matrix_max_iterations must be >= 1");
     mass_preconditioner_name_ = cfg.value("mass_matrix_preconditioner", std::string("auto"));
     if (mass_preconditioner_name_ != "auto" && mass_preconditioner_name_ != "block_jacobi" &&
         mass_preconditioner_name_ != "fft" && mass_preconditioner_name_ != "fft_block_jacobi")
@@ -115,17 +133,25 @@ void SimulationEccapfim::init() {
     if (coupled_history_ < 0 || coupled_history_ > 100 || !(mass_matrix_tolerance_ > 0) ||
         !std::isfinite(mass_matrix_tolerance_))
         throw std::invalid_argument("ECCAPFIM: invalid NGMRES or mass-matrix settings");
+    if (has_er0 && !coupled_fields_)
+        throw std::invalid_argument("ECCAPFIM er0 requires Eccapfim.coupled_fields=true");
     coupled_atol_ = cfg.value("coupled_atol", 1e-10);
     coupled_rtol_ = cfg.value("coupled_rtol", 1e-10);
-    coupled_max_outer_ = cfg.value("coupled_max_outer", 20);
+    coupled_max_outer_ = cfg.value("coupled_max_outer", 100);
+    accept_rtol_ = cfg.value("accept_rtol", 0.0);
+    if (!std::isfinite(accept_rtol_) || accept_rtol_ < 0)
+        throw std::invalid_argument("Eccapfim.accept_rtol must be >= 0");
     coupled_gmres_restart_ = cfg.value("coupled_gmres_restart", 20);
     coupled_gmres_max_ = cfg.value("coupled_gmres_max", 60);
-    if (!std::isfinite(coupled_atol_) || coupled_atol_ <= 0 || !std::isfinite(coupled_rtol_) ||
-        coupled_rtol_ < 0 || coupled_max_outer_ < 1 || coupled_gmres_restart_ < 1 || coupled_gmres_max_ < 1)
+    inexact_orbits_ = cfg.value("inexact_orbits", 0.0);
+    if (!std::isfinite(coupled_atol_) || coupled_atol_ <= 0 || !std::isfinite(coupled_rtol_) || coupled_rtol_ < 0 ||
+        coupled_max_outer_ < 1 || coupled_gmres_restart_ < 1 || coupled_gmres_max_ < 1 || !(inexact_orbits_ >= 0) ||
+        !std::isfinite(inexact_orbits_))
         throw std::invalid_argument("ECCAPFIM: invalid coupled-field solver settings");
     absolute_tolerance_ = cfg.value("atol", 1e-10);
     relative_tolerance_ = cfg.value("rtol", 1e-10);
     particle_tolerance_ = cfg.value("particle_tolerance", 1e-12);
+    orbit_tolerance_floor_ = particle_tolerance_;
     mixing_ = cfg.value("mixing", 0.5);
     max_iterations_ = cfg.value("max_iterations", 200);
     history_ = cfg.value("history", 6);
@@ -169,8 +195,20 @@ void SimulationEccapfim::init_operators() {
     MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
     field_system_.init(stencils, domain, dt_, bc_handler);
     maxwell.init(std::move(stencils));
-    // Every nonperiodic face must define the fate of an outgoing particle.
-    for (int d = 0; d < 3; ++d) {
+    // The cylinder wall masks E and B like a flat open face; particles crossing
+    // it are removed. Inside the box it replaces the X and Y faces.
+    const bool cylinder = domain.geom.use_cylinder;
+    if (cylinder) {
+        if (!bc_handler.path_policy().clips(Face::CYLINDER))
+            throw std::invalid_argument("ECCAPFIM with CylinderDomain requires an open CYLINDER face");
+        for (int d = 0; d < 2; ++d)
+            if (bc_handler.is_periodic(d) ||
+                domain.geom.cyl_center[d] - domain.geom.cyl_radius < domain.geom.box_min[d] ||
+                domain.geom.cyl_center[d] + domain.geom.cyl_radius > domain.geom.box_max[d])
+                throw std::invalid_argument("ECCAPFIM CylinderDomain must lie inside a nonperiodic X-Y box");
+    }
+    // Every other nonperiodic face must define the fate of an outgoing particle.
+    for (int d = cylinder ? 2 : 0; d < 3; ++d) {
         const Face low[] = {Face::XMIN, Face::YMIN, Face::ZMIN};
         const Face high[] = {Face::XMAX, Face::YMAX, Face::ZMAX};
         if (!bc_handler.is_periodic(d) &&
@@ -190,12 +228,18 @@ void SimulationEccapfim::init_operators() {
                        unknown_range_.start[d];
         return 3 * (index[0] * n.y() * n.z() + index[1] * n.z() + index[2]) + domain.pos_vind(full, 3);
     };
-    Field3d mask(domain.size(), 3);
-    mask.data().setOnes();
+    electric_mask_.resize(domain.size(), 3);
+    electric_mask_.data().setOnes();
     // Reuse the exact component-dependent Yee mask of open/electron_reflection.
     // ELECTRIC does not sum periodic copies; deposits already target owners.
-    bc_handler.apply_to_fields(mask, FieldType::ELECTRIC, domain);
-    electric_free_ = pack(mask);
+    // er0 writes its prescribed values there: its Dirichlet DOFs are cleared.
+    bc_handler.apply_to_fields(electric_mask_, FieldType::ELECTRIC, domain);
+    for (const ElectricDirichletEntry& entry : bc_handler.electric_dirichlet(domain)) {
+        const std::array<int, 4> index = domain.grid.pos_vind_range(entry.row);
+        electric_mask_(index[0], index[1], index[2], index[3]) = 0.0;
+    }
+    has_dirichlet_ = !bc_handler.electric_dirichlet(domain).empty();
+    electric_free_ = pack(electric_mask_);
     density_free_.resize(domain.size(), 1);
     density_free_.data().setOnes();
     bc_handler.apply_to_fields(density_free_, FieldType::DENSITY, domain);
@@ -237,15 +281,19 @@ void SimulationEccapfim::init_operators() {
         stencil_operator_.init(
             first, nodes, [&](int i, int j, int k, int c) { return reduced_dof(i, j, k, c); }, electric_free_, maxwell_,
             periodic_axes);
-        // FFT on periodic axes and on conducting wall pairs (images); block Jacobi otherwise.
+        // auto: FFT on a fully periodic box, block Jacobi with walls. With walls
+        // the image FFT runs on a grid doubled along every wall axis and costs
+        // more than the extra block-Jacobi iterations (strong mirror 40x40x120:
+        // 20.7 s per step with block Jacobi, 26.6 s with the image FFT).
         const bool periodic = stencil_operator_.supports_circulant();
+        const bool fully_periodic = periodic_axes[0] && periodic_axes[1] && periodic_axes[2];
         using P = YeeStencilMatrix::Preconditioner;
         if (mass_preconditioner_name_ == "auto")
-            mass_preconditioner_kind_ = periodic ? P::Circulant : P::BlockJacobi;
+            mass_preconditioner_kind_ = fully_periodic ? P::Circulant : P::BlockJacobi;
         else
-            mass_preconditioner_kind_ = mass_preconditioner_name_ == "fft"     ? P::Circulant
+            mass_preconditioner_kind_ = mass_preconditioner_name_ == "fft"                ? P::Circulant
                                         : mass_preconditioner_name_ == "fft_block_jacobi" ? P::CirculantBlockJacobi
-                                                                                 : P::BlockJacobi;
+                                                                                          : P::BlockJacobi;
         if (mass_preconditioner_kind_ != P::BlockJacobi && !periodic)
             throw std::invalid_argument(
                 "Eccapfim.mass_matrix_preconditioner=fft needs periodic axes or conducting wall pairs");
@@ -334,6 +382,9 @@ void SimulationEccapfim::collect_charge_density(Field3d& field) const {
 
 void SimulationEccapfim::prepare_step(int timestep) {
     RECORD_TIMER;
+    // As in ECSIM, the layers damp the accepted fields before they become the
+    // old level: the energy balance of the step starts from the damped fields.
+    damping_energy_ = damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
     fieldE = fieldEn;
     fieldB = fieldBn;
     fieldJ.setZero();
@@ -397,8 +448,8 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
                         trial[p] = algorithmsECCAPFIM::advance_particle(
                             initial[p], electric, magnetic, kinetic_thread_current_[omp_get_thread_num()],
                             sp.is_neutral() ? 0 : sp.charge() / sp.mass(), sp.is_neutral() ? 0 : sp.charge() * sp.mpw(),
-                            dt_, domain, particle_tolerance_, particle_iterations_, &bc_handler, policy,
-                            &state.events(cell)[p], state.warm ? &guess : nullptr);
+                            dt_, domain, std::max(particle_tolerance_, orbit_tolerance_), particle_iterations_,
+                            &bc_handler, policy, &state.events(cell)[p], state.warm ? &guess : nullptr);
                     }
                 } catch (...) {
 #pragma omp critical(eccapfim_particle_failure)
@@ -665,7 +716,6 @@ void SimulationEccapfim::throw_unconverged(const std::string& solver, double tol
     throw std::runtime_error(message.str());
 }
 
-
 void SimulationEccapfim::accept_particles(ParticleIterations& states) {
     RECORD_TIMER;
     for (auto& [name, state] : states) {
@@ -704,8 +754,8 @@ void SimulationEccapfim::make_step(int timestep) {
         solve_fields_coupled();
         accept_nonlinear_step();
         timerTotal.finish();
-        std::cout << "ECCAPFIM coupled iterations=" << nonlinear_iterations
-                  << " residual=" << nonlinear_residual << '\n';
+        std::cout << "ECCAPFIM coupled iterations=" << nonlinear_iterations << " residual=" << nonlinear_residual
+                  << '\n';
         return;
     }
     solve_electric_field();
@@ -788,9 +838,11 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         diag.addValue(name + "Z", moments.kinetic.z());
         diag.addBoundary(name + "_InjectE", ptr->step_state.injection_energy);
         diag.addBoundary(name + "_InjectN", ptr->step_state.injection_count);
-        const char* face_names[] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"};
+        const char* face_names[] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
         int fi = 0;
-        for (const auto face : {Face::XMIN, Face::XMAX, Face::YMIN, Face::YMAX, Face::ZMIN, Face::ZMAX}) {
+        for (const Face face : ALL_FACES) {
+            if (face == Face::CYLINDER && !domain.geom.use_cylinder)
+                break;
             const auto it = ptr->step_state.boundary.find(face);
             const BoundaryStepEvents stats = it != ptr->step_state.boundary.end() ? it->second : BoundaryStepEvents{};
             const std::string prefix = name + "_" + face_names[fi++];
@@ -815,29 +867,51 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
     if (timestep > 0)
         external_work += extra_external_work();
     add_extra_diagnostics(diag);
-    const double e = (0.5 * dot_product_sum(fieldEn, fieldEn, range)), b = (0.5 * dot_product_sum(fieldBn, fieldBn, range));
-    const double delta = e + b - (0.5 * dot_product_sum(fieldE, fieldE, range)) - (0.5 * dot_product_sum(fieldB, fieldB, range));
+    const double e = (0.5 * dot_product_sum(fieldEn, fieldEn, range)),
+                 b = (0.5 * dot_product_sum(fieldBn, fieldBn, range));
+    const double delta =
+        e + b - (0.5 * dot_product_sum(fieldE, fieldE, range)) - (0.5 * dot_product_sum(fieldB, fieldB, range));
     // Magnetization enters through J = J_free + curl_B M, so its work M . dB is
     // already part of E . J and of the field energy change.
     const double balance = kinetic - previous - injected + delta - external_work + lost;
+    // Prescribed E (er0): Ampere holds on the free DOFs only. The particles
+    // gain dt E_h . J over all DOFs, the free E energy changes by
+    // dt E_h . (curl_B B_h - J) over the free DOFs and the B energy by
+    // -dt B_h . curl_E E_h; the remainder is the boundary work of the step.
+    // curl_B and curl_E are not adjoint on the prescribed layer, so no term
+    // is folded into the other.
+    double dirichlet_work = 0;
+    if (has_dirichlet_ && timestep > 0) {
+        Field3d prescribed = fieldEp, free_electric = fieldEp;
+        prescribed.data().array() *= 1.0 - electric_mask_.data().array();
+        free_electric.data().array() *= electric_mask_.data().array();
+        dirichlet_work = dt_ * (dot_product_sum(prescribed, fieldJ, range) +
+                                dot_product_sum(free_electric, maxwell.curlB * fieldBHalf, range) -
+                                dot_product_sum(fieldBHalf, maxwell.curlE * fieldEp, range)) +
+                         extra_dirichlet_work();
+    }
     diag.addValue("energyFieldE", e);
     diag.addValue("energyFieldB", b);
     diag.addValue("energyFieldBFull", (0.5 * dot_product_sum(fieldBn + fieldBInit, fieldBn + fieldBInit, range)));
     diag.addValue("totalInjectEnergy", injected);
     diag.addValue("totalEmitEnergy", 0);
     diag.addValue("totalLostEnergy", lost);
-    diag.addValue("energyDamping", 0);
+    diag.addValue("energyDamping", damping_energy_);
     diag.addValue("deltaKinetic", kinetic - previous);
     diag.addValue("deltaField", delta);
     diag.addValue("JeExWork", external_work);
     diag.addValue("JeRealWork", dt_ * dot_product_sum(fieldEp, fieldJ, range));
     diag.addValue("energyResidualRaw", balance);
-    diag.addValue("energyResidualDiscrete", balance);
-    diag.addValue("energyConserve", std::abs(balance));
+    if (has_dirichlet_)
+        diag.addValue("dirichletWork", dirichlet_work);
+    diag.addValue("energyResidualDiscrete", balance - dirichlet_work);
+    diag.addValue("energyConserve", std::abs(balance - dirichlet_work));
     diag.addValue("nonlinearResidual", nonlinear_residual);
     diag.addValue("nonlinearIterations", nonlinear_iterations);
     diag.addValue("nonlinearEvaluations", residual_evaluations_);
     diag.addValue("massSolveIterations", static_cast<double>(mass_solve_iterations_));
+    if (accept_rtol_ > 0)
+        diag.addValue("acceptedUnconverged", static_cast<double>(accepted_unconverged_));
     // Momentum of the accepted step: sum m w v of the markers (guiding centres:
     // m w v_par b) and sum E x B of the self fields. The scheme conserves
     // energy, not momentum: the columns show the momentum error.

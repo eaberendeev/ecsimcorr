@@ -20,6 +20,7 @@ AMGCL_USE_EIGEN_VECTORS_WITH_BUILTIN_BACKEND();
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "diagnostics/SpeciesMomentSource.h"
+#include "fields/Damping.h"
 #include "simulation/ecsim/field_system.h"
 #include "simulation/simulation.h"
 #include "yee_stencil_matrix.h"
@@ -83,15 +84,26 @@ class SimulationEccapfim : public Simulation {
     virtual double extra_lost_energy() const {
         return 0.0;
     }
+
+    // Part of the boundary work of prescribed E (er0) that `fieldJ` does not
+    // show: the guiding centres gain M . dB = dt M . curl_E E_h, while
+    // `fieldJ` carries curl_B M, and the two curls are not adjoint on the
+    // prescribed layer. Returns dt (M . curl_E E_h - E_h . curl_B M).
+    virtual double extra_dirichlet_work() const {
+        return 0.0;
+    }
+
     // Momentum of species kept outside `species` (guiding centres) at the accepted step.
     virtual Vector3R extra_momentum() const {
         return Vector3R(0, 0, 0);
     }
+
     // Grid moments of species kept outside `species` (guiding centres) for the
     // density, current and pressure outputs; none for the kinetic scheme.
     virtual const MomentSources* extra_moment_sources() const {
         return nullptr;
     }
+
     virtual void add_extra_diagnostics(Diagnostics&) {
     }
 
@@ -119,6 +131,11 @@ class SimulationEccapfim : public Simulation {
     Vector pack6(const Field3d& electric, const Field3d& magnetic) const;
     void unpack6(const Vector& vector, Field3d& electric, Field3d& magnetic) const;
     IndexRange unknown_range_;
+    // 1 on free E DOFs, 0 on masked and prescribed (er0) ones, on storage.
+    // Residuals and corrections are multiplied by it; iterates get the
+    // prescribed values from bc_handler.apply_to_fields.
+    Field3d electric_mask_;
+    bool has_dirichlet_ = false;
     Vector electric_free_;
     Field3d density_free_;
     EcsimFieldSystem field_system_;
@@ -149,10 +166,16 @@ class SimulationEccapfim : public Simulation {
     enum class CoupledSolver { Anderson, Ngmres, NewtonKrylov };
     void solve_fields_coupled();
     Vector coupled_residual(const Vector& state);
-    void solve_fields_anderson(Vector& state, Vector& residual);
+    // Returns false if not converged in coupled_max_outer iterations; `state`
+    // and `residual` are then the last evaluated iterate.
+    bool solve_fields_anderson(Vector& state, Vector& residual);
     // Throws with the residual, tolerance and iteration count of the last solve.
     [[noreturn]] void throw_unconverged(const std::string& solver, double tolerance) const;
-    void solve_fields_ngmres(Vector& state, Vector& residual);
+    // `initial_norm`: |F| of the first iterate of the step, for the relative tolerance.
+    // Returns false if not converged; `state` and `residual` are then the last iterate.
+    bool solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm);
+    // Accepts an unconverged solve within accept_rtol_ (logged and counted), throws otherwise.
+    void accept_or_throw(const std::string& solver, double initial_norm);
     void solve_fields_newton_krylov(Vector& state, Vector& residual);
     Vector jacobian_vector(const Vector& state, const Vector& direction, const Vector& base_residual);
     Vector gmres(const Vector& state, const Vector& rhs, int& iterations, bool& ok);
@@ -162,9 +185,25 @@ class SimulationEccapfim : public Simulation {
     bool coupled_fields_ = false;
     CoupledSolver coupled_solver_ = CoupledSolver::NewtonKrylov;
     double coupled_atol_ = 1e-10, coupled_rtol_ = 1e-10;
-    int coupled_max_outer_ = 20, coupled_gmres_restart_ = 20, coupled_gmres_max_ = 60;
+    int coupled_max_outer_ = 100, coupled_gmres_restart_ = 20, coupled_gmres_max_ = 60;
+    // Eccapfim.accept_rtol: an unconverged step with |F| <= atol + accept_rtol |F_0|
+    // is accepted instead of stopping the run (0: never).
+    double accept_rtol_ = 0.0;
+    long accepted_unconverged_ = 0;   // steps accepted that way since the start
     int coupled_history_ = 30;
     int residual_evaluations_ = 0;   // particle pushes in the last step
+    // Inexact orbits (Eccapfim.inexact_orbits = eta_max > 0): the next field
+    // evaluation solves the orbits to the relative tolerance
+    // min(eta_max, rho^2) |F| / |F_0| (at most 1e-3), with |F| the residual of
+    // the latest iterate, |F_0| that of the first one and rho = |F| / |F_prev|
+    // the observed contraction (Eisenstat & Walker), or to the configured
+    // tolerance if that is looser. Far from the solution the particles stop
+    // after one or two iterations; a fast field iteration gets accurate
+    // orbits. 0 (default): always the configured tolerances.
+    double inexact_orbits_ = 0.0;
+    double orbit_tolerance_floor_ = 0.0;   // smallest configured orbit tolerance
+    double orbit_tolerance_ = 0.0;   // of the next evaluation; 0: configured
+    void set_orbit_tolerance(double relative_residual, double contraction);
 
     // ---- Mass matrix (eccapfim_mass_matrix.cpp) -----------------------------
     // Frozen-response (dt/2) dJ/dE of Angus et al. (2023), with particles at
@@ -185,7 +224,9 @@ class SimulationEccapfim : public Simulation {
 
     std::vector<std::vector<MassPoint>> mass_points_;   // per thread, one rebuild
     // Point at which a particle enters the mass matrix for the orbit start -> end.
-    Vector3R mass_matrix_point(const Vector3R& start, const Vector3R& end) const;
+    // Sample `sample` of mass_matrix_samples_ evenly spaced chord points (unwrapped).
+    Vector3R mass_matrix_point(const Vector3R& start, const Vector3R& end, int sample) const;
+    int mass_matrix_samples_ = 1;
     void rebuild_mass_matrix(const Field3d& magnetic);
     void ensure_mass_matrix(const Field3d& magnetic);
     Vector solve_mass_system(const Vector& rhs);
@@ -198,16 +239,23 @@ class SimulationEccapfim : public Simulation {
     bool mass_matrix_ready_ = false;
     bool mass_matrix_every_iteration_ = false;
     bool mass_matrix_check_ = false;
+    double mass_matrix_check_epsilon_ = 1e-7;   // relative difference step of the check
     bool mass_matrix_at_end_ = false;   // xpic: latest end position; default: orbit midpoint
     bool mass_matrix_lu_ = false;       // sparse LU instead of GMRES
     std::string mass_preconditioner_name_ = "auto";
     YeeStencilMatrix::Preconditioner mass_preconditioner_kind_ = YeeStencilMatrix::Preconditioner::BlockJacobi;
-    double mass_matrix_tolerance_ = 1e-6;
+    double mass_matrix_tolerance_ = 1e-2;
+    // GMRES iteration cap of one preconditioner solve. The mirror runs: 20
+    // halves the step time against tolerance-only solves (about 50 iterations),
+    // 10 makes Anderson fall back to NGMRES at 16 markers per cell.
+    int mass_matrix_max_iterations_ = 20;
     long mass_solve_iterations_ = 0;
 
     // ---- Diagnostics and run control ----------------------------------------
     std::unique_ptr<Diagnostics> diagnostic_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
     bool failure_dump_ = false, iteration_log_ = false;
+    DampingParameters damping_parameters_;
+    double damping_energy_ = 0;   // field energy removed by the layers before this step
     int current_timestep_ = 0;
 };

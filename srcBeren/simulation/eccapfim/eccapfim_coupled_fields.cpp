@@ -12,6 +12,7 @@
 #include "algorithms_eccapfim.h"
 #include "runtime/profiler.h"
 #include "simulation_eccapfim.h"
+#include "utils/blas.h"
 
 SimulationEccapfim::Vector SimulationEccapfim::pack6(const Field3d& electric, const Field3d& magnetic) const {
     const auto n = unknown_range_.end - unknown_range_.start;
@@ -60,9 +61,16 @@ SimulationEccapfim::Vector SimulationEccapfim::coupled_residual(const Vector& st
     Field3d residual_b = fieldBHalf - fieldB + (0.5 * dt_) * (maxwell.curlE * fieldEp);
     algorithmsECCAPFIM::copy_periodic_nodes(residual_e, domain, &bc_handler);
     algorithmsECCAPFIM::copy_periodic_nodes(residual_b, domain, &bc_handler);
-    bc_handler.apply_to_fields(residual_e, FieldType::ELECTRIC, domain);
+    residual_e.data().array() *= electric_mask_.data().array();
     bc_handler.apply_to_fields(residual_b, FieldType::MAGNETIC, domain);
     return pack6(residual_e, residual_b);
+}
+
+void SimulationEccapfim::set_orbit_tolerance(double relative_residual, double contraction) {
+    constexpr double loosest = 1e-3;
+    const double eta = std::min(inexact_orbits_, contraction * contraction);
+    const double tolerance = std::min(loosest, eta * relative_residual);
+    orbit_tolerance_ = tolerance > orbit_tolerance_floor_ ? tolerance : 0.0;
 }
 
 SimulationEccapfim::Vector SimulationEccapfim::jacobian_vector(const Vector& state, const Vector& direction,
@@ -82,7 +90,12 @@ SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const 
     ensure_mass_matrix(fieldBHalf + fieldBInit);
     Field3d field_e(domain.size(), 3), field_b(domain.size(), 3);
     unpack6(vector, field_e, field_b);
-    const Field3d rhs_e = field_e + (0.5 * dt_) * (maxwell.curlB * field_b);
+    // A correction is zero on the masked and prescribed E DOFs: the identity
+    // rows of the mass system get a zero right-hand side, so curl_E of the
+    // E correction does not reach the B correction through the walls.
+    field_e.data().array() *= electric_mask_.data().array();
+    Field3d rhs_e = field_e + (0.5 * dt_) * (maxwell.curlB * field_b);
+    rhs_e.data().array() *= electric_mask_.data().array();
     const Vector rhs_vector = pack(rhs_e);
     const Vector correction_e = solve_mass_system(rhs_vector);
     Field3d correction_e_field(domain.size(), 3);
@@ -90,7 +103,7 @@ SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const 
     Field3d correction_b = field_b - (0.5 * dt_) * (maxwell.curlE * correction_e_field);
     algorithmsECCAPFIM::copy_periodic_nodes(correction_e_field, domain, &bc_handler);
     algorithmsECCAPFIM::copy_periodic_nodes(correction_b, domain, &bc_handler);
-    bc_handler.apply_to_fields(correction_e_field, FieldType::ELECTRIC, domain);
+    correction_e_field.data().array() *= electric_mask_.data().array();
     bc_handler.apply_to_fields(correction_b, FieldType::MAGNETIC, domain);
     return pack6(correction_e_field, correction_b);
 }
@@ -210,27 +223,43 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
 // P = [[I + dt/2 M, -dt/2 curl_B], [dt/2 curl_E, I]]; then x^A minimizes the
 // linearized residual over the history of iterates. Every candidate is judged
 // by the full nonlinear residual, i.e. by a complete particle push.
-void SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual) {
+bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm) {
     constexpr double gamma_a = 2.0, epsilon_b = 0.1, delta_b = 0.9, gamma_c = 2.0;
     constexpr int restart_after = 2;
-    const double initial_norm = residual.norm();
+    const double target = coupled_atol_ + coupled_rtol_ * initial_norm;
+    double previous_norm = initial_norm;
     Vector last_evaluated = state;
     std::vector<Vector> history_x, history_f;
     std::vector<double> history_norm;
     int restart_count = 0;
-    bool converged = false;
     for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
         nonlinear_iterations = outer;
+        if (mass_matrix_every_iteration_ && last_evaluated != state) {
+            residual = coupled_residual(state);
+            last_evaluated = state;
+        }
         nonlinear_residual = residual.norm();
+        if (orbit_tolerance_ > 0.0 &&
+            (nonlinear_residual <= target || outer == coupled_max_outer_ || restart_count >= restart_after)) {
+            orbit_tolerance_ = 0.0;
+            residual = coupled_residual(state);
+            last_evaluated = state;
+            nonlinear_residual = residual.norm();
+            restart_count = restart_after;
+        }
+        if (restart_count >= restart_after) {
+            history_x.clear();
+            history_f.clear();
+            history_norm.clear();
+            restart_count = 0;
+        }
         if (iteration_log_)
             std::cout << "ECCAPFIM_NGMRES step=" << current_timestep_ << " iteration=" << outer
                       << " residual=" << std::setprecision(17) << nonlinear_residual << std::endl;
         if (!residual.allFinite() || !std::isfinite(nonlinear_residual))
             throw std::runtime_error("ECCAPFIM: nonfinite coupled residual");
-        if (nonlinear_residual <= coupled_atol_ + coupled_rtol_ * initial_norm) {
-            converged = true;
+        if (nonlinear_residual <= target)
             break;
-        }
         if (outer == coupled_max_outer_)
             break;
 
@@ -249,6 +278,9 @@ void SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual) {
         if (mass_matrix_check_ && outer == 0)
             check_mass_matrix(state, residual);
         const Vector state_m = state - apply_right_preconditioner(residual);
+        if (orbit_tolerance_ > 0.0)
+            set_orbit_tolerance(nonlinear_residual / initial_norm, nonlinear_residual / previous_norm);
+        previous_norm = nonlinear_residual;
         const Vector residual_m = coupled_residual(state_m);
         last_evaluated = state_m;
         const double norm_m = residual_m.norm();
@@ -280,12 +312,6 @@ void SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual) {
         }
         // Restart the history after repeated growth of the accelerated residual.
         restart_count = (std::isfinite(norm_a) && norm_a > gamma_c * min_norm) ? restart_count + 1 : 0;
-        if (restart_count >= restart_after) {
-            history_x.clear();
-            history_f.clear();
-            history_norm.clear();
-            restart_count = 0;
-        }
         if (select_a) {
             state = state_a;
             residual = residual_a;
@@ -294,17 +320,19 @@ void SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual) {
             residual = residual_m;
         }
     }
-    if (!converged)
-        throw_unconverged("coupled NGMRES field solve", coupled_atol_ + coupled_rtol_ * initial_norm);
-    // Particles and sources must belong to the accepted fields.
-    if (last_evaluated != state)
+    // Particles and sources must belong to the returned fields.
+    if (last_evaluated != state) {
         residual = coupled_residual(state);
+        nonlinear_residual = residual.norm();
+    }
+    return nonlinear_residual <= target;
 }
 
 // Diagnostic of the frozen-response approximation (xpic
 // -npc_mass_matrix_check): compares P v with the finite-difference Jacobian
 // product (F(x + eps v) - F(x)) / eps for random E and B directions.
 void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& residual) {
+    orbit_tolerance_ = 0.0;   // finite differences need the configured orbit accuracy
     std::mt19937 rng(12345);
     std::uniform_real_distribution<double> u(-1, 1);
     // Directions: random E, random B, and the preconditioned step P^{-1} F of the solver.
@@ -330,7 +358,9 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
         const Field3d p_e = pe_field - (0.5 * dt_) * (maxwell.curlB * vb);
         const Field3d p_b = vb + (0.5 * dt_) * (maxwell.curlE * ve);
         const Vector pv = pack6(p_e, p_b);
-        const double eps = 1e-7 * (1.0 + state.norm()) / v.norm();
+        // The orbit solves have a finite tolerance: the difference step must
+        // stay well above that noise (Eccapfim.mass_matrix_check_epsilon).
+        const double eps = mass_matrix_check_epsilon_ * (1.0 + state.norm()) / v.norm();
         const Vector jv = (coupled_residual(state + eps * v) - residual) / eps;
         // The particle part alone: (dt/2) dJ v against the mass matrix.
         Field3d mv_field(domain.size(), 3);
@@ -352,69 +382,153 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
 
 // Anderson acceleration of the preconditioned fixed point
 // G(x) = x - P^{-1} F(x) (Walker & Ni 2011): one particle push per
-// iteration, against two for NGMRES. With history m the update is
-// x+ = x + g - (dX + dG) gamma, gamma = argmin |g - dG gamma|, g = G(x) - x.
-// Convergence and acceptance use the full nonlinear residual F, and the
-// accepted state is always the last evaluated one.
-void SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) {
+// iteration, against two for NGMRES. With g = G(x) - x and the differences
+// dX, dG of consecutive iterates and steps (history m), the update is
+// x+ = x + g - (dX + dG) gamma, gamma = argmin |g - dG gamma|. The least
+// squares problem is solved through the m x m Gram matrix dG^T dG, which
+// gains one row and column per iteration: O(N m) work instead of a QR of the
+// N x m matrix. Convergence and acceptance use the full nonlinear residual F,
+// and the accepted state is always the last evaluated one.
+bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) {
     const double initial_norm = residual.norm();
-    std::vector<Vector> history_x, history_g;
-    bool converged = false;
+    const double target = coupled_atol_ + coupled_rtol_ * initial_norm;
+    constexpr double restart_growth = 10.0;
+    constexpr int restart_stall = 2;
+    int stalled = 0;
+    std::vector<Vector> delta_x, delta_g;
+    Eigen::MatrixXd gram(0, 0);
+    Vector previous_state, previous_g;
+    double best_norm = std::numeric_limits<double>::infinity(), previous_norm = initial_norm;
     for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
         nonlinear_iterations = outer;
-        nonlinear_residual = residual.norm();
+        nonlinear_residual = std::sqrt(blas::squaredNorm(residual));
+        // A residual far above the best one means that J[E] jumped (an orbit
+        // was split anew), and no new best for several iterations that the
+        // history still mixes the old map in: the history is dropped.
+        if (nonlinear_residual < best_norm) {
+            best_norm = nonlinear_residual;
+            stalled = 0;
+        } else {
+            ++stalled;
+        }
+        const bool stalled_history = nonlinear_residual > restart_growth * best_norm || stalled >= restart_stall;
+        // Confirm the residual and commit the orbits at the configured accuracy.
+        // When the adaptive residual stalls, continue with that same accuracy
+        // for the rest of the step and discard the old secant pairs.
+        const bool tighten_orbits = orbit_tolerance_ > 0.0 &&
+                                    (stalled_history || nonlinear_residual <= target || outer == coupled_max_outer_);
+        if (tighten_orbits) {
+            orbit_tolerance_ = 0.0;
+            residual = coupled_residual(state);
+            nonlinear_residual = std::sqrt(blas::squaredNorm(residual));
+        }
+        if (stalled_history || tighten_orbits) {
+            stalled = 0;
+            delta_x.clear();
+            delta_g.clear();
+            gram.resize(0, 0);
+            previous_g.resize(0);
+            best_norm = nonlinear_residual;
+            previous_norm = nonlinear_residual;
+        }
         if (iteration_log_)
             std::cout << "ECCAPFIM_ANDERSON step=" << current_timestep_ << " iteration=" << outer
                       << " residual=" << std::setprecision(17) << nonlinear_residual << std::endl;
-        if (!residual.allFinite() || !std::isfinite(nonlinear_residual))
+        if (!std::isfinite(nonlinear_residual))
             throw std::runtime_error("ECCAPFIM: nonfinite coupled residual");
-        if (nonlinear_residual <= coupled_atol_ + coupled_rtol_ * initial_norm) {
-            converged = true;
-            break;
-        }
+        if (nonlinear_residual <= target)
+            return true;
         if (outer == coupled_max_outer_)
             break;
         if (mass_matrix_every_iteration_)
             mass_matrix_ready_ = false;
         if (mass_matrix_check_ && outer == 0)
             check_mass_matrix(state, residual);
-        const Vector g = -apply_right_preconditioner(residual);
-        Vector next = state + g;
-        const int m = static_cast<int>(history_x.size());
-        if (m > 0) {
-            Eigen::MatrixXd dX(state.size(), m), dG(state.size(), m);
-            for (int j = 0; j < m; ++j) {
-                dX.col(j) = state - history_x[j];
-                dG.col(j) = g - history_g[j];
+        Vector g = apply_right_preconditioner(residual);
+        blas::scale(g, -1.0);
+        if (coupled_history_ > 0 && previous_g.size() > 0) {
+            if (static_cast<int>(delta_g.size()) == coupled_history_) {
+                delta_x.erase(delta_x.begin());
+                delta_g.erase(delta_g.begin());
+                const int kept = static_cast<int>(delta_g.size());
+                gram = gram.bottomRightCorner(kept, kept).eval();
             }
-            const Vector gamma = dG.colPivHouseholderQr().solve(g);
-            const Vector accelerated = next - (dX + dG) * gamma;
-            if (accelerated.allFinite())
-                next = accelerated;
+            delta_x.emplace_back(state.size());
+            delta_g.emplace_back(g.size());
+            blas::sum(1.0, state, -1.0, previous_state, delta_x.back());
+            blas::sum(1.0, g, -1.0, previous_g, delta_g.back());
+            const int m = static_cast<int>(delta_g.size());
+            gram.conservativeResize(m, m);
+            for (int j = 0; j < m; ++j) gram(m - 1, j) = gram(j, m - 1) = blas::dot(delta_g[j], delta_g.back());
         }
-        history_x.push_back(state);
-        history_g.push_back(g);
-        if (static_cast<int>(history_x.size()) > coupled_history_) {
-            history_x.erase(history_x.begin());
-            history_g.erase(history_g.begin());
+        previous_state = state;
+        previous_g = g;
+        blas::axpby(1.0, g, 1.0, state);
+        const int m = static_cast<int>(delta_g.size());
+        if (m > 0) {
+            // The differences shrink with the residual over many orders: the
+            // Gram matrix is scaled to a unit diagonal before the solve.
+            Eigen::VectorXd projection(m), scale(m);
+            for (int j = 0; j < m; ++j) {
+                projection[j] = blas::dot(delta_g[j], g);
+                scale[j] = gram(j, j) > 0 ? 1.0 / std::sqrt(gram(j, j)) : 0.0;
+            }
+            const Eigen::MatrixXd scaled = scale.asDiagonal() * gram * scale.asDiagonal();
+            const Eigen::VectorXd gamma =
+                scale.cwiseProduct(scaled.completeOrthogonalDecomposition().solve(scale.cwiseProduct(projection)));
+            if (gamma.allFinite())
+                for (int j = 0; j < m; ++j) {
+                    blas::axpby(-gamma[j], delta_x[j], 1.0, state);
+                    blas::axpby(-gamma[j], delta_g[j], 1.0, state);
+                }
         }
-        state = next;
+        if (orbit_tolerance_ > 0.0)
+            set_orbit_tolerance(nonlinear_residual / initial_norm, nonlinear_residual / previous_norm);
+        previous_norm = nonlinear_residual;
         residual = coupled_residual(state);
     }
-    if (!converged)
-        throw_unconverged("coupled Anderson field solve", coupled_atol_ + coupled_rtol_ * initial_norm);
+    return false;
+}
+
+// A solve that stops above the tolerance is accepted with the last evaluated
+// iterate (its particles and current are the current state) when the residual
+// is within Eccapfim.accept_rtol of the first one; otherwise the run stops.
+void SimulationEccapfim::accept_or_throw(const std::string& solver, double initial_norm) {
+    const double tolerance = coupled_atol_ + coupled_rtol_ * initial_norm;
+    if (!(nonlinear_residual <= coupled_atol_ + accept_rtol_ * initial_norm))
+        throw_unconverged(solver, tolerance);
+    ++accepted_unconverged_;
+    std::cout << "ECCAPFIM_ACCEPTED_UNCONVERGED step=" << current_timestep_ << " residual=" << nonlinear_residual
+              << " relative=" << nonlinear_residual / initial_norm << " tolerance=" << tolerance << std::endl;
 }
 
 void SimulationEccapfim::solve_fields_coupled() {
     RECORD_TIMER;
     Vector state = pack6(fieldE, fieldB);
+    // Finite differences need the configured orbit accuracy from the first residual.
+    const bool fixed_orbits = coupled_solver_ == CoupledSolver::NewtonKrylov || mass_matrix_check_;
+    set_orbit_tolerance(fixed_orbits ? 0.0 : 1.0, 1.0);
     Vector residual = coupled_residual(state);
-    if (coupled_solver_ == CoupledSolver::Anderson)
-        solve_fields_anderson(state, residual);
-    else if (coupled_solver_ == CoupledSolver::Ngmres)
-        solve_fields_ngmres(state, residual);
-    else
+    const double initial_norm = residual.norm();
+    if (coupled_solver_ == CoupledSolver::Anderson) {
+        // A late orbit split can leave Anderson stalled; NGMRES, which judges
+        // every candidate by the full residual, continues from the last iterate.
+        if (!solve_fields_anderson(state, residual)) {
+            std::cout << "ECCAPFIM: Anderson did not converge at step " << current_timestep_ << ", residual "
+                      << nonlinear_residual << "; continuing with NGMRES" << std::endl;
+            const int anderson_iterations = nonlinear_iterations;
+            const bool converged = solve_fields_ngmres(state, residual, initial_norm);
+            nonlinear_iterations += anderson_iterations;
+            if (!converged)
+                accept_or_throw("coupled field solve", initial_norm);
+        }
+    } else if (coupled_solver_ == CoupledSolver::Ngmres) {
+        if (!solve_fields_ngmres(state, residual, initial_norm))
+            accept_or_throw("coupled NGMRES field solve", initial_norm);
+    } else {
         solve_fields_newton_krylov(state, residual);
+    }
+    orbit_tolerance_ = 0.0;
     // B_h is the midpoint field; promote both fields to integer time levels.
     unpack6(state, fieldEp, fieldBHalf);
     fieldEn = 2.0 * fieldEp - fieldE;

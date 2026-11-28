@@ -1,8 +1,15 @@
 #include "yee_stencil_matrix.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <string>
 #include <unsupported/Eigen/FFT>
+#include <utility>
+
+#include "utils/blas.h"
+#include "utils/sparse.h"
 
 void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vector3i& nodes, const DofMap& dof,
                             const Vector& free_rows, const Eigen::SparseMatrix<double>& constant_part,
@@ -118,7 +125,7 @@ void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vect
         for (int s = 0; s < kSlots; ++s) {
             const size_t slot = static_cast<size_t>(r) * kSlots + s;
             if (enabled_[slot] && columns_[slot] / 3 == r / 3)
-                block_slots_[r].emplace_back(static_cast<int>(slot), columns_[slot] % 3);
+                block_slots_[r].emplace_back(slot, columns_[slot] % 3);
         }
     reset();
 }
@@ -129,12 +136,46 @@ void YeeStencilMatrix::reset() {
 
 void YeeStencilMatrix::multiply(const Vector& x, Vector& y) const {
     y.resize(rows_);
+    spmv(compressed_, x, y);
+}
+
+void YeeStencilMatrix::compress() {
+    std::vector<int> start(rows_ + 1, 0);
 #pragma omp parallel for schedule(static)
     for (int r = 0; r < rows_; ++r) {
         const size_t first = static_cast<size_t>(r) * kSlots;
-        double sum = 0.0;
-        for (int s = 0; s < kSlots; ++s) sum += values_[first + s] * x[columns_[first + s]];
-        y[r] = sum;
+        int count = 0;
+        for (int s = 0; s < kSlots; ++s) count += enabled_[first + s] && values_[first + s] != 0.0;
+        start[r + 1] = count;
+    }
+    // Operator stores int offsets: the nonzeros of one matrix must fit in int.
+    size_t nonzeros = 0;
+    for (int r = 0; r < rows_; ++r) nonzeros += start[r + 1];
+    if (nonzeros > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("YeeStencilMatrix: " + std::to_string(nonzeros) +
+                                 " nonzeros exceed the int index of the CSR operator");
+    for (int r = 0; r < rows_; ++r) start[r + 1] += start[r];
+    compressed_.resize(rows_, rows_);
+    compressed_.resizeNonZeros(start[rows_]);
+    std::copy(start.begin(), start.end(), compressed_.outerIndexPtr());
+    int* inner = compressed_.innerIndexPtr();
+    double* value = compressed_.valuePtr();
+#pragma omp parallel
+    {
+        std::vector<std::pair<int, double>> row;
+#pragma omp for schedule(static)
+        for (int r = 0; r < rows_; ++r) {
+            const size_t first = static_cast<size_t>(r) * kSlots;
+            row.clear();
+            for (int s = 0; s < kSlots; ++s)
+                if (enabled_[first + s] && values_[first + s] != 0.0)
+                    row.emplace_back(columns_[first + s], values_[first + s]);
+            std::sort(row.begin(), row.end());
+            for (size_t n = 0; n < row.size(); ++n) {
+                inner[start[r] + n] = row[n].first;
+                value[start[r] + n] = row[n].second;
+            }
+        }
     }
 }
 
@@ -143,6 +184,7 @@ void YeeStencilMatrix::factor(Preconditioner preconditioner) {
         throw std::invalid_argument(
             "YeeStencilMatrix: circulant preconditioner needs periodic axes or conducting wall pairs");
     preconditioner_ = preconditioner;
+    compress();
     if (preconditioner != Preconditioner::Circulant)
         factor_block_jacobi();
     if (preconditioner != Preconditioner::BlockJacobi)
@@ -348,18 +390,23 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
                                    int& iterations) const {
     iterations = 0;
     x = Vector::Zero(rows_);
-    const double target = tolerance * rhs.norm();
-    if (rhs.norm() == 0.0)
+    const double target = tolerance * std::sqrt(blas::squaredNorm(rhs));
+    if (target == 0.0)
         return true;
     Vector r = rhs, w(rows_), z(rows_);
-    std::vector<Vector> basis(restart + 1, Vector(rows_));
+    // Basis vectors are allocated as the Krylov space grows: most solves stop
+    // long before the restart length.
+    std::vector<Vector> basis;
+    basis.reserve(restart + 1);
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(restart + 1, restart);
     Eigen::VectorXd cs(restart), sn(restart), g(restart + 1);
+    double beta = std::sqrt(blas::squaredNorm(r));
     while (iterations < max_iterations) {
-        double beta = r.norm();
         if (beta <= target)
             return true;
-        basis[0] = r / beta;
+        if (basis.empty())
+            basis.emplace_back(rows_);
+        blas::sum(1.0 / beta, r, 0.0, r, basis[0]);
         g.setZero();
         g[0] = beta;
         int k = 0;
@@ -367,12 +414,14 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
             apply_preconditioner(basis[k], z);
             multiply(z, w);
             for (int i = 0; i <= k; ++i) {
-                h(i, k) = w.dot(basis[i]);
-                w -= h(i, k) * basis[i];
+                h(i, k) = blas::dot(w, basis[i]);
+                blas::axpby(-h(i, k), basis[i], 1.0, w);
             }
-            h(k + 1, k) = w.norm();
+            h(k + 1, k) = std::sqrt(blas::squaredNorm(w));
+            if (static_cast<int>(basis.size()) < k + 2)
+                basis.emplace_back(rows_);
             if (h(k + 1, k) > 0)
-                basis[k + 1] = w / h(k + 1, k);
+                blas::sum(1.0 / h(k + 1, k), w, 0.0, w, basis[k + 1]);
             for (int i = 0; i < k; ++i) {
                 const double t = cs[i] * h(i, k) + sn[i] * h(i + 1, k);
                 h(i + 1, k) = -sn[i] * h(i, k) + cs[i] * h(i + 1, k);
@@ -392,16 +441,17 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
             }
         }
         const Eigen::VectorXd y = h.topLeftCorner(k, k).triangularView<Eigen::Upper>().solve(g.head(k));
-        Vector u = Vector::Zero(rows_);
-        for (int i = 0; i < k; ++i) u += y[i] * basis[i];
-        apply_preconditioner(u, z);
-        x += z;
+        blas::fill(w, 0.0);
+        for (int i = 0; i < k; ++i) blas::axpby(y[i], basis[i], 1.0, w);
+        apply_preconditioner(w, z);
+        blas::axpby(1.0, z, 1.0, x);
         multiply(x, w);
-        r = rhs - w;
-        if (!x.allFinite())
+        blas::sum(1.0, rhs, -1.0, w, r);
+        beta = std::sqrt(blas::squaredNorm(r));
+        if (!std::isfinite(beta))
             return false;
     }
-    return r.norm() <= target;
+    return beta <= target;
 }
 
 Eigen::SparseMatrix<double> YeeStencilMatrix::to_sparse() const {

@@ -7,6 +7,8 @@
 #include <functional>
 #include <vector>
 
+#include "include/types.h"
+
 // Linear operator on the reduced E unknowns with the fixed coupling pattern
 // of one particle: E_c uses S1 along c and S2 across c, so the product of the
 // weights of E_c1 and E_c2 couples nodes whose offset per axis a lies in
@@ -61,6 +63,7 @@ class YeeStencilMatrix {
         return &values_[static_cast<size_t>(row) * kSlots + box.base +
                         ((ox - box.lo[0]) * box.width[1] + (oy - box.lo[1])) * box.width[2] + (oz - box.lo[2])];
     }
+
     void clear_disabled() {
         for (const size_t slot : disabled_slots_) values_[slot] = 0.0;
     }
@@ -69,8 +72,9 @@ class YeeStencilMatrix {
         return rows_;
     }
 
+    // Product with the operator as of the last factor() (its compressed copy).
     void multiply(const Vector& x, Vector& y) const;
-    // Prepares the preconditioner from the current values.
+    // Prepares the preconditioner and the compressed copy from the current values.
     void factor(Preconditioner preconditioner);
     void apply_preconditioner(const Vector& x, Vector& y) const;
     // Right-preconditioned restarted GMRES; returns false if not converged.
@@ -89,10 +93,15 @@ class YeeStencilMatrix {
     int rows_ = 0;
     std::vector<int> columns_;
     std::vector<double> values_, constant_values_;
-    std::vector<std::vector<std::pair<int, int>>> block_slots_;   // per row: (slot, c2) inside the node block
+    // Per row: (slot, c2) inside the node block; slots exceed int beyond ~9M rows.
+    std::vector<std::vector<std::pair<size_t, int>>> block_slots_;
     std::vector<Eigen::Matrix3d> block_inverse_;
     std::vector<char> free_, enabled_;
     std::vector<size_t> disabled_slots_;
+    // Nonzero slots of the current values in CSR form: rows without plasma
+    // keep only the Maxwell couplings, a small part of the 235 slots.
+    Operator compressed_;
+    void compress();
     void factor_block_jacobi();
     void apply_block_jacobi(const Vector& x, Vector& y) const;
     void factor_circulant();

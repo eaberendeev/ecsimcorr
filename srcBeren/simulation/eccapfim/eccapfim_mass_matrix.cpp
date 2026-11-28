@@ -82,26 +82,29 @@ void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
         const double q = sp.charge(), m = sp.mass(), mpw = sp.mpw();
 #pragma omp parallel for schedule(dynamic, 16)
         for (int cell = 0; cell < state.trial.capacity(); ++cell)
-            for (size_t p = 0; p < state.trial(cell).size(); ++p) {
-                // The orbit kernels average E along x^n -> x^{n+1}; its midpoint is the
-                // closest point kernel. Orbits split by wall events are rare and use it too.
-                const Vector3R midpoint = mass_matrix_point(state.initial(cell)[p].coord, state.trial(cell)[p].coord);
-                const Vector3R B = algorithmsECCAPFIM::gather_magnetic_point(magnetic, midpoint, domain, &bc_handler);
-                const Vector3R beta = B * (0.5 * dt_ * q / m);
-                const double denom = 1.0 + beta.squaredNorm();
-                const double a = 0.25 * dt_ * dt_ * q * q * mpw / m / denom;
-                Eigen::Matrix3d T;
-                T << a * (1 + beta.x() * beta.x()), a * (beta.z() + beta.x() * beta.y()),
-                    a * (-beta.y() + beta.x() * beta.z()), a * (-beta.z() + beta.y() * beta.x()),
-                    a * (1 + beta.y() * beta.y()), a * (beta.x() + beta.y() * beta.z()),
-                    a * (beta.y() + beta.z() * beta.x()), a * (-beta.x() + beta.z() * beta.y()),
-                    a * (1 + beta.z() * beta.z());
-                add_particle_mass(algorithmsECCAPFIM::wrap_position(midpoint, domain, &bc_handler), T);
-            }
+            for (size_t p = 0; p < state.trial(cell).size(); ++p)
+                for (int sample = 0; sample < mass_matrix_samples_; ++sample) {
+                    // The orbit kernels average E along x^n -> x^{n+1}: the response is
+                    // spread over the chord, sampled at mass_matrix_samples points (1:
+                    // the midpoint). Orbits split by wall events are rare and use it too.
+                    const Vector3R point =
+                        mass_matrix_point(state.initial(cell)[p].coord, state.trial(cell)[p].coord, sample);
+                    const Vector3R B = algorithmsECCAPFIM::gather_magnetic_point(magnetic, point, domain, &bc_handler);
+                    const Vector3R beta = B * (0.5 * dt_ * q / m);
+                    const double denom = 1.0 + beta.squaredNorm();
+                    const double a = 0.25 * dt_ * dt_ * q * q * mpw / m / denom / mass_matrix_samples_;
+                    Eigen::Matrix3d T;
+                    T << a * (1 + beta.x() * beta.x()), a * (beta.z() + beta.x() * beta.y()),
+                        a * (-beta.y() + beta.x() * beta.z()), a * (-beta.z() + beta.y() * beta.x()),
+                        a * (1 + beta.y() * beta.y()), a * (beta.x() + beta.y() * beta.z()),
+                        a * (beta.y() + beta.z() * beta.x()), a * (-beta.x() + beta.z() * beta.y()),
+                        a * (1 + beta.z() * beta.z());
+                    add_particle_mass(algorithmsECCAPFIM::wrap_position(point, domain, &bc_handler), T);
+                }
     }
 }
 
-Vector3R SimulationEccapfim::mass_matrix_point(const Vector3R& start, const Vector3R& end) const {
+Vector3R SimulationEccapfim::mass_matrix_point(const Vector3R& start, const Vector3R& end, int sample) const {
     if (mass_matrix_at_end_)
         return end;
     // The trial end point may be wrapped through a periodic face: undo that shift.
@@ -111,7 +114,7 @@ Vector3R SimulationEccapfim::mass_matrix_point(const Vector3R& start, const Vect
             const double length = domain.num_cells(d) * domain.cell_size(d);
             displacement[d] -= length * std::round(displacement[d] / length);
         }
-    return start + 0.5 * displacement;
+    return start + ((sample + 0.5) / mass_matrix_samples_) * displacement;
 }
 
 // Deposits the collected particles without atomic updates: cells are
@@ -206,7 +209,11 @@ SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& r
             throw std::runtime_error("ECCAPFIM: mass-matrix solve failed");
     } else {
         int iterations = 0;
-        if (!stencil_operator_.solve_gmres(rhs, solution, mass_matrix_tolerance_, 50, 2000, iterations))
+        // A solve stopped by mass_matrix_max_iterations is a valid, coarser
+        // preconditioner application; only a breakdown is an error.
+        const bool converged = stencil_operator_.solve_gmres(rhs, solution, mass_matrix_tolerance_, 50,
+                                                             mass_matrix_max_iterations_, iterations);
+        if (!converged && iterations < mass_matrix_max_iterations_)
             throw std::runtime_error("ECCAPFIM: mass-matrix GMRES did not converge");
         mass_solve_iterations_ += iterations;
     }

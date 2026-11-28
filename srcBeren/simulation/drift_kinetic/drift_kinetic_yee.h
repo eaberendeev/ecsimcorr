@@ -77,10 +77,11 @@ class YeeCoupling {
     // Deposits the free current q w V along the orbit (V = (end - start) /
     // tau of the sub-interval) and the magnetization -mu w b, half at each
     // orbit end. `charge_weight` = q w tau / dt, `moment_weight` = mu w tau / dt.
+    // `start_magnetic` can reuse B at the start of this substep.
     // Not thread-safe: every thread deposits into its own arrays.
     void deposit(Field3d& current, Field3d& magnetization, const MagneticLevels& magnetic, const Vector3R& start,
                  const Vector3R& end, const Vector3R& velocity, double charge_weight, double moment_weight,
-                 StepInterval interval) const;
+                 StepInterval interval, const Vector3R* start_magnetic = nullptr) const;
 
     // Point S2 interpolation of a full magnetic field at the B positions.
     Vector3R magnetic_at(const Field3d& magnetic, const Vector3R& position) const;

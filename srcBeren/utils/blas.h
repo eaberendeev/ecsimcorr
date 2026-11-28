@@ -1,4 +1,8 @@
+#pragma once
+
 #include <omp.h>
+
+#include <cassert>
 
 #include <Eigen/Dense>
 
