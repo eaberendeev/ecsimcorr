@@ -26,7 +26,7 @@ bool is_identity_row(const Operator& matrix, int row) {
 }   // namespace
 
 std::vector<int> EcsimFieldSystem::periodic_storage_owners(const Domain& domain,
-                                                         const FieldBoundaryConditions& boundaries) {
+                                                           const FieldBoundaryConditions& boundaries) {
     const Grid& grid = domain.grid;
     std::vector<int> owners(3 * domain.total_size());
     for (int i = 0; i < grid.size(0); ++i)

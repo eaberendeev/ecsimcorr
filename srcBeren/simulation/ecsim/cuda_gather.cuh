@@ -51,8 +51,41 @@ __device__ Vector3R gather(const double* field, const PointStencil& stencil, con
 #pragma unroll
         for (int node = 0; node < 8; ++node) {
             const int x = (node >> 2) & 1, y = (node >> 1) & 1, z = node & 1;
-            const double weight = 1.0 * (x ? upper[0] : lower[0]) * (y ? upper[1] : lower[1]) * (z ? upper[2] : lower[2]);
+            const double weight =
+                1.0 * (x ? upper[0] : lower[0]) * (y ? upper[1] : lower[1]) * (z ? upper[2] : lower[2]);
             sum += weight * field[index + x * strides[0] + y * strides[1] + z * strides[2]];
+        }
+        result[component] = sum;
+    }
+    return result;
+}
+
+// ECSIM-Corr electric force: for each component the half-shifted linear weights
+// along it and quadratic weights across it, the weights of the short-path
+// Esirkepov current. Same summation order as gather_quadratic_electric_component.
+__device__ inline Vector3R gather_compatible_electric(const double* field, const PointStencil& stencil,
+                                                      const QuadraticAcross& across, const Vector3I& strides) {
+    Vector3R result;
+#pragma unroll
+    for (int component = 0; component < 3; ++component) {
+        const int a = (component + 1) % 3;
+        const int b = (component + 2) % 3;
+        const int origin = stencil.base + component + stencil.shifted_origin_offset[component] * strides[component] +
+                           across.origin_offset[a] * strides[a] + across.origin_offset[b] * strides[b];
+        double sum = 0.0;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            double plane = 0.0;
+#pragma unroll
+            for (int j = 0; j < 3; ++j) {
+                double row = 0.0;
+#pragma unroll
+                for (int k = 0; k < 3; ++k)
+                    row +=
+                        across.weights[b][k] * field[origin + i * strides[component] + j * strides[a] + k * strides[b]];
+                plane += across.weights[a][j] * row;
+            }
+            sum += stencil.weights[1][component][i] * plane;
         }
         result[component] = sum;
     }

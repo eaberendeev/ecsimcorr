@@ -6,6 +6,8 @@
 // goes through accumulate_cuda directly; the second ctest entry sets
 // BEREN_CUDA_RESPONSE_WMMA=1 to cover the tensor-core kernel.
 
+#include <cuda_runtime.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -13,8 +15,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-
-#include <cuda_runtime.h>
 
 #include "config/boundary_config.h"
 #include "fields/maxwell_operators.h"
@@ -51,7 +51,9 @@ void build_system(EcsimFieldSystem& system, Field3d& magnetic, const Domain& dom
         nlohmann::json::parse(R"({"Boundary_conditions":[{"periodic":{"face":"XMIN"}}]})"), domain);
     const MaxwellStencils stencils = assemble_maxwell_stencils(domain, handler);
     system.init(stencils, domain, dt, handler);
-    check::require(system.cover_cells(std::vector<char>(domain.total_size(), 1)), "the full cover must rebuild L");
+    Array3D<int8_t> all_cells(domain.size());
+    for (int cell = 0; cell < all_cells.capacity(); ++cell) all_cells(cell) = 1;
+    check::require(system.cover_cells(all_cells), "the full cover must rebuild L");
     magnetic.resize(domain.size(), 3);
     const Vector3R field(-0.2, 0.3, 0.1);
     for (int i = 0; i < magnetic.capacity(); ++i)
@@ -73,17 +75,17 @@ void add_particles(ParticlesArray& species, const Domain& domain) {
                                       (shared.z() + fractions[c]) * size.z()),
                              Vector3R(0.03 - 0.001 * a, -0.02 + 0.001 * b, 0.04 - 0.002 * c)));
     // A sparse cell and a particle whose coupling box reaches the periodic image.
-    species.add_particle(Particle(Vector3R(3.4 * size.x(), 2.6 * size.y(), 1.4 * size.z()),
-                                  Vector3R(-0.01, 0.05, -0.03)));
-    species.add_particle(Particle(Vector3R(5.15 * size.x(), 2.6 * size.y(), 1.4 * size.z()),
-                                  Vector3R(0.02, 0.01, -0.02)));
+    species.add_particle(
+        Particle(Vector3R(3.4 * size.x(), 2.6 * size.y(), 1.4 * size.z()), Vector3R(-0.01, 0.05, -0.03)));
+    species.add_particle(
+        Particle(Vector3R(5.15 * size.x(), 2.6 * size.y(), 1.4 * size.z()), Vector3R(0.02, 0.01, -0.02)));
     // More particles than the scalar kernel's 32-particle tile.
     const Vector3I dense(1, 1, 2);
     for (int n = 0; n < 40; ++n) {
         const double fraction = 0.02 + 0.96 * (n + 0.5) / 40.0;
-        species.add_particle(Particle(Vector3R((dense.x() + fraction) * size.x(), (dense.y() + 0.5) * size.y(),
-                                               (dense.z() + 0.5) * size.z()),
-                                      Vector3R(0.01 * std::sin(n), 0.01 * std::cos(n), 0.004 * (n % 3 - 1))));
+        species.add_particle(Particle(
+            Vector3R((dense.x() + fraction) * size.x(), (dense.y() + 0.5) * size.y(), (dense.z() + 0.5) * size.z()),
+            Vector3R(0.01 * std::sin(n), 0.01 * std::cos(n), 0.004 * (n % 3 - 1))));
     }
 }
 
@@ -119,16 +121,16 @@ void device_assembly_matches_cpu() {
     Field3d magnetic;
     build_system(system, magnetic, domain, handler);
     const nlohmann::json config = check::species("beam", -1.0, 2.0, 1.0, 4);
-    ParticlesArray species(config, domain);
+    Species all_species;
+    ParticlesArray& species =
+        *all_species.emplace("beam", std::make_unique<ParticlesArray>(config, domain)).first->second;
     add_particles(species, domain);
 
     Operator reference = system.L;
-    ecsim_response::accumulate_species<ShapeType::Linear>(species, magnetic, domain, dt, system.unknown_index,
-                                                          system.response_layout, reference);
-
     Field3d expected_current(domain.size(), 3);
     expected_current.setZero();
-    algorithmsECSIM::predict_current<ShapeType::Linear>(species, magnetic, expected_current, dt);
+    ecsim_response::accumulate_species<ShapeType::Linear>(all_species, magnetic, domain, dt, system.unknown_index,
+                                                          system.response_layout, reference, &expected_current);
     check::require(response_magnitude(reference) > 0.0, "reference response must be non-zero");
     check::require(expected_current.data().norm() > 0.0, "reference predictor current must be non-zero");
 
@@ -145,8 +147,8 @@ void device_assembly_matches_cpu() {
     Operator repeated = system.L;
     Field3d repeated_current(domain.size(), 3);
     repeated_current.setZero();
-    ecsim_response::accumulate_cuda({&species}, magnetic, domain, dt, system.unknown_index, repeated,
-                                    &repeated_current, &workspace);
+    ecsim_response::accumulate_cuda({&species}, magnetic, domain, dt, system.unknown_index, repeated, &repeated_current,
+                                    &workspace);
     compare_response(reference, repeated, 1e-14, "reused workspace");
     check::near((repeated_current.data() - expected_current.data()).norm(), 0.0, 1e-14,
                 "reused workspace predictor current");
@@ -172,15 +174,19 @@ void device_assembly_accumulates_species() {
     EcsimFieldSystem system;
     Field3d magnetic;
     build_system(system, magnetic, domain, handler);
-    ParticlesArray first(check::species("electrons", -1.0, 1.0, 1.0, 4), domain);
-    ParticlesArray second(check::species("ions", 2.0, 8.0, 0.5, 2), domain);
+    Species all_species;
+    ParticlesArray& first = *all_species
+                                 .emplace("electrons", std::make_unique<ParticlesArray>(
+                                                           check::species("electrons", -1.0, 1.0, 1.0, 4), domain))
+                                 .first->second;
+    ParticlesArray& second =
+        *all_species.emplace("ions", std::make_unique<ParticlesArray>(check::species("ions", 2.0, 8.0, 0.5, 2), domain))
+             .first->second;
     add_particles(first, domain);
     second.add_particle(Particle(Vector3R(2.0, 2.0, 1.8), Vector3R(-0.02, 0.03, 0.01)));
 
     Operator reference = system.L;
-    ecsim_response::accumulate_species<ShapeType::Linear>(first, magnetic, domain, dt, system.unknown_index,
-                                                          system.response_layout, reference);
-    ecsim_response::accumulate_species<ShapeType::Linear>(second, magnetic, domain, dt, system.unknown_index,
+    ecsim_response::accumulate_species<ShapeType::Linear>(all_species, magnetic, domain, dt, system.unknown_index,
                                                           system.response_layout, reference);
 
     Operator device_matrix = system.L;
@@ -199,13 +205,13 @@ int main() {
     setenv("BEREN_ECSIM_CUDA", "0", 1);
     setenv("BEREN_CUDA_RESPONSE", "0", 1);
     return check::run([] {
-               if (environment_flag("BEREN_CUDA_RESPONSE_WMMA") && !wmma_supported()) {
-                   std::cout << "[ SKIP ] FP64 tensor-core response requires compute capability 8.0 or newer\n";
-                   return;
-               }
-               check::scenario("CUDA response matches the CPU assembly on the production pattern",
-                               device_assembly_matches_cpu);
-               check::scenario("CUDA response accumulates several species into one matrix",
-                               device_assembly_accumulates_species);
-           });
+        if (environment_flag("BEREN_CUDA_RESPONSE_WMMA") && !wmma_supported()) {
+            std::cout << "[ SKIP ] FP64 tensor-core response requires compute capability 8.0 or newer\n";
+            return;
+        }
+        check::scenario("CUDA response matches the CPU assembly on the production pattern",
+                        device_assembly_matches_cpu);
+        check::scenario("CUDA response accumulates several species into one matrix",
+                        device_assembly_accumulates_species);
+    });
 }

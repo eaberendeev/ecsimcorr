@@ -19,10 +19,11 @@
 #include "utils/containers.h"
 
 struct EnergyFields;
+
 namespace ecsim_cuda {
 class FieldSolver;
 class ResidentState;
-}
+}   // namespace ecsim_cuda
 
 // Shared field levels, predictor solve and lifecycle of the ECSIM family.
 // Each concrete scheme owns its complete temporal sequence and diagnostic current.
@@ -66,8 +67,9 @@ class SimulationEcsimBase : public Simulation {
     bool download_resident_energy_response(Field3d& response) const;
     const std::map<std::string, ParticleMoments>* resident_moments() const;
     double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution) const;
+    // `compatible_electric`: the ECSIM-Corr force, linear along and quadratic across each component.
     bool push_velocities_on_gpu(ParticlesArray& particles, const Field3d& electric, const Field3d& magnetic,
-                                double* predictor_power = nullptr) const;
+                                bool compatible_electric, double* predictor_power = nullptr) const;
     bool charge_continuity_requested(int timestep);
     virtual void prepare_diagnostic_currents() = 0;
     EnergyFields energy_fields() const;

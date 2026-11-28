@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 
+#include "algorithms_ecsim_corr.h"
 #include "coupling/esirkepov.h"
 #include "coupling/gather.h"
 #include "cuda_trajectory_kernel.h"
@@ -84,7 +85,7 @@ double advance(ParticlesArray& species, const Field3d* electric, const Field3d* 
                     const Vector3I shifted = linear_half_shifted_origin(local, origin);
                     const Stencil3D<2> no = make_linear_stencil_at(local, origin);
                     const Stencil3D<2> sh = make_linear_stencil_at(local, shifted, Vector3R::Constant(0.5));
-                    const Vector3R electric_at_particle = interpolateE(*electric, no, sh);
+                    const Vector3R electric_at_particle = corr_electric_at<Shape2>(*electric, local, no, sh);
                     const Vector3R magnetic_at_particle = interpolateB(*magnetic, no, sh);
                     borisPusher::update_vEB(particle, qm, electric_at_particle, magnetic_at_particle, dt);
                     predictor_power +=

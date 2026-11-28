@@ -20,6 +20,7 @@ constexpr int block_nodes = 12;
 constexpr int layout_entries = 3 * block_nodes * 3 * block_nodes;
 // Block couplings at or below this magnitude are not added to the response.
 constexpr double response_value_tolerance = 1e-16;
+
 namespace cuda {
 class ResponseAssembly;
 struct HostStencilColumns;

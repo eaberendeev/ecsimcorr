@@ -13,6 +13,7 @@
 
 #include "config/field_config.h"
 #include "config/json_settings.h"
+#include "cuda_options.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/EnergyMeasurements.h"
@@ -22,8 +23,6 @@
 #include "io/recovery.h"
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
-
-#include "cuda_options.h"
 
 #ifdef BEREN_ENABLE_CUDA
 #include "cuda_field_solver.h"
@@ -106,11 +105,10 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
         for (const Species::value_type& entry : species) {
             ParticlesArray& sp = *entry.second;
             resident_species_.push_back(&sp);
-            ecsim_cuda::ResidentSpeciesInput input{sp.charge(), sp.mass(), sp.mpw(), sp.name() == "Electrons",
+            ecsim_cuda::ResidentSpeciesInput input{sp.charge(),     sp.mass(), sp.mpw(), sp.name() == "Electrons",
                                                    sp.is_neutral(), {}};
             for (int i = 0; i < sp.size(); ++i)
-                for (const Particle& particle : sp(i))
-                    input.particles.push_back({particle.coord, particle.velocity});
+                for (const Particle& particle : sp(i)) input.particles.push_back({particle.coord, particle.velocity});
             input_species.push_back(std::move(input));
         }
         const int* positions = field_system.predictor_fixed_positions();
@@ -144,8 +142,7 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
         std::fill_n(mask.valuePtr(), mask.nonZeros(), 1.0);
         bc_handler.apply_to_operator(mask, domain, field_system.storage_index);
         std::vector<char> response_mask(mask.nonZeros());
-        for (int i = 0; i < mask.nonZeros(); ++i)
-            response_mask[i] = mask.valuePtr()[i] != 0.0;
+        for (int i = 0; i < mask.nonZeros(); ++i) response_mask[i] = mask.valuePtr()[i] != 0.0;
         std::map<int, double> dirichlet;
         for (const ElectricDirichletEntry& entry : bc_handler.electric_dirichlet(domain))
             dirichlet[entry.row] = entry.value;
@@ -172,45 +169,65 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
                 }
             }
         }
-        const ecsim_cuda::ResidentGrid grid{ecsim_cuda::vector_field_strides(domain.grid), domain.size(),
-                                            domain.cell_size(), exact_inverse_cell_size,
-                                            domain.geom.box_min, domain.geom.box_max,
-                                            reflection_center, fieldE.capacity()};
+        const ecsim_cuda::ResidentGrid grid{ecsim_cuda::vector_field_strides(domain.grid),
+                                            domain.size(),
+                                            domain.cell_size(),
+                                            exact_inverse_cell_size,
+                                            domain.geom.box_min,
+                                            domain.geom.box_max,
+                                            reflection_center,
+                                            fieldE.capacity()};
         const std::vector<int> storage_owners = EcsimFieldSystem::periodic_storage_owners(domain, bc_handler);
         const ecsim_cuda::ResidentBoundaryFields boundary{
-            storage_owners.data(), electric_scale.data().data(), electric_offset.data().data(),
-            magnetic_scale.data().data(), current_scale.data().data(), density_scale.data().data(),
-            fieldE0.data().data(), dirichlet_rows.data(),
-            dirichlet_values.data(), static_cast<int>(dirichlet_rows.size()), response_mask.data(),
-            host_csr(field_system.fixed_columns())};
+            storage_owners.data(),         electric_scale.data().data(),
+            electric_offset.data().data(), magnetic_scale.data().data(),
+            current_scale.data().data(),   density_scale.data().data(),
+            fieldE0.data().data(),         dirichlet_rows.data(),
+            dirichlet_values.data(),       static_cast<int>(dirichlet_rows.size()),
+            response_mask.data(),          host_csr(field_system.fixed_columns())};
         const ecsim_response::cuda::RegularPositions response_positions =
             ecsim_response::cuda::regular_response_positions(field_system.response_layout.position.data());
         const std::array<bool, 3> periodic{periods[0] != 0, periods[1] != 0, periods[2] != 0};
-        const ecsim_response::cuda::HostResponseSlots response_slots = ecsim_response::cuda::response_slots(
-            field_system.L, domain, periodic, field_system.unknown_index, field_system.storage_index,
-            field_system.response_layout.regular);
+        const ecsim_response::cuda::HostResponseSlots response_slots =
+            ecsim_response::cuda::response_slots(field_system.L, domain, periodic, field_system.unknown_index,
+                                                 field_system.storage_index, field_system.response_layout.regular);
         const bool use_csr = envOptions::getenvParsed<bool>("BEREN_CUDA_RESIDENT_PREDICTOR_CSR", false);
         const ecsim_response::cuda::HostStencilColumns response_columns =
             use_csr ? ecsim_response::cuda::HostStencilColumns{}
                     : ecsim_response::cuda::stencil_columns(field_system.L, domain, field_system.storage_index,
-                                                           field_system.response_layout.regular);
+                                                            field_system.response_layout.regular);
         const bool uses_stencil = !response_columns.row_layout.empty();
         const int stencil_rows = uses_stencil
-            ? (field_system.L.nonZeros() - std::ssize(response_columns.explicit_columns)) /
-                  ecsim_cuda::response_stencil_slots
-            : 0;
+                                     ? (field_system.L.nonZeros() - std::ssize(response_columns.explicit_columns)) /
+                                           ecsim_cuda::response_stencil_slots
+                                     : 0;
         std::cout << "Resident predictor uses neighbor offsets for " << stencil_rows << " of "
                   << field_system.unknowns() << " rows\n";
         const ecsim_cuda::ResidentInput input{
-            periods, grid, dt_, envOptions::useMixedPrecision(), stencils.curlE.outerIndexPtr(),
-            stencils.curlB.outerIndexPtr(), correction ? host_csr(stencils.divE) : ecsim_cuda::HostCsr{},
+            periods,
+            grid,
+            dt_,
+            envOptions::useMixedPrecision(),
+            stencils.curlE.outerIndexPtr(),
+            stencils.curlB.outerIndexPtr(),
+            correction ? host_csr(stencils.divE) : ecsim_cuda::HostCsr{},
             host_csr(field_system.IM),
-            field_system.L.outerIndexPtr(), field_system.L.innerIndexPtr(),
-            &response_positions, &response_slots, &response_columns,
-            field_system.unknown_index.data(), field_system.storage_index.data(), positions, values,
-            field_system.predictor_fixed_count(), fieldE.data().data(), fieldB.data().data(),
-            fieldE_external.data().data(), fieldBInit.data().data(),
-            damping_parameters_.type == DampingType::None ? nullptr : damping.data().data(), boundary,
+            field_system.L.outerIndexPtr(),
+            field_system.L.innerIndexPtr(),
+            &response_positions,
+            &response_slots,
+            &response_columns,
+            field_system.unknown_index.data(),
+            field_system.storage_index.data(),
+            positions,
+            values,
+            field_system.predictor_fixed_count(),
+            fieldE.data().data(),
+            fieldB.data().data(),
+            fieldE_external.data().data(),
+            fieldBInit.data().data(),
+            damping_parameters_.type == DampingType::None ? nullptr : damping.data().data(),
+            boundary,
             std::move(walls)};
         resident_state_ = std::make_shared<ecsim_cuda::ResidentState>(input, input_species);
     }
@@ -254,8 +271,7 @@ void SimulationEcsimBase::synchronize_resident_particles() {
         ParticlesArray& sp = *resident_species_[i];
         snapshot.resize(resident_state_->particle_count(i));
         resident_state_->download_particles(i, snapshot.data());
-        for (int cell = 0; cell < sp.size(); ++cell)
-            sp(cell).clear();
+        for (int cell = 0; cell < sp.size(); ++cell) sp(cell).clear();
         for (const ecsim_cuda::ResidentParticle& particle : snapshot)
             sp.add_particle(Particle(particle.position, particle.velocity));
     }
@@ -337,12 +353,11 @@ double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solutio
             std::fill_n(response_mask.valuePtr(), response_mask.nonZeros(), 1.0);
             bc_handler.apply_to_operator(response_mask, domain, field_system.storage_index);
             std::vector<char> allowed(response_mask.nonZeros());
-            for (int i = 0; i < response_mask.nonZeros(); ++i)
-                allowed[i] = response_mask.valuePtr()[i] != 0.0;
+            for (int i = 0; i < response_mask.nonZeros(); ++i) allowed[i] = response_mask.valuePtr()[i] != 0.0;
             const int* positions = field_system.predictor_fixed_positions();
             const double* values = field_system.predictor_fixed_values();
             cuda_response_->configure_predictor(allowed.data(), positions, values,
-                                                 field_system.predictor_fixed_count());
+                                                field_system.predictor_fixed_count());
         }
         const ecsim_cuda::DeviceCsr matrix = cuda_response_->predictor(LMAT_VALUE_TOLERANCE);
         if (cuda_predictor_)
@@ -350,7 +365,7 @@ double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solutio
         else
             cuda_predictor_ = std::make_shared<ecsim_cuda::FieldSolver>(matrix, envOptions::useMixedPrecision());
         return cuda_predictor_->solve(rhs.data().data(), solution.data().data(), SLE_SOLVER_MAX_ITERATIONS,
-                                       SLE_SOLVER_TOLERANCE);
+                                      SLE_SOLVER_TOLERANCE);
     }
 #endif
     return solve_field(field_system.predictor_matrix(), rhs, solution);
@@ -382,11 +397,13 @@ double SimulationEcsimBase::solve_field(const Operator& matrix, const Field3d& r
 bool SimulationEcsimBase::push_velocities_on_gpu([[maybe_unused]] ParticlesArray& particles,
                                                  [[maybe_unused]] const Field3d& electric,
                                                  [[maybe_unused]] const Field3d& magnetic,
+                                                 [[maybe_unused]] bool compatible_electric,
                                                  [[maybe_unused]] double* predictor_power) const {
     [[maybe_unused]] const static bool enabled = ecsim_cuda::stage_enabled("BEREN_CUDA_PARTICLE_PUSH");
 #ifdef BEREN_ENABLE_CUDA
     if (enabled) {
-        const double power = ecsim_cuda::push_velocities(particles, electric, magnetic, dt_, predictor_power != nullptr);
+        const double power = ecsim_cuda::push_velocities(particles, electric, magnetic, dt_, predictor_power != nullptr,
+                                                         compatible_electric);
         if (predictor_power != nullptr)
             *predictor_power += power;
         return true;
@@ -472,10 +489,9 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
         }
         std::vector<Particle> injected;
         const bool append_to_species = !resident_state_ || particle_snapshots_ == ResidentParticleSnapshots::EveryStep;
-        sp.step_state.injection_energy =
-            inject_particles_step(sp, particle_sources.at(sp.name()).injection, timestep, domain, dt,
-                                  system_config.value("co_locate_species", true), resident_state_ ? &injected : nullptr,
-                                  append_to_species);
+        sp.step_state.injection_energy = inject_particles_step(
+            sp, particle_sources.at(sp.name()).injection, timestep, domain, dt,
+            system_config.value("co_locate_species", true), resident_state_ ? &injected : nullptr, append_to_species);
 #ifdef BEREN_ENABLE_CUDA
         if (!injected.empty()) {
             const std::vector<ParticlesArray*>::const_iterator entry =
@@ -484,8 +500,7 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
             const int index = static_cast<int>(entry - resident_species_.cbegin());
             std::vector<ecsim_cuda::ResidentParticle> upload;
             upload.reserve(injected.size());
-            for (const Particle& particle : injected)
-                upload.push_back({particle.coord, particle.velocity});
+            for (const Particle& particle : injected) upload.push_back({particle.coord, particle.velocity});
             resident_state_->append_particles(index, upload);
         }
 #endif

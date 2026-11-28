@@ -21,6 +21,12 @@ inline PointStencil point_stencil(const Vector3R& coord, const Domain& domain) {
     return result;
 }
 
+// The ECSIM-Corr force also needs the quadratic weights across each component.
+inline QuadraticAcross point_quadratic_across(const Vector3R& coord, const Domain& domain) {
+    const Vector3R local = domain.to_cell_coordinates(coord);
+    return quadratic_across(local, checked_floor_index(local));
+}
+
 inline Vector3I vector_field_strides(const Grid& grid) {
     return {grid.vind(1, 0, 0, 0), grid.vind(0, 1, 0, 0), grid.vind(0, 0, 1, 0)};
 }

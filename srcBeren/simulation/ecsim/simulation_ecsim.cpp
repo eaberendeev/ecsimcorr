@@ -45,7 +45,7 @@ void SimulationEcsim::advance_particle_velocities() {
     for (auto& kv : species) {
         auto& sp = *kv.second;
         // +++ get v'_{n+1} from v_{n} and E'_{n+1/2}
-        if (!push_velocities_on_gpu(sp, fieldE_full, fieldBFull))
+        if (!push_velocities_on_gpu(sp, fieldE_full, fieldBFull, false))
             algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
     }
 }

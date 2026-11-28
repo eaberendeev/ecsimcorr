@@ -82,17 +82,17 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         ParticlesArray& sp = kv.second.get();
         SpeciesSecondHalfStep& result = second_half_step[sp.name()];
         const PathPolicy policy = bc_handler.path_policy(sp, domain, &result.boundary_events);
-        const bool pushed = push_velocities_on_gpu(sp, fieldE_full, fieldBFull, &result.predictor_power);
+        const bool pushed = push_velocities_on_gpu(sp, fieldE_full, fieldBFull, true, &result.predictor_power);
 #ifdef BEREN_ENABLE_CUDA
         if (cuda_trajectory) {
             if (pushed)
                 ecsim_cuda::drift_and_deposit(sp, 0.5 * dt, sp.currentOnGrid, policy);
             else
                 ecsim_cuda::push_and_deposit(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
-                                              result.predictor_power, policy);
+                                             result.predictor_power, policy);
         } else
 #endif
-        if (pushed)
+            if (pushed)
             coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
         else
             fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,

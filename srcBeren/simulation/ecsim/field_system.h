@@ -35,6 +35,7 @@ struct EcsimFieldSystem {
     std::vector<int> unknown_index;   // stored E component -> unknown, -1 if fixed
     std::vector<int> storage_index;   // unknown -> stored E component of the owner
     static std::vector<int> periodic_storage_owners(const Domain& domain, const FieldBoundaryConditions& boundaries);
+
     const Operator& fixed_columns() const {
         return fixed_columns_;
     }
@@ -68,17 +69,21 @@ struct EcsimFieldSystem {
     // response reduce to the compact I-M row. Assembled into a member matrix on
     // each call: the reference stays valid until the next call.
     const Operator& predictor_matrix();
+
     // The matrix of the last predictor_matrix() call, and the nonzero I-M entries by
     // their positions in L, for the resident CUDA assembly of the same matrix.
     const Operator& prepared_predictor_matrix() const {
         return predictor_;
     }
+
     const int* predictor_fixed_positions() const {
         return im_position_.get();
     }
+
     const double* predictor_fixed_values() const {
         return im_value_.get();
     }
+
     int predictor_fixed_count() const {
         return static_cast<int>(im_position_.size);
     }

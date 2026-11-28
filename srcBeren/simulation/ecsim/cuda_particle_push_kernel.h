@@ -18,8 +18,9 @@ class PushFields {
     PushFields(const PushFields&) = delete;
     PushFields& operator=(const PushFields&) = delete;
 
-    void update(const PointParticle* particles, std::size_t count, double alpha, double work_scale,
-                PushedParticle* result);
+    // `across` (nullptr for the linear ECSIM force) holds one entry per particle.
+    void update(const PointParticle* particles, const QuadraticAcross* across, std::size_t count, double alpha,
+                double work_scale, PushedParticle* result);
 
    private:
     double* electric_ = nullptr;
@@ -28,6 +29,7 @@ class PushFields {
     // Persistent staging buffers: every cudaMalloc/cudaFree synchronizes the
     // whole device, so the batches must not allocate on each call.
     DeviceBuffer<PointParticle> input_;
+    DeviceBuffer<QuadraticAcross> across_;
     DeviceBuffer<PushedParticle> output_;
 };
 }   // namespace ecsim_cuda

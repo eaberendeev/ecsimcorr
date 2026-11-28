@@ -11,7 +11,7 @@
 
 namespace ecsim_cuda {
 double push_velocities(ParticlesArray& species, const Field3d& electric, const Field3d& magnetic, double dt,
-                       bool measure_work) {
+                       bool measure_work, bool compatible_electric) {
     RECORD_TIMER;
     if (species.is_neutral())
         return 0.0;
@@ -24,6 +24,7 @@ double push_velocities(ParticlesArray& species, const Field3d& electric, const F
     std::unique_ptr<PushFields> fields;
     std::vector<Particle*> pointers;
     std::vector<PointParticle> input;
+    std::vector<QuadraticAcross> across;
     std::vector<PushedParticle> output;
     double predictor_power = 0.0;
     for (int cell = 0; cell < species.size();) {
@@ -43,7 +44,14 @@ double push_velocities(ParticlesArray& species, const Field3d& electric, const F
 #pragma omp parallel for schedule(static)
         for (std::size_t index = 0; index < pointers.size(); ++index)
             input[index] = {point_stencil(pointers[index]->coord, domain), pointers[index]->velocity};
-        fields->update(input.data(), input.size(), alpha, work_scale, output.data());
+        if (compatible_electric) {
+            across.resize(pointers.size());
+#pragma omp parallel for schedule(static)
+            for (std::size_t index = 0; index < pointers.size(); ++index)
+                across[index] = point_quadratic_across(pointers[index]->coord, domain);
+        }
+        fields->update(input.data(), compatible_electric ? across.data() : nullptr, input.size(), alpha, work_scale,
+                       output.data());
         for (std::size_t index = 0; index < pointers.size(); ++index) {
             pointers[index]->velocity = output[index].velocity;
             predictor_power += output[index].power;

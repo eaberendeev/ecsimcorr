@@ -93,6 +93,7 @@ void fill_row_positions(const std::array<int, box_entries>& canonical, std::arra
     fill_block_positions<RowIdx, YIndexer>(canonical, position);
     fill_block_positions<RowIdx, ZIndexer>(canonical, position);
 }
+
 int coupling_column(const Domain& domain, const std::array<bool, 3>& periodic, const std::vector<int>& unknown_index,
                     const std::array<int, 4>& node, const std::array<int, 4>& coupling) {
     Vector3I neighbor(node[0] + coupling[0], node[1] + coupling[1], node[2] + coupling[2]);
@@ -590,6 +591,7 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
 template void accumulate_species<ShapeType::Linear>(const Species&, const Field3d&, const Domain&, double,
                                                     const std::vector<int>&, const ResponseLayout&, Operator&,
                                                     Field3d*);
+
 template <typename Index>
 static void store_cuda_offsets(cuda::SupportLayout& layout) {
     for (int x = 0; x < Index::size_x; ++x)
@@ -635,8 +637,8 @@ cuda::RegularPositions cuda::regular_response_positions(const int* block_positio
                 for (int b = 0; b < components; ++b)
                     for (int col = 0; col < support_nodes; ++col) {
                         const int r = support.nodes[group][a][row], c = support.nodes[group][b][col];
-                        const int position = block_positions[((a * nodes_per_component + r) * components + b) *
-                                                              nodes_per_component + c];
+                        const int position =
+                            block_positions[((a * nodes_per_component + r) * components + b) * nodes_per_component + c];
                         if (position < 0 || position > std::numeric_limits<std::int8_t>::max())
                             throw std::logic_error("Invalid slot for a regular CUDA response row");
                         positions.slot[group][a][row][b][col] = static_cast<std::int8_t>(position);
@@ -646,8 +648,8 @@ cuda::RegularPositions cuda::regular_response_positions(const int* block_positio
 }
 
 cuda::HostStencilColumns cuda::stencil_columns(const Operator& response, const Domain& domain,
-                                                const std::vector<int>& storage_index,
-                                                const std::vector<char>& regular_rows) {
+                                               const std::vector<int>& storage_index,
+                                               const std::vector<char>& regular_rows) {
     const int rows = response.rows();
     const int* offsets = response.outerIndexPtr();
     const int* columns = response.innerIndexPtr();
@@ -679,8 +681,8 @@ cuda::HostStencilColumns cuda::stencil_columns(const Operator& response, const D
     for (int row = 0; row < rows; ++row) {
         const int component = storage_index[row] % 3;
         const int begin = offsets[row], end = offsets[row + 1];
-        bool implicit = regular_rows[row] && stencil_row[component] >= 0 &&
-                        end - begin == ecsim_cuda::response_stencil_slots;
+        bool implicit =
+            regular_rows[row] && stencil_row[component] >= 0 && end - begin == ecsim_cuda::response_stencil_slots;
         for (int p = 0; implicit && p < end - begin; ++p)
             implicit = columns[begin + p] - row == stencil.by_component.delta[component][p];
         if (implicit) {
@@ -707,11 +709,11 @@ cuda::HostStencilColumns cuda::stencil_columns(const Operator& response, const D
 }
 
 cuda::HostResponseSlots cuda::response_slots(const Operator& response, const Domain& domain,
-                                            const std::array<bool, 3>& periodic,
-                                            const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
-                                            const std::vector<char>& regular_rows) {
+                                             const std::array<bool, 3>& periodic, const std::vector<int>& unknown_index,
+                                             const std::vector<int>& storage_index,
+                                             const std::vector<char>& regular_rows) {
     const std::array<std::vector<std::array<int, 4>>, 3> couplings{ordered_couplings(0), ordered_couplings(1),
-                                                                  ordered_couplings(2)};
+                                                                   ordered_couplings(2)};
     const int* offsets = response.outerIndexPtr();
     const int* columns = response.innerIndexPtr();
     HostResponseSlots layout;
@@ -758,13 +760,13 @@ static cuda::ParticleInput prepare_cuda_particle(const Particle& particle, const
     return {{stencil, particle.velocity}, cuda::support_group(stencil.shifted_origin_offset)};
 }
 
-static void accumulate_cuda_species(const ParticlesArray& species, const Domain& domain, double dt,
-                                    bool use_wmma, cuda::ResponseAssembly& assembly) {
+static void accumulate_cuda_species(const ParticlesArray& species, const Domain& domain, double dt, bool use_wmma,
+                                    cuda::ResponseAssembly& assembly) {
     constexpr int cell_limit = 1024;
     constexpr std::size_t particle_limit = 65536;
     const double half_dt = 0.5 * dt;
     const cuda::ResponseScales scales{half_dt, half_dt * (species.charge() / species.mass()),
-                                     species.mpw() * species.charge()};
+                                      species.mpw() * species.charge()};
     std::vector<int> cells;
     std::vector<Vector3I> storage_cells;
     std::vector<std::size_t> offsets;
@@ -780,7 +782,7 @@ static void accumulate_cuda_species(const ParticlesArray& species, const Domain&
                 continue;
             cells.push_back(cell);
             storage_cells.emplace_back(domain.grid.pos_sind(cell, Axis::X), domain.grid.pos_sind(cell, Axis::Y),
-                                        domain.grid.pos_sind(cell, Axis::Z));
+                                       domain.grid.pos_sind(cell, Axis::Z));
             offsets.push_back(offsets.back() + count);
         }
         const int cell_count = std::ssize(cells);
@@ -818,9 +820,15 @@ void accumulate_cuda([[maybe_unused]] const std::vector<const ParticlesArray*>& 
         require_gather_grid(*predicted_current, domain.grid);
     assert(unknown_index.size() == fieldB.size());
     double* current = predicted_current == nullptr ? nullptr : predicted_current->data().data();
-    const cuda::AssemblyInput input{response.outerIndexPtr(), response.innerIndexPtr(), response.valuePtr(),
-                                    static_cast<int>(response.rows()), static_cast<int>(response.nonZeros()),
-                                    unknown_index.data(), fieldB.size(), current != nullptr, domain.size()};
+    const cuda::AssemblyInput input{response.outerIndexPtr(),
+                                    response.innerIndexPtr(),
+                                    response.valuePtr(),
+                                    static_cast<int>(response.rows()),
+                                    static_cast<int>(response.nonZeros()),
+                                    unknown_index.data(),
+                                    fieldB.size(),
+                                    current != nullptr,
+                                    domain.size()};
     std::shared_ptr<cuda::ResponseAssembly> temporary;
     std::shared_ptr<cuda::ResponseAssembly>& assembly = workspace == nullptr ? temporary : *workspace;
     if (assembly) {
