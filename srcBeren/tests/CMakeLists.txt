@@ -86,6 +86,7 @@ set(UNIT_TESTS
     environment_options
     profiler_window
     operator_invariants
+    field_smoothing
     neutral_collision_invariants
     recovery_fields
     simulation_restart
@@ -166,7 +167,7 @@ set_tests_properties(halton_loading PROPERTIES LABELS "unit;physics;sources")
 set_tests_properties(density_stencil PROPERTIES PROCESSORS 4)
 set_tests_properties(wall_scenarios PROPERTIES LABELS "unit;physics;geometry_boundary")
 set_tests_properties(domain domain_config path_policy er0_dirichlet PROPERTIES LABELS "unit;geometry_boundary")
-set_tests_properties(field_configuration operator_invariants solver_invariants lmat2_assembly field_solve PROPERTIES LABELS "unit;numerics")
+set_tests_properties(field_configuration operator_invariants field_smoothing solver_invariants lmat2_assembly field_solve PROPERTIES LABELS "unit;numerics")
 set_tests_properties(averaging diagnostic_outputs recovery_fields simulation_restart PROPERTIES LABELS "unit;io")
 set_tests_properties(diagnostic_density PROPERTIES LABELS "unit;physics;io")
 set_tests_properties(corrector_passes PROPERTIES LABELS "unit;physics")

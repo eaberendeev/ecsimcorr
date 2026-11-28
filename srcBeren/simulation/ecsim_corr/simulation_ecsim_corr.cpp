@@ -81,7 +81,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
     [[maybe_unused]] const bool cuda_trajectory = uses_cuda_trajectory();
 
     fieldBFull = fieldB + fieldBInit;
-    const Field3d fieldE_full = fieldEp + fieldE_external;
+    const Field3d fieldE_full = smoothed_field(fieldEp) + fieldE_external;
 
     SecondHalfStepResults second_half_step;
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
@@ -117,7 +117,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
 void SimulationEcsimCorr::deposit_trial_current() {
     RECORD_TIMER;
     fieldBFull = fieldB + fieldBInit;
-    const Field3d fieldE_full = fieldEp + fieldE_external;
+    const Field3d fieldE_full = smoothed_field(fieldEp) + fieldE_external;
 
     fieldJe.setZero();
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
@@ -145,7 +145,7 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
         return;
     Field3d solution(field_system.unknowns());
     solution.setZero();
-    const double err = solve_field(A, rhs, solution);
+    const double err = smoothing_.active() ? solve_smoothed_predictor(rhs, solution) : solve_field(A, rhs, solution);
     LOG_STEP("  corrector pass: |(I-M)(E_mid-E')|=" << rhs.norm() << " solver error=" << err << "\n");
     Field3d correction(domain.size(), 3);
     field_system.prolong(solution, correction);
@@ -190,6 +190,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
     bc_handler.apply_to_fields(fieldJp, FieldType::CURRENT, domain);
+    smoothing_.apply_storage(fieldJp);
 
     bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
 }
@@ -261,7 +262,8 @@ double correct_local_paths(ParticlesArray& species, const Field3d& work_field, c
 void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step) {
     RECORD_TIMER;
     const double dt = dt_;
-    const Field3d corrected = 0.5 * (fieldE + fieldEn) + fieldE_external;
+    // With FieldSmoothing the particles did work against S E_mid with their own current.
+    const Field3d corrected = smoothed_field(0.5 * (fieldE + fieldEn)) + fieldE_external;
     const IndexRange range = bc_handler.active_range(domain.grid);
     bool trace_paths = local_correction_;
     for (const SecondHalfStepResults::value_type& entry : second_half_step)

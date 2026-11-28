@@ -332,7 +332,10 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     timer::commonTimer timerRhs("make rhs");
     Field3d storage_rhs = E + 0.5 * dt * (maxwell.curlB * B - J);
     // Ep is overwritten by the solution; until then it holds L E_external on storage.
-    field_system.prolong(field_system.L * field_system.restrict(E_ex), Ep);
+    // With smoothing the particles see S E', so their response to E_external is S L E_external.
+    Field3d external_response = field_system.L * field_system.restrict(E_ex);
+    smoothing_.apply(external_response);
+    field_system.prolong(external_response, Ep);
     storage_rhs -= Ep;
     // Единая Дирихле-маска er0 (mode "solv") в правой части
     impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
@@ -340,10 +343,32 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     timerRhs.finish();
 
     Field3d solution = field_system.restrict(E);
-    const double err = solve_predictor(rhs, solution);
+    const double err = smoothing_.active() ? solve_smoothed_predictor(rhs, solution) : solve_predictor(rhs, solution);
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return field_system.prepared_predictor_matrix();
+}
+
+// (I-M + S L S) x = rhs: the response to the smoothed field of the particles, deposited through S.
+double SimulationEcsimBase::solve_smoothed_predictor(const Field3d& rhs, Field3d& solution) const {
+    RECORD_TIMER;
+    Field3d smoothed(field_system.unknowns()), response(field_system.unknowns());
+    const std::function<void(const Field3d&, Field3d&)> apply = [&](const Field3d& x, Field3d& y) {
+        smoothed = x;
+        smoothing_.apply(smoothed);
+        response.data() = field_system.L * smoothed.data();
+        smoothing_.apply(response);
+        y.data() = field_system.IM * x.data();
+        y.data() += response.data();
+    };
+    const Field3d guess = solution;
+    return solve_linear_operator(apply, rhs, solution, guess);
+}
+
+Field3d SimulationEcsimBase::smoothed_field(const Field3d& field) const {
+    Field3d out = field;
+    smoothing_.apply_storage(out);
+    return out;
 }
 
 double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solution) {
@@ -414,6 +439,27 @@ bool SimulationEcsimBase::push_velocities_on_gpu([[maybe_unused]] ParticlesArray
     return false;
 }
 
+// "FieldSmoothing": {"passes": n, "center": c}: see FieldSmoothing. Components that the
+// field boundaries prescribe take no part.
+void SimulationEcsimBase::init_smoothing() {
+    const nlohmann::json config = system_config.value("FieldSmoothing", nlohmann::json::object());
+    const int passes = config.value("passes", 0);
+    const double center = config.value("center", 0.5);
+    if (passes > 0 && system_config.value("Scheme", std::string()) != "ecsim_corr")
+        throw std::invalid_argument("FieldSmoothing is implemented for ecsim_corr only");
+    if (passes > 0 && (envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false) ||
+                       envOptions::getenvParsed<bool>("BEREN_ECSIM_CUDA", false)))
+        throw std::invalid_argument("FieldSmoothing is not implemented for the CUDA backends yet");
+    Field3d scale(domain.size(), 3), offset(domain.size(), 3);
+    scale.data().setOnes();
+    offset.setZero();
+    bc_handler.apply_to_fields(scale, FieldType::ELECTRIC, domain);
+    bc_handler.apply_to_fields(offset, FieldType::ELECTRIC, domain);
+    Field3d active(domain.size(), 3);
+    for (int i = 0; i < active.capacity(); ++i) active[i] = scale[i] != offset[i] ? 1.0 : 0.0;
+    smoothing_.init(field_system, domain, active, passes, center);
+}
+
 void SimulationEcsimBase::init_fields() {
     RECORD_TIMER;
     cuda_corrector_.reset();
@@ -428,6 +474,7 @@ void SimulationEcsimBase::init_fields() {
         field_system.init(stencils, domain, dt_, bc_handler);
         maxwell.init(std::move(stencils));
     }
+    init_smoothing();
     fieldJp.resize(domain.size(), 3);
 
     fieldE.resize(domain.size(), 3);

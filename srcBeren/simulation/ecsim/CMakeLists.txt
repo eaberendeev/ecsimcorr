@@ -3,6 +3,7 @@ target_sources(simulation PRIVATE
     simulation_ecsim.cpp
     simulation_ecsim_base.cpp
     field_system.cpp
+    field_smoothing.cpp
     response/response.cpp
     response/response_kernels.cpp
 )

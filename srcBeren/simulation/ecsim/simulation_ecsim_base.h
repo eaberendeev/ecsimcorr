@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "diagnostics/IDiagnosticOutput.h"
+#include "field_smoothing.h"
 #include "field_system.h"
 #include "fields/Damping.h"
 #include "grid/domain.h"
@@ -69,6 +70,12 @@ class SimulationEcsimBase : public Simulation {
     bool download_resident_energy_response(Field3d& response) const;
     const std::map<std::string, ParticleMoments>* resident_moments() const;
     double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution) const;
+    // The predictor with FieldSmoothing, solved by its product.
+    double solve_smoothed_predictor(const Field3d& rhs, Field3d& solution) const;
+    // S `field` on the unknowns, copied to the images; fixed components kept.
+    Field3d smoothed_field(const Field3d& field) const;
+    void init_smoothing();
+    FieldSmoothing smoothing_;
     // `compatible_electric`: the ECSIM-Corr force, linear along and quadratic across each component.
     bool push_velocities_on_gpu(ParticlesArray& particles, const Field3d& electric, const Field3d& magnetic,
                                 bool compatible_electric, double* predictor_power = nullptr) const;

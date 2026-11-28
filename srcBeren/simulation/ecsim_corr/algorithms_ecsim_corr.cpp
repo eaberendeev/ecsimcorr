@@ -59,7 +59,8 @@ void SimulationEcsimCorr::rescale_kinetic_energy(ParticlesArray& sort, double co
 
 Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt) {
     RECORD_TIMER;
-    Field3d rhs = E + dt * (maxwell.curlB * B - J) + field_system.M * E;
+    // The grid sees the deposited current through FieldSmoothing.
+    Field3d rhs = E + dt * (maxwell.curlB * B - smoothed_field(J)) + field_system.M * E;
     // Единая Дирихле-маска er0 (mode "solv") в правой части
     impose_dirichlet_rhs(rhs, bc_handler.electric_dirichlet(domain), domain);
     return rhs;
