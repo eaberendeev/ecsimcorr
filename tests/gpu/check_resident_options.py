@@ -142,9 +142,11 @@ def compare_er0(binary, output, scheme, mode, mixed):
     print(f"{scheme}/er0-{mode}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
-def compare_dense_response(binary, output, scheme, mixed, spacing=None):
+def compare_dense_response(binary, output, scheme, mixed, spacing=None, passes=0):
     system, particles = configuration(scheme, "smoke", "two_species")
     system["NumPartPerCell"] = 256
+    if passes:
+        system["CorrectorPasses"] = passes
     if spacing is not None:
         system.update(Dx=spacing[0], Dy=spacing[1], Dz=spacing[2])
         half = [0.5 * system["NumCells" + axis] * width for axis, width in zip("XYZ", spacing)]
@@ -155,6 +157,8 @@ def compare_dense_response(binary, output, scheme, mixed, spacing=None):
     system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
     compare_runs(binary, output, system, particles, mixed)
     case = "dense-response" if spacing is None else "dense-response-exact-scaling"
+    if passes:
+        case += f"-passes{passes}"
     print(f"{scheme}/{case}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
@@ -193,6 +197,10 @@ if __name__ == "__main__":
                                        args.output / scheme / "dense-response-exact-scaling" / str(mixed),
                                        scheme, mixed, spacing=(0.5, 0.3, 0.25))
                 compare_mixed_response(args.binary.resolve(), args.output / scheme / "mixed-response" / str(mixed), mixed)
+                for passes in (1, 2):
+                    compare_dense_response(args.binary.resolve(),
+                                           args.output / scheme / f"dense-response-passes{passes}" / str(mixed),
+                                           scheme, mixed, passes=passes)
         for damping in ("Rectangle", "CircleXY"):
             for mixed in (False, True):
                 compare_options(args.binary.resolve(), args.output / scheme / damping / str(mixed), scheme, damping,
