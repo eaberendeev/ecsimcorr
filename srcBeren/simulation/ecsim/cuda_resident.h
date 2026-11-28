@@ -11,7 +11,7 @@ namespace ecsim_response::cuda {
 struct HostStencilColumns;
 struct HostResponseSlots;
 struct RegularPositions;
-}
+}   // namespace ecsim_response::cuda
 
 namespace ecsim_cuda {
 struct ResidentGrid {
@@ -117,7 +117,8 @@ class ResidentState {
     ResidentState(const ResidentState&) = delete;
     ResidentState& operator=(const ResidentState&) = delete;
 
-    double step(bool correction, ResidentContinuity* continuity);
+    // `corrector_passes` applies to ECSIM-Corr (`correction`) only.
+    double step(bool correction, int corrector_passes, ResidentContinuity* continuity);
     void append_particles(int species, const std::vector<ResidentParticle>& particles);
     double apply_damping(double* damped_electric, double* damped_magnetic);
     // Predictor snapshots are optional when diagnostics only use corrected fields.

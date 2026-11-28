@@ -50,10 +50,14 @@ void SimulationEcsimCorr::init_fields() {
     if (correction != "global" && correction != "local")
         throw std::invalid_argument("EnergyCorrection must be global or local");
     local_correction_ = correction == "local";
-    if ((corrector_passes_ > 0 || local_correction_) &&
-        (envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false) || uses_cuda_trajectory() ||
-         ecsim_cuda::stage_enabled("BEREN_CUDA_PARTICLE_PUSH") || ecsim_response::uses_cuda_response()))
-        throw std::invalid_argument("ECSIM-Corr corrector passes and local correction require CPU particles");
+    // Resident CUDA runs the corrector passes on the device; the staged CUDA stages do not.
+    const bool resident = envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false);
+    const bool staged = uses_cuda_trajectory() || ecsim_cuda::stage_enabled("BEREN_CUDA_PARTICLE_PUSH") ||
+                        ecsim_response::uses_cuda_response();
+    if (corrector_passes_ > 0 && staged && !resident)
+        throw std::invalid_argument("ECSIM-Corr corrector passes need CPU particles or resident CUDA");
+    if (local_correction_ && (resident || staged))
+        throw std::invalid_argument("ECSIM-Corr local energy correction requires CPU particles");
     if (bc_handler.path_policy().active()) {
         current_mask_.resize(domain.size(), 3);
         current_mask_.data().setOnes();
@@ -329,7 +333,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     continuity_.reset();
     const bool check_continuity = charge_continuity_requested(timestep);
     ChargeContinuityResidual resident_norms{};
-    if (resident_step(true, check_continuity ? &resident_norms : nullptr)) {
+    if (resident_step(true, corrector_passes_, check_continuity ? &resident_norms : nullptr)) {
         collect_current(fieldJe);
         if (check_continuity)
             continuity_ = resident_norms;

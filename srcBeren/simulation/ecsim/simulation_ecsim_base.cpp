@@ -74,7 +74,7 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
     : Simulation(system_config, particles_config, argc, argv), particle_snapshots_(snapshots) {
 }
 
-bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
+bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[maybe_unused]] int corrector_passes,
                                         [[maybe_unused]] ChargeContinuityResidual* continuity) {
     if (!uses_resident_cuda())
         return false;
@@ -235,7 +235,8 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
     if (damping_parameters_.type != DampingType::None)
         dampingEnergy_ = resident_state_->apply_damping(fieldE.data().data(), fieldB.data().data());
     ecsim_cuda::ResidentContinuity norms;
-    filtered_current_power_ = resident_state_->step(correction, continuity != nullptr ? &norms : nullptr);
+    filtered_current_power_ =
+        resident_state_->step(correction, corrector_passes, continuity != nullptr ? &norms : nullptr);
     if (continuity != nullptr)
         *continuity = {norms.l2, norms.linf};
     resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(),

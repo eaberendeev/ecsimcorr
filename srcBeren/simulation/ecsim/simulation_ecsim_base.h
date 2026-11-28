@@ -65,7 +65,7 @@ class SimulationEcsimBase : public Simulation {
     double dampingEnergy_ = 0;
 
    protected:
-    bool resident_step(bool correction, ChargeContinuityResidual* continuity = nullptr);
+    bool resident_step(bool correction, int corrector_passes = 0, ChargeContinuityResidual* continuity = nullptr);
     bool download_resident_energy_response(Field3d& response) const;
     const std::map<std::string, ParticleMoments>* resident_moments() const;
     double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution) const;
