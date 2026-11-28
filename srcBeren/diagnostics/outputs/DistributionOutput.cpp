@@ -14,7 +14,7 @@ DistributionOutput::DistributionOutput(const std::vector<std::string>& species_n
                                        const DistributionRequest& request, int interval, std::string basename)
     : species_names_(species_names), request_(request), interval_(interval), basename_(std::move(basename)) {
     ensure_directory(".//Particles");
-    for (const auto& name : species_names_) {
+    for (const std::string& name : species_names_) {
         ensure_directory(".//Particles//" + name);
         ensure_directory(".//Particles//" + name + "//Distribution");
     }
@@ -22,15 +22,16 @@ DistributionOutput::DistributionOutput(const std::vector<std::string>& species_n
 
 void DistributionOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
     if (timestep % interval_ == 0)
-        for (const auto& name : species_names_) measured.request_distribution(name, basename_, request_);
+        for (const std::string& name : species_names_) measured.request_distribution(name, basename_, request_);
 }
 
 void DistributionOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
     if (timestep % interval_ != 0)
         return;
-    const auto& [x, y] = request_.axes;
-    for (const auto& name : species_names_) {
+    const HistogramAxis& x = request_.axes[0];
+    const HistogramAxis& y = request_.axes[1];
+    for (const std::string& name : species_names_) {
         const Distribution& f = measured.distribution(name, basename_);
         std::ostringstream filename;
         filename << ".//Particles//" << name << "//Distribution//" << basename_ << "_" << std::setw(6)

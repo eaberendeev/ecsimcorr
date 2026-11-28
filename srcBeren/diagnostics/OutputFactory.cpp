@@ -134,7 +134,7 @@ std::unique_ptr<IDiagnosticOutput> make_distribution_output(const nlohmann::json
     if (!config.contains("axes") || !config["axes"].is_array() || config["axes"].size() != 2)
         invalid_setting("axes", "must be two objects {min, max, bins}");
     for (int a = 0; a < 2; ++a) {
-        const auto& axis = config["axes"][a];
+        const nlohmann::json& axis = config["axes"][a];
         if (!axis.is_object())
             invalid_setting("axes", "must be two objects {min, max, bins}");
         request.axes[a] = {get_checked<double>(axis, "min"), get_checked<double>(axis, "max"),
@@ -145,7 +145,7 @@ std::unique_ptr<IDiagnosticOutput> make_distribution_output(const nlohmann::json
     request.region_min = domain.geom.box_min;
     request.region_max = domain.geom.box_max;
     if (config.contains("region")) {
-        const auto& region = config["region"];
+        const nlohmann::json& region = config["region"];
         for (const char* key : {"min", "max"}) {
             if (!region.contains(key) || !region[key].is_array() || region[key].size() != 3)
                 invalid_setting("region", "needs min and max as [x, y, z]");
@@ -161,7 +161,7 @@ std::unique_ptr<IDiagnosticOutput> make_distribution_output(const nlohmann::json
     };
     std::vector<std::string> names;
     const bool all = !config.contains("species") || (config["species"].is_string() && config["species"] == "all");
-    for (const auto& name : resolve_species_names(species, config, guiding_centers)) {
+    for (const std::string& name : resolve_species_names(species, config, guiding_centers)) {
         if (is_guiding(name) == guiding)
             names.push_back(name);
         else if (!all)

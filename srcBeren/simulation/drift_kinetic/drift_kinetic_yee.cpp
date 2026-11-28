@@ -62,8 +62,8 @@ struct SplineTables {
         for (int a = 0; a < 3; ++a) {
             const int b = (a + 1) % 3, c = (a + 2) % 3;
             for (int m = 0; m < (derivatives ? 4 : 1); ++m) {
-                const auto& Sb = S2[b][m / 2];
-                const auto& Sc = S2[c][m % 2];
+                const double(&Sb)[2][kWidth] = S2[b][m / 2];
+                const double(&Sc)[2][kWidth] = S2[c][m % 2];
                 // (Sb0 (2 Sc0 + Sc1) + Sb1 (2 Sc1 + Sc0)) / 6: Esirkepov average over the piece.
                 double u0[kWidth], u1[kWidth];
                 for (int kc = 0; kc < kWidth; ++kc) {

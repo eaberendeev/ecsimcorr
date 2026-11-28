@@ -34,19 +34,19 @@ void SimulationEccapfim::init() {
     const double dt = system_config.at("Dt").get<double>();
     if (!std::isfinite(dt) || dt <= 0)
         throw std::invalid_argument("ECCAPFIM requires finite Dt > 0");
-    for (const auto* key : {"Dx", "Dy", "Dz"}) {
+    for (const char* key : {"Dx", "Dy", "Dz"}) {
         const double h = system_config.at(key).get<double>();
         if (!std::isfinite(h) || h <= 0)
             throw std::invalid_argument("ECCAPFIM requires positive grid spacing");
     }
-    for (const auto* key : {"NumCellsX", "NumCellsY", "NumCellsZ"})
+    for (const char* key : {"NumCellsX", "NumCellsY", "NumCellsZ"})
         if (system_config.at(key).get<int>() < 1)
             throw std::invalid_argument("ECCAPFIM requires positive grid sizes");
     damping_parameters_ = damping_parameters_from_config(system_config);
     if (!system_config.contains("Boundary_conditions") || !system_config["Boundary_conditions"].is_array())
         throw std::invalid_argument("ECCAPFIM requires Boundary_conditions");
     bool has_er0 = false;
-    for (const auto& entry : system_config["Boundary_conditions"]) {
+    for (const nlohmann::json& entry : system_config["Boundary_conditions"]) {
         if (!entry.is_object() || entry.size() != 1 ||
             !(entry.contains("periodic") || entry.contains("open") || entry.contains("electron_reflection") ||
               entry.contains("er0")))
@@ -54,27 +54,27 @@ void SimulationEccapfim::init() {
         // er0 prescribes E on the open layer of its face: a Dirichlet condition
         // of the coupled E+B solve, not an overwrite after it.
         if (entry.contains("er0")) {
-            const auto& params = entry.at("er0");
-            for (const auto& face : params.is_array() ? params : nlohmann::json::array({params}))
+            const nlohmann::json& params = entry.at("er0");
+            for (const nlohmann::json& face : params.is_array() ? params : nlohmann::json::array({params}))
                 if (face.value("mode", std::string("overwrite")) != "solv")
                     throw std::invalid_argument("ECCAPFIM er0 requires mode \"solv\"");
             has_er0 = true;
         }
         if (entry.contains("electron_reflection")) {
-            const auto check_face = [](const auto& params) {
-                const auto face = params.at("face").template get<std::string>();
+            const auto check_face = [](const nlohmann::json& params) {
+                const std::string face = params.at("face").get<std::string>();
                 if (face != "ZMIN" && face != "ZMAX")
                     throw std::invalid_argument("ECCAPFIM electron_reflection requires a Z face");
             };
-            const auto& params = entry.at("electron_reflection");
+            const nlohmann::json& params = entry.at("electron_reflection");
             if (params.is_array())
-                for (const auto& face : params) check_face(face);
+                for (const nlohmann::json& face : params) check_face(face);
             else
                 check_face(params);
         }
     }
 
-    const auto cfg = system_config.value("Eccapfim", nlohmann::json::object());
+    const nlohmann::json cfg = system_config.value("Eccapfim", nlohmann::json::object());
     failure_dump_ = cfg.value("failure_dump", false);
     iteration_log_ = cfg.value("iteration_log", false);
     const std::string preconditioner = cfg.value("preconditioner", "diagonal");
@@ -167,8 +167,8 @@ void SimulationEccapfim::init() {
 
 SimulationEccapfim::Vector SimulationEccapfim::pack(const Field3d& field) const {
     RECORD_TIMER;
-    const auto n = unknown_range_.end - unknown_range_.start;
-    const auto first = unknown_range_.start;
+    const Vector3I n = unknown_range_.end - unknown_range_.start;
+    const Vector3I first = unknown_range_.start;
     Vector result(3 * n.prod());
     int p = 0;
     for (int i = 0; i < n.x(); ++i)
@@ -180,8 +180,8 @@ SimulationEccapfim::Vector SimulationEccapfim::pack(const Field3d& field) const 
 
 void SimulationEccapfim::unpack(const Vector& vector, Field3d& field) const {
     RECORD_TIMER;
-    const auto n = unknown_range_.end - unknown_range_.start;
-    const auto first = unknown_range_.start;
+    const Vector3I n = unknown_range_.end - unknown_range_.start;
+    const Vector3I first = unknown_range_.start;
     int p = 0;
     for (int i = 0; i < n.x(); ++i)
         for (int j = 0; j < n.y(); ++j)
@@ -219,7 +219,7 @@ void SimulationEccapfim::init_operators() {
             throw std::invalid_argument("ECCAPFIM cannot combine periodic and removing conditions on one axis");
     }
     unknown_range_ = bc_handler.active_range(domain.grid);
-    const auto n = unknown_range_.end - unknown_range_.start;
+    const Vector3I n = unknown_range_.end - unknown_range_.start;
     const int g = GHOST_CELLS;
     auto reduced_index = [&](int full) {
         int index[3];
@@ -333,7 +333,7 @@ void SimulationEccapfim::init_operators() {
 
 void SimulationEccapfim::init_fields() {
     RECORD_TIMER;
-    for (auto* field :
+    for (Field3d* field :
          {&fieldE, &fieldEn, &fieldEp, &fieldB, &fieldBn, &fieldBHalf, &fieldBInit, &fieldE_external, &fieldJ}) {
         field->resize(domain.size(), 3);
         field->setZero();
@@ -347,11 +347,11 @@ void SimulationEccapfim::init_fields() {
         if (std::unique_ptr<MagneticFieldConfig> config = create_magnetic_field_config(system_config, "InitialFieldB"))
             config->apply(fieldB, domain);
     }
-    if (auto cfg = create_electric_field_config(system_config, "ExternalFieldE"))
-        cfg->apply(fieldE_external, domain);
-    if (auto cfg = create_magnetic_field_config(system_config, "ExternalFieldB"))
-        cfg->apply(fieldBInit, domain);
-    for (auto* field : {&fieldE, &fieldB, &fieldE_external, &fieldBInit}) {
+    if (std::unique_ptr<ElectricFieldConfig> config = create_electric_field_config(system_config, "ExternalFieldE"))
+        config->apply(fieldE_external, domain);
+    if (std::unique_ptr<MagneticFieldConfig> config = create_magnetic_field_config(system_config, "ExternalFieldB"))
+        config->apply(fieldBInit, domain);
+    for (Field3d* field : {&fieldE, &fieldB, &fieldE_external, &fieldBInit}) {
         if (!field->data().allFinite())
             throw std::invalid_argument("ECCAPFIM: nonfinite initial fields");
         algorithmsECCAPFIM::copy_periodic_nodes(*field, domain, &bc_handler);
@@ -368,12 +368,13 @@ void SimulationEccapfim::collect_charge_density(Field3d& field) const {
     field.resize(domain.size(), 1);
     field.setZero();
     // Neutral species carry number density and do not enter the charge balance.
-    for (const auto& [name, ptr] : species) {
-        if (ptr->is_neutral())
+    for (const Species::value_type& entry : species) {
+        const ParticlesArray& sp = *entry.second;
+        if (sp.is_neutral())
             continue;
-        const double weight = ptr->mpw() * ptr->charge();
-        for (int cell = 0; cell < ptr->size(); ++cell)
-            for (const auto& particle : (*ptr)(cell))
+        const double weight = sp.mpw() * sp.charge();
+        for (int cell = 0; cell < sp.size(); ++cell)
+            for (const Particle& particle : sp(cell))
                 algorithmsECCAPFIM::deposit_charge(field, particle.coord, weight, domain, &bc_handler);
     }
     algorithmsECCAPFIM::copy_periodic_nodes(field, domain, &bc_handler);
@@ -388,8 +389,8 @@ void SimulationEccapfim::prepare_step(int timestep) {
     fieldE = fieldEn;
     fieldB = fieldBn;
     fieldJ.setZero();
-    for (auto& [name, ptr] : species) {
-        auto& sp = *ptr;
+    for (Species::value_type& entry : species) {
+        ParticlesArray& sp = *entry.second;
         sp.begin_step();
         sp.step_state.injection_energy =
             inject_particles_step(sp, particle_sources.at(sp.name()).injection, timestep, domain, dt_,
@@ -400,15 +401,15 @@ void SimulationEccapfim::prepare_step(int timestep) {
 SimulationEccapfim::ParticleIterations SimulationEccapfim::save_particles() {
     RECORD_TIMER;
     ParticleIterations states;
-    for (auto& [name, ptr] : species) {
-        auto& state = states[name];
-        state.species = ptr.get();
+    for (Species::value_type& entry : species) {
+        ParticleIteration& state = states[entry.first];
+        state.species = entry.second.get();
         state.current.resize(domain.size(), 3);
         state.initial.resize(domain.size());
         state.trial.resize(domain.size());
         state.events.resize(domain.size());
-        state.initial = ptr->cells();
-        state.trial = ptr->cells();
+        state.initial = entry.second->cells();
+        state.trial = entry.second->cells();
         for (int cell = 0; cell < state.initial.capacity(); ++cell)
             state.events(cell).resize(state.initial(cell).size());
     }
@@ -422,14 +423,15 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
     // Thread-private current arrays, summed after the push: no atomic updates.
     const int threads = omp_get_max_threads();
     kinetic_thread_current_.resize(threads);
-    for (auto& current : kinetic_thread_current_)
+    for (Field3d& current : kinetic_thread_current_)
         if (current.capacity() != fieldJ.capacity())
             current.resize(domain.size(), 3);
-    for (auto& [name, state] : states) {
-        auto& sp = *state.species;
+    for (ParticleIterations::value_type& entry : states) {
+        ParticleIteration& state = entry.second;
+        ParticlesArray& sp = *state.species;
 #pragma omp parallel for schedule(static)
         for (int t = 0; t < threads; ++t) kinetic_thread_current_[t].setZero();
-        const auto policy = bc_handler.path_policy(sp, domain);
+        const PathPolicy policy = bc_handler.path_policy(sp, domain);
         std::exception_ptr failure;
         int failed_cell = -1;
         size_t failed_particle = 0;
@@ -440,8 +442,8 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
             for (int cell = 0; cell < state.initial.capacity(); ++cell) {
                 size_t particle_index = 0;
                 try {
-                    const auto& initial = state.initial(cell);
-                    auto& trial = state.trial(cell);
+                    const std::vector<Particle>& initial = state.initial(cell);
+                    std::vector<Particle>& trial = state.trial(cell);
                     for (size_t p = 0; p < initial.size(); ++p) {
                         particle_index = p;
                         const Particle guess = trial[p];
@@ -467,14 +469,14 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
             // Only the simulation thread writes files, after all particle workers join.
             nlohmann::json report{{"step", current_timestep_},
                                   {"field_iteration", nonlinear_iterations},
-                                  {"species", name},
+                                  {"species", entry.first},
                                   {"cell", failed_cell},
                                   {"particle_index", failed_particle},
                                   {"dt", dt_},
                                   {"system_config", system_config},
                                   {"particles_config", particles_config},
                                   {"field_format", "3 int32 dimensions followed by doubles; Field3d storage order"}};
-            const auto& particle = state.initial(failed_cell)[failed_particle];
+            const Particle& particle = state.initial(failed_cell)[failed_particle];
             report["initial"] = {{"position", {particle.coord.x(), particle.coord.y(), particle.coord.z()}},
                                  {"velocity", {particle.velocity.x(), particle.velocity.y(), particle.velocity.z()}}};
             try {
@@ -488,7 +490,7 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
             std::cerr << "ECCAPFIM_FAILURE " << report.dump() << std::endl;
             if (failure_dump_) {
                 try {
-                    const auto directory =
+                    const std::filesystem::path directory =
                         std::filesystem::path("EccapfimFailure") / ("step_" + std::to_string(current_timestep_));
                     std::filesystem::create_directories(directory);
                     write_field_to_file((directory / "electric.backup").string(), electric);
@@ -518,7 +520,7 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
                     iterations += event.iterations;
                     most = std::max(most, event.iterations);
                 }
-            std::cout << "ECCAPFIM_ORBITS step=" << current_timestep_ << " species=" << name
+            std::cout << "ECCAPFIM_ORBITS step=" << current_timestep_ << " species=" << entry.first
                       << " particles=" << particles << " split=" << split << " halved=" << halved
                       << " mean_iterations=" << (particles > 0 ? double(iterations) / particles : 0.0)
                       << " max_iterations=" << most << std::endl;
@@ -547,7 +549,7 @@ int SimulationEccapfim::reduced_dof(int i, int j, int k, int component) const {
         if (index[d] < unknown_range_.start[d] || index[d] >= unknown_range_.end[d])
             return -1;
     }
-    const auto n = unknown_range_.end - unknown_range_.start;
+    const Vector3I n = unknown_range_.end - unknown_range_.start;
     return 3 * ((index[0] - unknown_range_.start.x()) * n.y() * n.z() + (index[1] - unknown_range_.start.y()) * n.z() +
                 (index[2] - unknown_range_.start.z())) +
            component;
@@ -718,14 +720,15 @@ void SimulationEccapfim::throw_unconverged(const std::string& solver, double tol
 
 void SimulationEccapfim::accept_particles(ParticleIterations& states) {
     RECORD_TIMER;
-    for (auto& [name, state] : states) {
-        auto& sp = *state.species;
+    for (ParticleIterations::value_type& entry : states) {
+        ParticleIteration& state = entry.second;
+        ParticlesArray& sp = *state.species;
         // Full rebin: implicit orbits may cross several cells or the periodic seam.
         for (int cell = 0; cell < sp.size(); ++cell) sp(cell).clear();
         for (int cell = 0; cell < state.trial.capacity(); ++cell)
             for (size_t p = 0; p < state.trial(cell).size(); ++p) {
-                const auto& particle = state.trial(cell)[p];
-                const auto& event = state.events(cell)[p];
+                const Particle& particle = state.trial(cell)[p];
+                const algorithmsECCAPFIM::OrbitBoundaryEvents& event = state.events(cell)[p];
                 if (event.removed != Face::UNAVAILABLE)
                     sp.step_state.add_loss(event.removed, get_energy_particle(particle.velocity, sp.mass(), sp.mpw()));
                 else
@@ -822,15 +825,17 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         diagnostic_ = std::make_unique<Diagnostics>(species);
         std::vector<std::string> guiding_centers;
         if (const MomentSources* extra = extra_moment_sources())
-            for (const auto& entry : *extra) guiding_centers.push_back(entry.first);
+            for (const MomentSources::value_type& entry : *extra) guiding_centers.push_back(entry.first);
         outputs_ = OutputFactory::create(system_config.value("diagnostics", nlohmann::json::object()), domain, species,
                                          system_config, fieldEn, fieldBn, fieldE_external, fieldBInit, guiding_centers);
     }
-    auto& diag = *diagnostic_;
-    const auto range = bc_handler.active_range(domain.grid);
+    Diagnostics& diag = *diagnostic_;
+    const IndexRange range = bc_handler.active_range(domain.grid);
     double kinetic = 0, previous = 0, injected = 0, external_work = 0, lost = 0;
-    for (const auto& [name, ptr] : species) {
-        const auto moments = ptr->diagnostic_moments();
+    for (const Species::value_type& entry : species) {
+        const std::string& name = entry.first;
+        const ParticlesArray* ptr = entry.second.get();
+        const ParticleMoments moments = ptr->diagnostic_moments();
         diag.addValue(name, moments.energy());
         diag.addValue(name + "Particles", static_cast<double>(moments.count));
         diag.addValue(name + "Inject", ptr->step_state.injection_energy);
@@ -916,9 +921,10 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
     // m w v_par b) and sum E x B of the self fields. The scheme conserves
     // energy, not momentum: the columns show the momentum error.
     Vector3R particle_momentum = extra_momentum();
-    for (const auto& [name, ptr] : species)
-        for (int cell = 0; cell < ptr->size(); ++cell)
-            for (const Particle& p : (*ptr)(cell)) particle_momentum += (ptr->mass() * ptr->mpw()) * p.velocity;
+    for (const Species::value_type& entry : species)
+        for (int cell = 0; cell < entry.second->size(); ++cell)
+            for (const Particle& p : (*entry.second)(cell))
+                particle_momentum += (entry.second->mass() * entry.second->mpw()) * p.velocity;
     const Vector3R momentum_field = field_momentum(fieldEn, fieldBn);
     const char* axis_name[3] = {"X", "Y", "Z"};
     for (int d = 0; d < 3; ++d) {
@@ -931,7 +937,7 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
                        diagnostic_density_shape(), extra_moment_sources()},
                       outputs_);
     if (failure_dump_) {
-        for (const auto& output :
+        for (const nlohmann::json& output :
              system_config.value("diagnostics", nlohmann::json::object()).value("outputs", nlohmann::json::array())) {
             const int interval = output.value("interval", 0);
             if (output.value("type", std::string()) == "recovery" && interval > 0 && timestep % interval == 0) {
@@ -940,8 +946,8 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
                                           {"dt", dt_},
                                           {"phase", "accepted state after collisions"},
                                           {"rng_state_saved", false}};
-                for (const auto& [name, sp] : species)
-                    checkpoint["particle_counts"][name] = sp->get_total_num_of_particles();
+                for (const Species::value_type& entry : species)
+                    checkpoint["particle_counts"][entry.first] = entry.second->get_total_num_of_particles();
                 std::ofstream file;
                 file.exceptions(std::ios::failbit | std::ios::badbit);
                 file.open("Recovery/checkpoint.json");
@@ -953,6 +959,6 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
 
 void SimulationEccapfim::finalize() {
     RECORD_TIMER;
-    for (auto& output : outputs_) output->finalize();
+    for (std::unique_ptr<IDiagnosticOutput>& output : outputs_) output->finalize();
     Simulation::finalize();
 }

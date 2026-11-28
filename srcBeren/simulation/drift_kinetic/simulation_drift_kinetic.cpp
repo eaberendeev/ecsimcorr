@@ -20,10 +20,10 @@ namespace {
 std::string species_model(const nlohmann::json& particles_config, const std::string& name) {
     if (!particles_config.contains("particles") || !particles_config["particles"].is_array())
         return {};
-    for (const auto& entry : particles_config["particles"]) {
+    for (const nlohmann::json& entry : particles_config["particles"]) {
         if (!entry.is_object() || entry.value("Name", std::string()) != name)
             continue;
-        const auto model = entry.value("model", std::string());
+        const std::string model = entry.value("model", std::string());
         if (!model.empty() && model != "kinetic" && model != "drift_kinetic" && model != "adaptive")
             throw std::invalid_argument("particle model of " + name + " must be kinetic, drift_kinetic or adaptive");
         return model;
@@ -41,7 +41,7 @@ Vector3R vector_from_json(const nlohmann::json& value, const Vector3R& fallback)
 void SimulationDriftKinetic::init() {
     SimulationEccapfim::init();
     coupling_ = std::make_unique<driftKinetic::YeeCoupling>(domain, &bc_handler);
-    const auto eccapfim_config = system_config.value("Eccapfim", nlohmann::json::object());
+    const nlohmann::json eccapfim_config = system_config.value("Eccapfim", nlohmann::json::object());
     // B^{n+1} enters the guiding-centre orbit, so B is a nonlinear unknown.
     if (!eccapfim_config.contains("coupled_fields"))
         coupled_fields_ = true;
@@ -52,12 +52,12 @@ void SimulationDriftKinetic::init() {
     // past a wall: two ghost layers.
     const char* face_names[7] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
     std::array<bool, 7> open_faces{};
-    for (const auto& entry : system_config.value("Boundary_conditions", nlohmann::json::array()))
+    for (const nlohmann::json& entry : system_config.value("Boundary_conditions", nlohmann::json::array()))
         for (const char* absorbing : {"open", "er0"}) {
             if (!entry.is_object() || !entry.contains(absorbing))
                 continue;
-            const auto& faces = entry.at(absorbing);
-            for (const auto& face : faces.is_array() ? faces : nlohmann::json::array({faces}))
+            const nlohmann::json& faces = entry.at(absorbing);
+            for (const nlohmann::json& face : faces.is_array() ? faces : nlohmann::json::array({faces}))
                 for (int f = 0; f < 7; ++f)
                     if (face.value("face", std::string()) == face_names[f])
                         open_faces[f] = true;
@@ -79,14 +79,14 @@ void SimulationDriftKinetic::init() {
             throw std::invalid_argument("drift_kinetic with CylinderDomain needs an open CYLINDER face");
     }
     // Guiding centres have their own recovery files next to the kinetic ones.
-    for (const auto& output :
+    for (const nlohmann::json& output :
          system_config.value("diagnostics", nlohmann::json::object()).value("outputs", nlohmann::json::array()))
         if (output.value("type", std::string()) == "recovery" && output.contains("interval"))
             recovery_interval_ = output.at("interval").get<int>();
 
-    const auto kinetic = system_config.value("DriftKinetic", nlohmann::json::object());
+    const nlohmann::json kinetic = system_config.value("DriftKinetic", nlohmann::json::object());
     evolve_fields_ = kinetic.value("evolve_fields", true);
-    const auto push = system_config.value("DriftKineticPush", nlohmann::json::object());
+    const nlohmann::json push = system_config.value("DriftKineticPush", nlohmann::json::object());
     // Sequential Picard with safeguarded Aitken relaxation (xpic
     // DRIFT_KINETIC_AITKEN=1) halves the orbit iterations of plain Picard.
     const std::string solver = push.value("solver", std::string("aitken"));
@@ -103,7 +103,7 @@ void SimulationDriftKinetic::init() {
     fail_on_terminal_nonconvergence_ = push.value("fail_on_terminal_nonconvergence", false);
     fail_on_final_nonconvergence_ = push.value("fail_on_final_nonconvergence", false);
 
-    const auto model_switch = system_config.value("ModelSwitch", nlohmann::json::object());
+    const nlohmann::json model_switch = system_config.value("ModelSwitch", nlohmann::json::object());
     // Defaults: a marker returns to the kinetic model where its orbit deposits
     // at least 94 % of the magnetic moment (omega_c dt < 0.5,
     // numerical_moment_factor) and becomes a guiding centre at omega_c dt > 1;
@@ -120,7 +120,7 @@ void SimulationDriftKinetic::init() {
             "ModelSwitch requires 0 <= omega_dt_to_kinetic <= omega_dt_to_guiding_center, "
             "0 < larmor_radius_to_guiding_center <= larmor_radius_to_kinetic and interval >= 1");
 
-    for (auto* field : {&fieldJ_guiding, &fieldM, &magnetic_begin_, &magnetic_end_}) {
+    for (Field3d* field : {&fieldJ_guiding, &fieldM, &magnetic_begin_, &magnetic_end_}) {
         field->resize(domain.size(), 3);
         field->setZero();
     }
@@ -129,19 +129,21 @@ void SimulationDriftKinetic::init() {
     // (the species list holds them as guiding centres), so their containers are
     // empty here and are filled from the guiding-centre recovery files.
     if (system_config.value("StartFromTime", 0) > 0)
-        for (auto& [name, ptr] : particles_) {
-            if (ptr->get_total_num_of_particles() > 0)
-                throw std::logic_error("drift_kinetic restart: " + name + " already has markers");
-            driftKinetic::read_guiding_centers(*ptr, recovery_file("..", name));
-            std::cout << "  Loaded guiding centres " << name << " from recovery\n";
+        for (Species::value_type& entry : particles_) {
+            if (entry.second->get_total_num_of_particles() > 0)
+                throw std::logic_error("drift_kinetic restart: " + entry.first + " already has markers");
+            driftKinetic::read_guiding_centers(*entry.second, recovery_file("..", entry.first));
+            std::cout << "  Loaded guiding centres " << entry.first << " from recovery\n";
         }
     else {
         switch_models(0);   // initial markers of the adaptive species are loaded as kinetic
         // The energy of the kinetic part before step 0 is the one after the sorting.
-        for (const auto& [name, entry] : switching_) species.at(entry.kinetic)->begin_step();
+        for (const std::pair<const std::string, SwitchingSpecies>& entry : switching_)
+            species.at(entry.second.kinetic)->begin_step();
     }
     previous_energy_ = guiding_center_energy(fieldB + fieldBInit);
-    for (const auto& [name, ptr] : particles_) {
+    for (const Species::value_type& entry : particles_) {
+        const std::string& name = entry.first;
         Field3d& current = species_current_[name];
         current.resize(domain.size(), 3);
         current.setZero();
@@ -154,7 +156,7 @@ void SimulationDriftKinetic::init() {
 void SimulationDriftKinetic::init_fields() {
     SimulationEccapfim::init_fields();
     // Uniform prescribed fields for tests; ExternalFieldE/B take precedence.
-    const auto kinetic = system_config.value("DriftKinetic", nlohmann::json::object());
+    const nlohmann::json kinetic = system_config.value("DriftKinetic", nlohmann::json::object());
     if (kinetic.contains("electric") && !system_config.contains("ExternalFieldE")) {
         const Vector3R electric = vector_from_json(kinetic["electric"], Vector3R(0, 0, 0));
         for (int i = 0; i < domain.size().x(); ++i)
@@ -183,7 +185,7 @@ void SimulationDriftKinetic::convert_initial_particles() {
     const Field3d magnetic = fieldB + fieldBInit;
     for (auto it = species.begin(); it != species.end();) {
         const std::string name = it->first;
-        auto& sp = *it->second;
+        ParticlesArray& sp = *it->second;
         const std::string model = species_model(particles_config, name);
         if (model == "adaptive") {
             // Both descriptions: the kinetic markers stay, the guiding-centre part starts empty.
@@ -205,7 +207,7 @@ void SimulationDriftKinetic::convert_initial_particles() {
         }
         if (sp.is_neutral())
             throw std::invalid_argument("drift_kinetic requires charged particle species: " + name);
-        auto particles =
+        std::unique_ptr<driftKinetic::DriftKineticParticles> particles =
             std::make_unique<driftKinetic::DriftKineticParticles>(domain, name, sp.charge(), sp.mass(), sp.mpw());
         const double qm = sp.charge() / sp.mass();
         for (int cell = 0; cell < sp.size(); ++cell)
@@ -239,11 +241,11 @@ void SimulationDriftKinetic::convert_initial_particles() {
 
 double SimulationDriftKinetic::guiding_center_energy(const Field3d& magnetic) const {
     double energy = 0.0;
-    for (const auto& [name, ptr] : particles_) {
-        const auto& sp = *ptr;
+    for (const Species::value_type& entry : particles_) {
+        const driftKinetic::DriftKineticParticles& sp = *entry.second;
 #pragma omp parallel for reduction(+ : energy) schedule(dynamic, 64)
         for (int cell = 0; cell < sp.size(); ++cell)
-            for (const auto& p : sp(cell)) {
+            for (const driftKinetic::GuidingCenter& p : sp(cell)) {
                 const double lenB = coupling_->magnetic_at(magnetic, p.position).length();
                 energy += p.weight * (0.5 * p.mass * p.v_parallel * p.v_parallel + p.mu * lenB);
             }
@@ -254,9 +256,9 @@ double SimulationDriftKinetic::guiding_center_energy(const Field3d& magnetic) co
 Vector3R SimulationDriftKinetic::extra_momentum() const {
     const Field3d magnetic = fieldBn + fieldBInit;
     Vector3R momentum(0, 0, 0);
-    for (const auto& [name, ptr] : particles_)
-        for (int cell = 0; cell < ptr->size(); ++cell)
-            for (const auto& p : (*ptr)(cell))
+    for (const Species::value_type& entry : particles_)
+        for (int cell = 0; cell < entry.second->size(); ++cell)
+            for (const driftKinetic::GuidingCenter& p : (*entry.second)(cell))
                 momentum +=
                     (p.mass * p.weight * p.v_parallel) * coupling_->magnetic_at(magnetic, p.position).normalized();
     return momentum;
@@ -277,9 +279,10 @@ void SimulationDriftKinetic::switch_models(int timestep) {
     const Field3d magnetic = fieldBn + fieldBInit, electric = fieldEn + fieldE_external;
     const double h = std::min({domain.cell_size(0), domain.cell_size(1), domain.cell_size(2)});
     const double radius_to_guiding = switch_radius_to_guiding_ * h, radius_to_kinetic = switch_radius_to_kinetic_ * h;
-    for (auto& [guiding_name, entry] : switching_) {
+    for (std::pair<const std::string, SwitchingSpecies>& switching : switching_) {
+        SwitchingSpecies& entry = switching.second;
         ParticlesArray& kinetic = *species.at(entry.kinetic);
-        driftKinetic::DriftKineticParticles& guiding = *particles_.at(guiding_name);
+        driftKinetic::DriftKineticParticles& guiding = *particles_.at(switching.first);
         const double q = kinetic.charge(), m = kinetic.mass(), w = kinetic.mpw();
         const double omega_dt_per_field = std::abs(q) * dt_ / m;   // omega_c dt = this * |B|
         long to_guiding = 0, to_kinetic = 0;
@@ -305,7 +308,7 @@ void SimulationDriftKinetic::switch_models(int timestep) {
                     ++p;
                     continue;
                 }
-                const auto centre = driftKinetic::to_guiding_center(markers[p], B, q, m, w);
+                const driftKinetic::GuidingCenter centre = driftKinetic::to_guiding_center(markers[p], B, q, m, w);
                 defect += w * (0.5 * m * centre.v_parallel * centre.v_parallel + centre.mu * B.length() -
                                0.5 * m * markers[p].velocity.squaredNorm());
                 centres.push_back(centre);
@@ -336,7 +339,7 @@ void SimulationDriftKinetic::switch_models(int timestep) {
 void SimulationDriftKinetic::prepare_step(int timestep) {
     // Model changes come first: the energies recorded below are those of the
     // markers as they enter the step.
-    for (auto& [name, entry] : switching_) entry.statistics = {};
+    for (std::pair<const std::string, SwitchingSpecies>& entry : switching_) entry.second.statistics = {};
     if (timestep % switch_interval_ == 0)
         switch_models(timestep);
     SimulationEccapfim::prepare_step(timestep);
@@ -441,7 +444,7 @@ bool SimulationDriftKinetic::cut_at_wall(const driftKinetic::GuidingCenter& star
     if (inside.empty())
         return false;
     theta = lo;
-    for (auto& leaf : inside) {
+    for (driftKinetic::Leaf& leaf : inside) {
         leaf.begin *= theta;
         leaf.end *= theta;
     }
@@ -492,15 +495,16 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
     fieldJ_guiding.setZero();
     fieldM.setZero();
 
-    for (const auto& [name, initial_ptr] : initial_particles_) {
+    for (const Species::value_type& entry : initial_particles_) {
+        const std::string& name = entry.first;
 #pragma omp parallel for schedule(static)
         for (int t = 0; t < threads; ++t) {
             thread_current_[t].setZero();
             thread_magnetization_[t].setZero();
         }
-        const auto& initial = *initial_ptr;
-        auto& trial = *trial_particles_.at(name);
-        auto& absorbed = absorbed_[name];
+        const driftKinetic::DriftKineticParticles& initial = *entry.second;
+        driftKinetic::DriftKineticParticles& trial = *trial_particles_.at(name);
+        std::vector<std::vector<Absorption>>& absorbed = absorbed_[name];
         absorbed.assign(initial.size(), {});
         std::vector<std::vector<int>>& substep_levels = substep_levels_.at(name);
         const std::vector<std::vector<Vector3R>>& start_magnetic = step_start_magnetic_.at(name);
@@ -538,8 +542,8 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
 #pragma omp for schedule(dynamic, chunk) reduction(+ : invalid)
             for (int cell = 0; cell < initial.size(); ++cell) {
                 try {
-                    const auto& start = initial(cell);
-                    auto& end = trial(cell);
+                    const std::vector<driftKinetic::GuidingCenter>& start = initial(cell);
+                    std::vector<driftKinetic::GuidingCenter>& end = trial(cell);
                     absorbed[cell].assign(start.size(), {});
                     for (size_t p = 0; p < start.size(); ++p) {
                         step_start_field = &start_magnetic[cell][p];
@@ -556,7 +560,7 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                                 continue;
                             }
                             // Absorbed at the wall: energy with |B| at the hit level theta.
-                            const auto& hit = leaves.back().finish;
+                            const driftKinetic::GuidingCenter& hit = leaves.back().finish;
                             const double lenB = coupling_->start_magnetic(levels, hit.position, {theta, 1.0}).length();
                             Absorption& a = absorbed[cell][p];
                             a.energy = hit.weight * (0.5 * hit.mass * hit.v_parallel * hit.v_parallel + hit.mu * lenB);
@@ -572,7 +576,7 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                         }
                         const double qw = start[p].charge * start[p].weight;
                         const double muw = start[p].mu * start[p].weight;
-                        for (const auto& leaf : leaves) {
+                        for (const driftKinetic::Leaf& leaf : leaves) {
                             const double fraction = leaf.end - leaf.begin;
                             const Vector3R velocity = (leaf.finish.position - leaf.start.position) / (fraction * dt_);
                             coupling_->deposit(current, magnetization, levels, leaf.start.position,
@@ -645,15 +649,16 @@ void SimulationDriftKinetic::accept_nonlinear_step() {
     // the species; their energy at the wall is the lost energy of the step.
     lost_energy_ = 0.0;
     lost_by_face_.clear();
-    for (auto& [name, trial] : trial_particles_) {
-        auto& faces = lost_by_face_[name];
+    for (Species::value_type& entry : trial_particles_) {
+        driftKinetic::DriftKineticParticles* trial = entry.second.get();
+        std::array<std::pair<double, long>, 7>& faces = lost_by_face_[entry.first];
         faces.fill({0.0, 0});
-        const auto it = absorbed_.find(name);
+        const auto it = absorbed_.find(entry.first);
         if (it == absorbed_.end())
             continue;
         for (int cell = 0; cell < trial->size() && cell < static_cast<int>(it->second.size()); ++cell) {
-            auto& markers = (*trial)(cell);
-            const auto& flags = it->second[cell];
+            std::vector<driftKinetic::GuidingCenter>& markers = (*trial)(cell);
+            const std::vector<Absorption>& flags = it->second[cell];
             std::vector<driftKinetic::GuidingCenter> kept;
             kept.reserve(markers.size());
             for (size_t p = 0; p < markers.size(); ++p) {
@@ -671,21 +676,23 @@ void SimulationDriftKinetic::accept_nonlinear_step() {
         }
     }
     absorbed_.clear();
-    for (auto& [name, trial] : trial_particles_) {
-        const auto& stats = push_stats_.at(name);
+    for (Species::value_type& entry : trial_particles_) {
+        driftKinetic::DriftKineticParticles& trial = *entry.second;
+        const driftKinetic::PushStatistics& stats = push_stats_.at(entry.first);
         if (fail_on_final_nonconvergence_ && stats.failed_particles > 0)
             throw std::runtime_error("drift_kinetic: accepted push has " + std::to_string(stats.failed_particles) +
-                                     " non-converged particles of " + name);
-        for (int cell = 0; cell < trial->size(); ++cell)
-            for (auto& p : (*trial)(cell)) p.position = bc_handler.wrap_periodic(p.position, domain);
-        trial->update_cells();
+                                     " non-converged particles of " + entry.first);
+        for (int cell = 0; cell < trial.size(); ++cell)
+            for (driftKinetic::GuidingCenter& p : trial(cell)) p.position = bc_handler.wrap_periodic(p.position, domain);
+        trial.update_cells();
     }
     particles_ = std::move(trial_particles_);
     trial_particles_.clear();
     initial_particles_.clear();
     // Diagnostic current of each species: J_gc + curl_B M of the accepted evaluation.
-    for (auto& [name, current] : species_current_) {
-        Field3d free = species_free_current_.at(name), magnetization = species_magnetization_.at(name);
+    for (std::pair<const std::string, Field3d>& entry : species_current_) {
+        Field3d& current = entry.second;
+        Field3d free = species_free_current_.at(entry.first), magnetization = species_magnetization_.at(entry.first);
         algorithmsECCAPFIM::copy_periodic_nodes(free, domain, &bc_handler);
         algorithmsECCAPFIM::copy_periodic_nodes(magnetization, domain, &bc_handler);
         current = free + maxwell.curlB * magnetization;
@@ -720,9 +727,9 @@ void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
     SimulationEccapfim::assemble_mass_matrix(magnetic);
     const bool have_trial = !trial_particles_.empty();
     const Species& source = have_trial ? trial_particles_ : particles_;
-    for (const auto& [name, ptr] : source) {
-        const auto& sp = *ptr;
-        const auto& start = have_trial ? *initial_particles_.at(name) : sp;
+    for (const Species::value_type& entry : source) {
+        const driftKinetic::DriftKineticParticles& sp = *entry.second;
+        const driftKinetic::DriftKineticParticles& start = have_trial ? *initial_particles_.at(entry.first) : sp;
         const double q = sp.charge(), m = sp.mass(), w = sp.weight();
 #pragma omp parallel for schedule(dynamic, 16)
         for (int cell = 0; cell < sp.size(); ++cell)
@@ -747,14 +754,15 @@ void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
 
 void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
     const Field3d magnetic = fieldBn + fieldBInit;
-    for (const auto& [name, ptr] : particles_) {
-        const auto& sp = *ptr;
+    for (const Species::value_type& entry : particles_) {
+        const std::string& name = entry.first;
+        const driftKinetic::DriftKineticParticles& sp = *entry.second;
         double energy = 0.0;
         for (int cell = 0; cell < sp.size(); ++cell)
-            for (const auto& p : sp(cell))
+            for (const driftKinetic::GuidingCenter& p : sp(cell))
                 energy += p.weight * (0.5 * p.mass * p.v_parallel * p.v_parallel +
                                       p.mu * coupling_->magnetic_at(magnetic, p.position).length());
-        const auto& stats = push_stats_.at(name);
+        const driftKinetic::PushStatistics& stats = push_stats_.at(name);
         diag.addValue(name, energy);
         diag.addValue(name + "Particles", static_cast<double>(sp.get_total_num_of_particles()));
         diag.addValue(name + "PushIterations", stats.average_iterations());
@@ -765,26 +773,28 @@ void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
     }
     // Markers moved between the models before this step (at step 0: by the initial sorting).
     double switch_defect = 0.0;
-    for (const auto& [name, entry] : switching_) {
-        diag.addValue(name + "FromKinetic", static_cast<double>(entry.statistics.to_guiding_center));
-        diag.addValue(name + "ToKinetic", static_cast<double>(entry.statistics.to_kinetic));
-        switch_defect += entry.statistics.energy_defect;
+    for (const std::pair<const std::string, SwitchingSpecies>& entry : switching_) {
+        const SwitchStatistics& statistics = entry.second.statistics;
+        diag.addValue(entry.first + "FromKinetic", static_cast<double>(statistics.to_guiding_center));
+        diag.addValue(entry.first + "ToKinetic", static_cast<double>(statistics.to_kinetic));
+        switch_defect += statistics.energy_defect;
     }
     if (!switching_.empty())
         diag.addValue("modelSwitchEnergyDefect", switch_defect);
     // Absorption per face, for every guiding-centre species (the table columns are fixed at step 0).
-    for (const auto& [name, ptr] : particles_) {
+    for (const Species::value_type& entry : particles_) {
+        const std::string& name = entry.first;
         const char* face_names[7] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
         const auto it = lost_by_face_.find(name);
         for (int f = 0; f < (domain.geom.use_cylinder ? 7 : 6); ++f) {
-            const auto stats = it != lost_by_face_.end() ? it->second[f] : std::pair<double, long>{0.0, 0};
+            const std::pair<double, long> stats = it != lost_by_face_.end() ? it->second[f] : std::pair<double, long>{0.0, 0};
             diag.addBoundary(name + "_" + face_names[f] + "LostE", stats.first);
             diag.addBoundary(name + "_" + face_names[f] + "LostN", static_cast<double>(stats.second));
         }
     }
     // Guiding-centre side of the energy theorem: dK_gc = dt E . J_gc - M . dB;
     // absorbed centres leave with their energy at the wall.
-    const auto range = bc_handler.active_range(domain.grid);
+    const IndexRange range = bc_handler.active_range(domain.grid);
     const double current_work = dt_ * dot_product_sum(fieldEp + fieldE_external, fieldJ_guiding, range);
     const double magnetization_work = dot_product_sum(fieldM, fieldBn - fieldB, range);
     const double kinetic_change = guiding_center_energy(magnetic) - previous_energy_;
@@ -798,9 +808,9 @@ void SimulationDriftKinetic::make_diagnostic(int timestep) {
     SimulationEccapfim::make_diagnostic(timestep);
     // With the kinetic recovery output: the same step, the accepted r^{n+1}, v_par^{n+1}, mu.
     if (recovery_interval_ > 0 && timestep % recovery_interval_ == 0)
-        for (const auto& [name, ptr] : particles_) {
-            ensure_directory(".//Recovery//Particles//" + name);
-            driftKinetic::write_guiding_centers(*ptr, recovery_file(".", name));
+        for (const Species::value_type& entry : particles_) {
+            ensure_directory(".//Recovery//Particles//" + entry.first);
+            driftKinetic::write_guiding_centers(*entry.second, recovery_file(".", entry.first));
         }
 }
 

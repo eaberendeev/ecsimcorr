@@ -15,8 +15,8 @@ void deposit_point_density(const DriftKineticParticles& particles, Field3d& dens
     for (int cell = 0; cell < particles.size(); ++cell)
         for (const GuidingCenter& p : particles(cell)) {
             const double weight = p.charge * p.weight;   // as in the current deposit
-            const auto stencil = make_point_stencil<ST>(domain.to_cell_coordinates(p.position));
             constexpr int N = ST == ShapeType::Linear ? 2 : 3;
+            const Stencil3D<N> stencil = make_point_stencil<ST>(domain.to_cell_coordinates(p.position));
             const Vector3I start = to_storage_index(stencil.origin);
             for (int x = 0; x < N; ++x)
                 for (int y = 0; y < N; ++y)
@@ -60,7 +60,7 @@ void GuidingCenterMoments::deposit_second_moment(Field3d& moment, int a, int b) 
             const double tensor =
                 p.mass * p.weight *
                 (p.v_parallel * p.v_parallel * bc[a] * bc[b] + perpendicular * (delta - bc[a] * bc[b]));
-            const auto stencil = make_point_stencil<ShapeType::Linear>(domain.to_cell_coordinates(p.position));
+            const Stencil3D<2> stencil = make_point_stencil<ShapeType::Linear>(domain.to_cell_coordinates(p.position));
             const Vector3I start = to_storage_index(stencil.origin);
             for (int x = 0; x < 2; ++x)
                 for (int y = 0; y < 2; ++y)

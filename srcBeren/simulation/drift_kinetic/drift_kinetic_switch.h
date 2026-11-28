@@ -132,15 +132,15 @@ inline Particle to_kinetic(const GuidingCenter& centre, const Vector3R& magnetic
 // It does not depend on the thread count or on the order of the markers, and
 // a restarted run repeats it.
 inline double hashed_gyrophase(const GuidingCenter& centre, int timestep) {
-    const auto mix = [](std::uint64_t z) {   // splitmix64 finalizer
+    const auto mix = [](uint64_t z) {   // splitmix64 finalizer
         z += 0x9e3779b97f4a7c15ULL;
         z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
         z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
         return z ^ (z >> 31);
     };
-    std::uint64_t state = mix(static_cast<std::uint64_t>(timestep));
+    uint64_t state = mix(static_cast<uint64_t>(timestep));
     for (const double value : {centre.position.x(), centre.position.y(), centre.position.z(), centre.v_parallel}) {
-        std::uint64_t bits;
+        uint64_t bits;
         std::memcpy(&bits, &value, sizeof(bits));
         state = mix(state ^ bits);
     }

@@ -59,7 +59,7 @@ class YeeStencilMatrix {
     // weights. Not synchronized: callers keep rows disjoint. Disabled slots
     // (constrained columns) may be written; clear_disabled() zeroes them.
     double* slot_run(int row, int c1, int c2, int ox, int oy, int oz) {
-        const auto& box = boxes_[c1][c2];
+        const Box& box = boxes_[c1][c2];
         return &values_[static_cast<size_t>(row) * kSlots + box.base +
                         ((ox - box.lo[0]) * box.width[1] + (oy - box.lo[1])) * box.width[2] + (oz - box.lo[2])];
     }

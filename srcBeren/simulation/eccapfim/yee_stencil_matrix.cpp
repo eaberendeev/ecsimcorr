@@ -264,7 +264,7 @@ void YeeStencilMatrix::factor_circulant() {
             for (int o = -2; o <= 2; ++o) e[k * 5 + o + 2] = std::polar(1.0, 2.0 * M_PI * k * o / n);
         return e;
     };
-    const auto ex = phase(px), ey = phase(py), ez = phase(pz);
+    const std::vector<std::complex<double>> ex = phase(px), ey = phase(py), ez = phase(pz);
     symbol_inverse_.resize(modes);
 #pragma omp parallel for schedule(static)
     for (int mode = 0; mode < modes; ++mode) {
@@ -336,9 +336,9 @@ void YeeStencilMatrix::apply_circulant(const Vector& x, Vector& y) const {
             int node = 0;
             double sign = 1.0;
             for (int a = 0; a < 3; ++a) {
-                const auto [index, s] = image(m[a], a, c);
-                node = node * (a == 0 ? 1 : (a == 1 ? ny : nz)) + index;
-                sign *= s;
+                const std::pair<int, double> image_node = image(m[a], a, c);
+                node = node * (a == 0 ? 1 : (a == 1 ? ny : nz)) + image_node.first;
+                sign *= image_node.second;
             }
             const int row = 3 * node + c;
             v[c][mode] = free_[row] ? sign * x[row] : 0.0;
@@ -373,7 +373,7 @@ void YeeStencilMatrix::factor_block_jacobi() {
     for (int node = 0; node < nodes; ++node) {
         Eigen::Matrix3d block = Eigen::Matrix3d::Zero();
         for (int c1 = 0; c1 < 3; ++c1)
-            for (const auto& [slot, c2] : block_slots_[3 * node + c1]) block(c1, c2) += values_[slot];
+            for (const std::pair<size_t, int>& slot : block_slots_[3 * node + c1]) block(c1, slot.second) += values_[slot.first];
         block_inverse_[node] =
             std::abs(block.determinant()) > 0 ? Eigen::Matrix3d(block.inverse()) : Eigen::Matrix3d::Identity();
     }

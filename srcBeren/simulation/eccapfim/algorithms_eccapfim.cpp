@@ -51,7 +51,7 @@ Vector3R wrap_position(const Vector3R& position, const Domain& domain, const Bou
 
 void copy_periodic_nodes(Field3d& field, const Domain& domain, const BoundaryConditionHandler* bc) {
     RECORD_TIMER;
-    const auto size = domain.size();
+    const Vector3I size = domain.size();
     const int ghost = GHOST_CELLS;
     // Copy from the unique N^3 physical nodes; never add already folded sources.
     for (int i = 0; i < size.x(); ++i)
@@ -172,11 +172,11 @@ Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentB
 
 Vector3R gather_magnetic(const Field3d& field, const Vector3R& coord, const Domain& domain,
                          const BoundaryConditionHandler* bc) {
-    const auto r = domain.to_cell_coordinates(coord);
+    const Vector3R r = domain.to_cell_coordinates(coord);
     Vector3R result{0, 0, 0};
     for (int c = 0; c < 3; ++c) {
-        const auto shift = magnetic_shift(c);
-        const auto shifted = r - shift;
+        const Vector3R shift = magnetic_shift(c);
+        const Vector3R shifted = r - shift;
         Vector3I center;
         for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(shifted[d] + 0.5));
         const Stencil3D<3> shape = make_stencil_at<Shape2, 3>(shifted, center - Vector3I::Constant(1));
@@ -202,8 +202,8 @@ Vector3R gather_magnetic_point(const Field3d& magnetic, const Vector3R& position
 OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const Vector3R& start, const Vector3R& end,
                          const Domain& domain, const BoundaryConditionHandler* bc) {
     OrbitFields result;
-    const auto a = domain.to_cell_coordinates(start), b = domain.to_cell_coordinates(end);
-    const auto cuts = orbit_cuts(a, b);
+    const Vector3R a = domain.to_cell_coordinates(start), b = domain.to_cell_coordinates(end);
+    const std::vector<double> cuts = orbit_cuts(a, b);
     CurrentBuffer<3> weights;
     for (size_t s = 1; s < cuts.size(); ++s) {
         const Vector3R r0 = a + cuts[s - 1] * (b - a), rn = a + cuts[s] * (b - a);
@@ -228,8 +228,8 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
 
 void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end, const Vector3R& velocity,
                    double charge_weight, const Domain& domain, const BoundaryConditionHandler* bc) {
-    const auto a = domain.to_cell_coordinates(start), b = domain.to_cell_coordinates(end);
-    const auto cuts = orbit_cuts(a, b);
+    const Vector3R a = domain.to_cell_coordinates(start), b = domain.to_cell_coordinates(end);
+    const std::vector<double> cuts = orbit_cuts(a, b);
     CurrentBuffer<3> weights;
     for (size_t s = 1; s < cuts.size(); ++s) {
         const Vector3R r0 = a + cuts[s - 1] * (b - a), rn = a + cuts[s] * (b - a);
@@ -250,14 +250,14 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
 
 void deposit_charge(Field3d& density, const Vector3R& position, double charge_weight, const Domain& domain,
                     const BoundaryConditionHandler* bc) {
-    const auto r = domain.to_cell_coordinates(wrap_position(position, domain, bc));
+    const Vector3R r = domain.to_cell_coordinates(wrap_position(position, domain, bc));
     Vector3I center;
     for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(r[d] + 0.5));
     const Stencil3D<3> shape = make_stencil_at<Shape2, 3>(r, center - Vector3I::Constant(1));
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j)
             for (int k = 0; k < 3; ++k) {
-                const auto index = shape.origin + Vector3I(i, j, k);
+                const Vector3I index = shape.origin + Vector3I(i, j, k);
                 const double value = charge_weight * shape(i, Axis::X) * shape(j, Axis::Y) * shape(k, Axis::Z);
 #pragma omp atomic update
                 density(node_owner(index.x(), 0, domain, bc), node_owner(index.y(), 1, domain, bc),
@@ -299,7 +299,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
     const auto fail = [&](const std::string& reason, double tau) -> void {
         nlohmann::json history = nlohmann::json::array();
         for (int i = 0; i < retry_count; ++i) {
-            const auto& r = retries[i];
+            const Retry& r = retries[i];
             history.push_back({{"tau", r.tau},
                                {"position_error", r.position_error},
                                {"velocity_residual", r.velocity_residual},
@@ -340,7 +340,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
         if (!(hit.clipped && hit.t_hit == 0)) {
             hit = {};
             for (int retry = 0; retry < 60 && !converged; ++retry) {
-                auto& trace = retries[retry];
+                Retry& trace = retries[retry];
                 trace = {tau, -1, -1, -1, 0, false};
                 retry_count = retry + 1;
                 end = start;
@@ -363,15 +363,15 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     // Trial orbits can cross a wall. Gather only up to that wall;
                     // shorten tau below and solve the Lorentz equation again.
                     shape_particle_path(start.coord, end.coord, domain, policy, clipped);
-                    const auto fields = gather_orbit(electric, magnetic, start.coord, clipped, domain, bc);
+                    const OrbitFields fields = gather_orbit(electric, magnetic, start.coord, clipped, domain, bc);
                     last_fields = fields;
                     trace.iterations = it + 1;
                     // CN image v_h = G(trial orbit).
-                    const auto b = (0.5 * tau * charge_mass) * fields.magnetic;
-                    const auto w = start.velocity + (0.5 * tau * charge_mass) * fields.electric;
-                    const auto vh = (w + w.cross(b) + b * w.dot(b)) / (1 + b.dot(b));
-                    const auto next_position = start.coord + tau * vh;
-                    const auto next_velocity = 2.0 * vh - start.velocity;
+                    const Vector3R b = (0.5 * tau * charge_mass) * fields.magnetic;
+                    const Vector3R w = start.velocity + (0.5 * tau * charge_mass) * fields.electric;
+                    const Vector3R vh = (w + w.cross(b) + b * w.dot(b)) / (1 + b.dot(b));
+                    const Vector3R next_position = start.coord + tau * vh;
+                    const Vector3R next_velocity = 2.0 * vh - start.velocity;
                     const double error =
                         (next_position - end.coord).length() + tau * (next_velocity - end.velocity).length();
                     trace.position_error = error;
@@ -388,7 +388,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     end.coord = start.coord + tau * accelerated;
                     end.velocity = 2.0 * accelerated - start.velocity;
                 }
-                const auto crossing = shape_particle_path(start.coord, end.coord, domain, policy, clipped);
+                const BoundaryCrossing crossing = shape_particle_path(start.coord, end.coord, domain, policy, clipped);
                 trace.position_converged = converged;
                 trace.wall_fraction = crossing.clipped ? crossing.t_hit : -1;
                 if (converged && crossing.clipped) {
@@ -412,7 +412,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     // box. Snap only an outward endpoint within orbit tolerance.
                     const Face low[] = {Face::XMIN, Face::YMIN, Face::ZMIN};
                     const Face high[] = {Face::XMAX, Face::YMAX, Face::ZMAX};
-                    const auto vh = 0.5 * (start.velocity + end.velocity);
+                    const Vector3R vh = 0.5 * (start.velocity + end.velocity);
                     for (int d = 0; d < 3; ++d) {
                         const Face face = vh[d] < 0 ? low[d] : high[d];
                         const double wall = vh[d] < 0 ? domain.geom.box_min[d] : domain.geom.box_max[d];
@@ -450,9 +450,9 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     continue;
                 }
                 if (converged) {
-                    const auto accepted = gather_orbit(electric, magnetic, start.coord, end.coord, domain, bc);
-                    const auto vh = 0.5 * (start.velocity + end.velocity);
-                    const auto residual = end.velocity - start.velocity -
+                    const OrbitFields accepted = gather_orbit(electric, magnetic, start.coord, end.coord, domain, bc);
+                    const Vector3R vh = 0.5 * (start.velocity + end.velocity);
+                    const Vector3R residual = end.velocity - start.velocity -
                                           (tau * charge_mass) * (accepted.electric + vh.cross(accepted.magnetic));
                     last_fields = accepted;
                     trace.velocity_residual = residual.length();
@@ -477,7 +477,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                 fail("nonpositive_substep", tau);
             if (remaining - tau == remaining)
                 fail("time_stagnation", tau);
-            const auto vh = 0.5 * (start.velocity + end.velocity);
+            const Vector3R vh = 0.5 * (start.velocity + end.velocity);
             if (charge_weight != 0)
                 deposit_orbit(current, start.coord, end.coord, vh, charge_weight * (tau / dt), domain, bc);
             remaining = tau >= remaining ? 0 : remaining - tau;
@@ -485,7 +485,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
         }
         if (hit.clipped) {
             start.coord = wrap_position(hit.point, domain, bc);
-            const auto fate = policy.classify ? policy.classify(start, hit.face)
+            const ParticleFateResult fate = policy.classify ? policy.classify(start, hit.face)
                                               : ParticleFateResult{ParticleFate::Removed, hit.face};
             if (fate.fate == ParticleFate::Removed) {
                 events->removed = hit.face;

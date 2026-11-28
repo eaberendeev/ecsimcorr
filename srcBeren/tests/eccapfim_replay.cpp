@@ -14,38 +14,38 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        const auto directory = std::filesystem::absolute(argv[1]);
+        const std::filesystem::path directory = std::filesystem::absolute(argv[1]);
         std::ifstream file(directory / "failure.json");
         nlohmann::json report;
         file >> report;
-        auto config = report.at("system_config");
-        auto particles = report.at("particles_config");
+        nlohmann::json config = report.at("system_config");
+        nlohmann::json particles = report.at("particles_config");
         config["StartFromTime"] = 0;
         config["StartTimeStep"] = 0;
         config["Collisions"] = nlohmann::json::array();
         config["diagnostics"]["outputs"] = nlohmann::json::array();
         config["Eccapfim"]["failure_dump"] = false;
         config["Eccapfim"]["iteration_log"] = false;
-        for (auto& species : particles.at("particles")) species["distribution"] = nlohmann::json::array();
+        for (nlohmann::json& species : particles.at("particles")) species["distribution"] = nlohmann::json::array();
         char program[] = "eccapfim_replay";
         char* arguments[] = {program};
-        auto simulation = build_simulation(config, particles, 1, arguments);
+        std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, arguments);
         simulation->init();
-        const auto& domain = simulation->domain;
-        const auto& bc = simulation->bc_handler;
-        const auto& species = *simulation->species.at(report.at("species").get<std::string>());
+        const Domain& domain = simulation->domain;
+        const BoundaryConditionHandler& bc = simulation->bc_handler;
+        const ParticlesArray& species = *simulation->species.at(report.at("species").get<std::string>());
         Field3d electric(domain.size(), 3), magnetic(domain.size(), 3), current(domain.size(), 3);
         read_field_from_file((directory / "electric.backup").string(), electric);
         read_field_from_file((directory / "magnetic.backup").string(), magnetic);
         current.setZero();
         const auto vector = [](const nlohmann::json& v) { return Vector3R(v.at(0), v.at(1), v.at(2)); };
         const auto json_vector = [](const Vector3R& v) { return nlohmann::json::array({v.x(), v.y(), v.z()}); };
-        const auto& solver = report.at("particle_solver");
+        const nlohmann::json& solver = report.at("particle_solver");
         const Particle initial(vector(solver.at("initial").at("position")),
                                vector(solver.at("initial").at("velocity")));
         const double dt = solver.at("dt");
         algorithmsECCAPFIM::OrbitBoundaryEvents events;
-        const auto end = algorithmsECCAPFIM::advance_particle(
+        const Particle end = algorithmsECCAPFIM::advance_particle(
             initial, electric, magnetic, current, solver.at("charge_mass"), solver.at("charge_weight"), dt, domain,
             solver.at("tolerance"), solver.at("max_iterations"), &bc, bc.path_policy(species, domain), &events);
         // Count periodic owner nodes once; open axes retain all storage nodes.

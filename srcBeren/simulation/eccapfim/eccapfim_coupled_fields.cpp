@@ -15,8 +15,8 @@
 #include "utils/blas.h"
 
 SimulationEccapfim::Vector SimulationEccapfim::pack6(const Field3d& electric, const Field3d& magnetic) const {
-    const auto n = unknown_range_.end - unknown_range_.start;
-    const auto first = unknown_range_.start;
+    const Vector3I n = unknown_range_.end - unknown_range_.start;
+    const Vector3I first = unknown_range_.start;
     Vector result(6 * n.prod());
     int p = 0;
     for (int i = 0; i < n.x(); ++i)
@@ -29,8 +29,8 @@ SimulationEccapfim::Vector SimulationEccapfim::pack6(const Field3d& electric, co
 }
 
 void SimulationEccapfim::unpack6(const Vector& vector, Field3d& electric, Field3d& magnetic) const {
-    const auto n = unknown_range_.end - unknown_range_.start;
-    const auto first = unknown_range_.start;
+    const Vector3I n = unknown_range_.end - unknown_range_.start;
+    const Vector3I first = unknown_range_.start;
     int p = 0;
     for (int i = 0; i < n.x(); ++i)
         for (int j = 0; j < n.y(); ++j)
@@ -304,7 +304,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
                 select_a = true;
             } else {
                 double min_distance = std::numeric_limits<double>::infinity();
-                for (const auto& x : history_x) min_distance = std::min(min_distance, (state_a - x).norm());
+                for (const Vector& x : history_x) min_distance = std::min(min_distance, (state_a - x).norm());
                 select_a = epsilon_b * (state_a - state_m).norm() < min_distance ||
                            std::sqrt(norm_a) < delta_b * std::sqrt(min_norm);
             }

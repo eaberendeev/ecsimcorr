@@ -37,7 +37,7 @@ class DriftKineticParticles {
     void update_cells() {
         Array3D<std::vector<GuidingCenter>> cells(domain_.size());
         for (int cell = 0; cell < cells_.capacity(); ++cell)
-            for (const auto& particle : cells_(cell)) {
+            for (const GuidingCenter& particle : cells_(cell)) {
                 const Vector3I target = domain_.storage_cell_index(particle.position);
                 if (!domain_.grid.contains_cell_index(target))
                     throw std::out_of_range("drift-kinetic particle is outside the stored grid");
@@ -88,7 +88,7 @@ class DriftKineticParticles {
     }
 
     std::unique_ptr<DriftKineticParticles> clone() const {
-        auto copy = std::make_unique<DriftKineticParticles>(domain_, name_, charge_, mass_, weight_);
+        std::unique_ptr<DriftKineticParticles> copy = std::make_unique<DriftKineticParticles>(domain_, name_, charge_, mass_, weight_);
         copy->cells_ = cells_;
         return copy;
     }
@@ -96,7 +96,7 @@ class DriftKineticParticles {
     double parallel_kinetic_energy() const {
         double energy = 0.0;
         for (int cell = 0; cell < cells_.capacity(); ++cell)
-            for (const auto& particle : cells_(cell))
+            for (const GuidingCenter& particle : cells_(cell))
                 energy += 0.5 * mass_ * particle.v_parallel * particle.v_parallel;
         return energy;
     }

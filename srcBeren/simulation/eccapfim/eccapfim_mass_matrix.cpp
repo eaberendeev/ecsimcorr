@@ -75,8 +75,9 @@ void SimulationEccapfim::deposit_particle_mass(const Vector3R& position, const E
 void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
     // Crank-Nicolson response: v_h = R(beta) (v^n + alpha E), alpha = dt q / 2m,
     // beta = alpha B, so (dt/2) dJ/dE = (dt/2)^2 q^2 w / m R(beta).
-    for (const auto& [name, state] : kinetic_states_) {
-        const auto& sp = *state.species;
+    for (const std::pair<const std::string, ParticleIteration>& entry : kinetic_states_) {
+        const ParticleIteration& state = entry.second;
+        const ParticlesArray& sp = *state.species;
         if (sp.is_neutral())
             continue;
         const double q = sp.charge(), m = sp.mass(), mpw = sp.mpw();
@@ -137,8 +138,8 @@ void SimulationEccapfim::deposit_mass_points() {
     // Counting sort of the points by colour, then by cell.
     std::vector<int> count(total_colours + 1, 0);
     std::vector<std::pair<int, const MassPoint*>> keyed;
-    for (const auto& points : mass_points_)
-        for (const auto& point : points) {
+    for (const std::vector<MassPoint>& points : mass_points_)
+        for (const MassPoint& point : points) {
             const Vector3R r = domain.to_cell_coordinates(point.position);
             int c[3];
             for (int a = 0; a < 3; ++a) c[a] = std::clamp(static_cast<int>(std::floor(r[a])), 0, n[a] - 1);
@@ -146,7 +147,7 @@ void SimulationEccapfim::deposit_mass_points() {
                             (c[0] * n.y() + c[1]) * n.z() + c[2];
             keyed.emplace_back(key, &point);
         }
-    std::sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::sort(keyed.begin(), keyed.end(), [](const std::pair<int, const MassPoint*>& a, const std::pair<int, const MassPoint*>& b) { return a.first < b.first; });
     size_t begin = 0;
     while (begin < keyed.size()) {
         const int group = keyed[begin].first / cells;
@@ -175,7 +176,7 @@ void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
         RECORD_TIMER_NAMED("mass matrix assembly");
         stencil_operator_.reset();
         mass_points_.resize(omp_get_max_threads());
-        for (auto& points : mass_points_) points.clear();
+        for (std::vector<MassPoint>& points : mass_points_) points.clear();
         assemble_mass_matrix(magnetic);
         deposit_mass_points();
         stencil_operator_.clear_disabled();

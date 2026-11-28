@@ -143,9 +143,9 @@ void DiagnosticMeasurements::request_total(TotalGridQuantity quantity, const Sli
             if (!species->is_neutral())
                 request_density(name);
         if (sources_.extra_species)
-            for (const auto& [name, source] : *sources_.extra_species)
-                if (!source->is_neutral())
-                    request_density(name);
+            for (const std::pair<const std::string, const SpeciesMomentSource*>& entry : *sources_.extra_species)
+                if (!entry.second->is_neutral())
+                    request_density(entry.first);
     }
 }
 
@@ -159,7 +159,7 @@ void DiagnosticMeasurements::request_probe(const Vector3R& point, const std::vec
 void DiagnosticMeasurements::request_distribution(const std::string& species, const std::string& key,
                                                   const DistributionRequest& request) {
     require_requests_open();
-    for (const auto& axis : request.axes)
+    for (const HistogramAxis& axis : request.axes)
         if (!(axis.min < axis.max) || axis.bins < 1)
             throw std::invalid_argument("Distribution axes need min < max and bins >= 1");
     distributions_[{species, key}] = {request, {}};
@@ -168,7 +168,8 @@ void DiagnosticMeasurements::request_distribution(const std::string& species, co
 namespace {
 // Adds weight w at (a, b) of the histogram; outside the axis ranges is skipped.
 void add_to_histogram(Distribution& result, double a, double b, double weight) {
-    const auto& [x, y] = result.request.axes;
+    const HistogramAxis& x = result.request.axes[0];
+    const HistogramAxis& y = result.request.axes[1];
     if (!(a >= x.min && a < x.max && b >= y.min && b < y.max))
         return;
     const int i = std::min(x.bins - 1, static_cast<int>((a - x.min) / (x.max - x.min) * x.bins));
@@ -186,7 +187,8 @@ bool inside(const DistributionRequest& request, const Vector3R& r) {
 
 void DiagnosticMeasurements::calculate_distribution(const std::string& name, Distribution& result) const {
     const DistributionRequest& request = result.request;
-    const auto& [x, y] = request.axes;
+    const HistogramAxis& x = request.axes[0];
+    const HistogramAxis& y = request.axes[1];
     result.values.assign(static_cast<size_t>(x.bins) * y.bins, 0.0);
     if (const SpeciesMomentSource* source = extra(name)) {
         if (request.projection != "vpar_mu")
@@ -231,7 +233,7 @@ void DiagnosticMeasurements::calculate() {
     RECORD_TIMER;
     if (ready_)
         return;
-    for (const auto& name : density_requests_) {
+    for (const std::string& name : density_requests_) {
         if (const SpeciesMomentSource* source = extra(name)) {
             densities_.emplace(name, measure_density(*source, sources_));
             continue;
@@ -276,7 +278,7 @@ void DiagnosticMeasurements::calculate() {
         for (FieldSlices& component : result) component = make_field_slices(sources_.domain.size(), 1, planes);
         deposit_second_moments_on_planes(species, result);
     }
-    for (const auto& name : spectrum_requests_) {
+    for (const std::string& name : spectrum_requests_) {
         if (extra(name))
             throw std::invalid_argument("Energy spectrum is not defined for the guiding-centre species " + name);
         spectra_.emplace(name, sources_.species.at(name)->calculate_energy_spectrum());
@@ -293,11 +295,12 @@ void DiagnosticMeasurements::calculate() {
                 add_field_to_slices(result, charge ? densities_.at(kv.first) : species.currentOnGrid);
         }
         if (sources_.extra_species)
-            for (const auto& [name, source] : *sources_.extra_species)
-                if (!source->is_neutral())
-                    add_field_to_slices(result, charge ? densities_.at(name) : source->current());
+            for (const std::pair<const std::string, const SpeciesMomentSource*>& entry : *sources_.extra_species)
+                if (!entry.second->is_neutral())
+                    add_field_to_slices(result, charge ? densities_.at(entry.first) : entry.second->current());
     }
-    for (auto& [key, result] : distributions_) calculate_distribution(key.first, result);
+    for (std::pair<const std::pair<std::string, std::string>, Distribution>& entry : distributions_)
+        calculate_distribution(entry.first.first, entry.second);
     if (!probe_requests_.empty()) {
         require_gather_grid(sources_.electric, sources_.domain.grid);
         require_gather_grid(sources_.magnetic, sources_.domain.grid);
