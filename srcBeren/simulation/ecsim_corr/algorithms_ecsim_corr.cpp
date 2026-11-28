@@ -59,14 +59,25 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 }
 
 void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B,
-                                                                      Field3d& J, const double dt) {
-    RECORD_TIMER;
+                                                                      const Field3d& J, const double dt) {
+    solve_endpoint_field(En, E, endpoint_field_rhs(endpoint_field_without_current(E, B, dt), J, dt));
+}
 
-    timer::commonTimer timerRhs("make rhs");
-    Field3d rhs = E + dt * (maxwell.curlB * B - J) + field_system.M * E;
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
+Field3d SimulationEcsimCorr::endpoint_field_without_current(const Field3d& E, const Field3d& B, double dt) const {
+    RECORD_TIMER;
+    return E + dt * (maxwell.curlB * B) + field_system.M * E;
+}
+
+Field3d SimulationEcsimCorr::endpoint_field_rhs(const Field3d& endpoint_without_current, const Field3d& current,
+                                               double dt) const {
+    RECORD_TIMER;
+    Field3d rhs = endpoint_without_current - dt * current;
     impose_dirichlet_rhs(rhs, bc_handler.electric_dirichlet(domain), domain);
-    timerRhs.finish();
+    return rhs;
+}
+
+void SimulationEcsimCorr::solve_endpoint_field(Field3d& En, const Field3d& E, const Field3d& rhs) {
+    RECORD_TIMER;
 
     Field3d solution = field_system.restrict(E);
     const double err = solve_field(field_system.IM, field_system.restrict_rhs(rhs), solution);

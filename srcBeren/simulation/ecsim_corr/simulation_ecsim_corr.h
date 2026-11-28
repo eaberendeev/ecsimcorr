@@ -32,11 +32,12 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
 
     void rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt, double predictor_power);
     void diagnostic_values(Diagnostics& diagnostic) const override;
-    void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, Field3d& J,
+    void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, const Field3d& J,
                                                      const double dt);
 
    private:
     std::optional<ChargeContinuityResidual> continuity_;
+    int corrector_passes_ = 0;
     void prepare_diagnostic_currents() override;
 
     // One species' Boris power and wall decisions belong to the same half-step.
@@ -50,6 +51,10 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     using SecondHalfStepResults = std::map<std::string, SpeciesSecondHalfStep>;
 
     void drift_half_step_and_assemble_response();
+    void refine_predicted_field(const Field3d& endpoint_without_current);
+    Field3d endpoint_field_without_current(const Field3d& E, const Field3d& B, double dt) const;
+    Field3d endpoint_field_rhs(const Field3d& endpoint_without_current, const Field3d& current, double dt) const;
+    void solve_endpoint_field(Field3d& En, const Field3d& E, const Field3d& storage_rhs);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
 };

@@ -2,6 +2,7 @@
 
 #include <cuda_runtime.h>
 
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -42,6 +43,8 @@ class DeviceBuffer {
     void reserve(std::size_t count) {
         if (count <= count_)
             return;
+        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
+            throw std::length_error("CUDA buffer size overflows");
         if (data_ != nullptr)
             check(cudaFree(data_), "release CUDA buffer");
         data_ = nullptr;
@@ -55,8 +58,13 @@ class DeviceBuffer {
     }
 
     void upload(const T* host, std::size_t count) {
-        if (count != 0)
-            check(cudaMemcpy(data_, host, count * sizeof(T), cudaMemcpyHostToDevice), "upload CUDA buffer");
+        if (count > count_)
+            throw std::out_of_range("upload exceeds CUDA buffer capacity");
+        if (count == 0)
+            return;
+        if (host == nullptr)
+            throw std::invalid_argument("upload CUDA buffer from a null host pointer");
+        check(cudaMemcpy(data_, host, count * sizeof(T), cudaMemcpyHostToDevice), "upload CUDA buffer");
     }
 
     void download(T* host) const {
@@ -64,8 +72,13 @@ class DeviceBuffer {
     }
 
     void download(T* host, std::size_t count) const {
-        if (count != 0)
-            check(cudaMemcpy(host, data_, count * sizeof(T), cudaMemcpyDeviceToHost), "download CUDA buffer");
+        if (count > count_)
+            throw std::out_of_range("download exceeds CUDA buffer capacity");
+        if (count == 0)
+            return;
+        if (host == nullptr)
+            throw std::invalid_argument("download CUDA buffer to a null host pointer");
+        check(cudaMemcpy(host, data_, count * sizeof(T), cudaMemcpyDeviceToHost), "download CUDA buffer");
     }
 
     void clear() {

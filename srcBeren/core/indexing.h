@@ -8,7 +8,7 @@
 
 #include "core/vector3.h"
 
-inline constexpr int ind(int x, int y, int z, int c, [[maybe_unused]] int Nx, int Ny, int Nz, int Nc) {
+BEREN_HOST_DEVICE inline constexpr int ind(int x, int y, int z, int c, [[maybe_unused]] int Nx, int Ny, int Nz, int Nc) {
     return (c + Nc * (z + Nz * (y + Ny * x)));
 }
 
@@ -80,7 +80,7 @@ struct Indexer {
     static constexpr int size_z = SIZE_Z;
     static constexpr int dims = DIMS;
 
-    static constexpr int calculate(int x, int y, int z) noexcept {
+    BEREN_HOST_DEVICE static constexpr int calculate(int x, int y, int z) noexcept {
         assert(x >= 0 && y >= 0 && z >= 0);
         assert(x < size_x && y < size_y && z < size_z);
         return ind(x, y, z, 0, SIZE_X, SIZE_Y, SIZE_Z, 1);

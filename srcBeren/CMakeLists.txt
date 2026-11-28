@@ -5,6 +5,7 @@ project(beren3d LANGUAGES CXX)
 
 option(BUILD_TESTS "Build test executables" OFF)
 option(ENABLE_CUDA "Build experimental CUDA support for the ECSIM family" OFF)
+option(ENABLE_CUDA_LINEINFO "Include source line information in CUDA profiles" OFF)
 option(USE_TIMERS "Build with flat and tree timers" OFF)
 option(ENABLE_COVERAGE "Instrument project for GCC gcov coverage" OFF)
 set(MEMORY_TIMERS_LEVEL 0 CACHE STRING "Level of memory profiling: 0(disable), 1 (*llocators), 2 (+ memcpy, memset)")
@@ -32,6 +33,9 @@ if(ENABLE_CUDA)
     find_package(CUDAToolkit REQUIRED)
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    if(ENABLE_CUDA_LINEINFO)
+        add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>")
+    endif()
 endif()
 add_compile_definitions(
     $<$<BOOL:${USE_TIMERS}>:USE_TIMERS>

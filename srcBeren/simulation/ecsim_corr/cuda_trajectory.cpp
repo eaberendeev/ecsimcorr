@@ -55,6 +55,7 @@ double advance(ParticlesArray& species, const Field3d* electric, const Field3d* 
     std::unique_ptr<TrajectoryCurrent> device_current;
     std::vector<int> cells;
     std::vector<std::vector<CurrentSegment>> segments(omp_get_max_threads());
+    std::vector<CurrentSegment> batch_segments;
     double predictor_power = 0.0;
     for (int next = 0; next < species.size();) {
         cells.clear();
@@ -96,8 +97,12 @@ double advance(ParticlesArray& species, const Field3d* electric, const Field3d* 
         if (!device_current)
             device_current = std::make_unique<TrajectoryCurrent>(domain.size(), strides, scale, current.data().data(),
                                                                  current.size());
+        // One upload and one launch per batch: a per-thread transfer would
+        // synchronize the device once per OpenMP thread.
+        batch_segments.clear();
         for (const std::vector<CurrentSegment>& thread_segments : segments)
-            device_current->add(thread_segments.data(), thread_segments.size());
+            batch_segments.insert(batch_segments.end(), thread_segments.begin(), thread_segments.end());
+        device_current->add(batch_segments.data(), batch_segments.size());
     }
     if (device_current)
         device_current->download(current.data().data());

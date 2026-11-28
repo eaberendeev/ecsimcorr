@@ -12,7 +12,7 @@ if(ENABLE_CUDA)
         cuda_particle_push.cpp cuda_particle_push.cu cuda_resident.cu)
     target_compile_definitions(simulation PRIVATE BEREN_ENABLE_CUDA)
     target_include_directories(simulation SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/3rd_party/amgcl)
-    target_link_libraries(simulation PRIVATE CUDA::cusparse)
+    target_link_libraries(simulation PRIVATE CUDA::cudart CUDA::cusparse)
 endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")

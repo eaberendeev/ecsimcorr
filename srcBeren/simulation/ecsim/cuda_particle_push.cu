@@ -41,14 +41,16 @@ PushFields::~PushFields() {
 
 void PushFields::update(const PointParticle* particles, std::size_t count, double alpha, double work_scale,
                         PushedParticle* result) {
-    DeviceBuffer<PointParticle> input(count);
-    const DeviceBuffer<PushedParticle> output(count);
-    input.upload(particles);
+    if (count == 0)
+        return;
+    input_.reserve(count);
+    output_.reserve(count);
+    input_.upload(particles, count);
     constexpr int threads = 128;
     const unsigned blocks = (count + threads - 1) / threads;
-    update_velocities<<<blocks, threads>>>(input.data(), count, electric_, magnetic_, strides_, alpha, work_scale,
-                                           output.data());
+    update_velocities<<<blocks, threads>>>(input_.data(), count, electric_, magnetic_, strides_, alpha, work_scale,
+                                           output_.data());
     check(cudaGetLastError(), "launch CUDA Boris push");
-    output.download(result);
+    output_.download(result, count);
 }
 }   // namespace ecsim_cuda

@@ -9,11 +9,51 @@ add_subdirectory(sparse)
 add_subdirectory(lmat2_assembly)
 
 if(ENABLE_CUDA)
-    add_executable(ecsim_cuda_field_solver unit/ecsim_cuda_field_solver.cpp)
-    target_link_libraries(ecsim_cuda_field_solver PRIVATE simulation diagnostics fields particles coupling utils
-        simulation_boundaries collisions beren_io beren_runtime configuration)
-    add_test(NAME ecsim_cuda_field_solver COMMAND ecsim_cuda_field_solver)
-    set_tests_properties(ecsim_cuda_field_solver PROPERTIES LABELS "gpu;numerics" TIMEOUT 60)
+    set(CUDA_TESTS
+        ecsim_cuda_field_solver
+        ecsim_cuda_particle_push
+        ecsim_cuda_trajectory
+        ecsim_cuda_response
+    )
+    foreach(cuda_test IN LISTS CUDA_TESTS)
+        add_executable(${cuda_test} unit/${cuda_test}.cpp)
+        target_link_libraries(${cuda_test} PRIVATE
+            simulation
+            diagnostics
+            fields
+            particles
+            coupling
+            utils
+            simulation_boundaries
+            collisions
+            beren_io
+            beren_runtime
+            configuration
+            CUDA::cudart
+            CUDA::cusparse
+        )
+        add_test(NAME ${cuda_test} COMMAND ${cuda_test})
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/${cuda_test}")
+        # Pin every backend switch: the response reference is the CPU assembly,
+        # and an inherited BEREN_CUDA_* value must not turn it into CUDA-vs-CUDA.
+        set_tests_properties(${cuda_test} PROPERTIES
+            LABELS "gpu;numerics"
+            TIMEOUT 180
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/${cuda_test}"
+            ENVIRONMENT "OMP_NUM_THREADS=2;BEREN_ECSIM_CUDA=0;BEREN_CUDA_RESPONSE=0;BEREN_CUDA_RESPONSE_WMMA=0"
+        )
+    endforeach()
+    # The response kernel and its tensor-core variant read their switches once
+    # per process, so the WMMA path needs its own run.
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/ecsim_cuda_response_wmma")
+    add_test(NAME ecsim_cuda_response_wmma COMMAND ecsim_cuda_response)
+    set_tests_properties(ecsim_cuda_response_wmma PROPERTIES
+        LABELS "gpu;numerics"
+        SKIP_REGULAR_EXPRESSION "FP64 tensor-core response requires compute capability"
+        TIMEOUT 180
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/ecsim_cuda_response_wmma"
+        ENVIRONMENT "OMP_NUM_THREADS=2;BEREN_ECSIM_CUDA=0;BEREN_CUDA_RESPONSE=0;BEREN_CUDA_RESPONSE_WMMA=1"
+    )
 endif()
 
 set(UNIT_TESTS

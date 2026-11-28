@@ -17,6 +17,59 @@ using check::require;
 
 enum class DepositMethod { Buffered, Reference, BorisAndDeposit };
 
+void periodic_corner_obeys_continuity() {
+    Domain domain;
+    domain.init(Vector3I(4, 1, 4), Vector3R(1, 1, 1));
+    BoundaryConditionHandler handler = boundary_conditions_from_config(
+        nlohmann::json::parse(R"({"Boundary_conditions":[{"periodic":{"face":"XMIN"}},
+            {"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}]})"),
+        domain);
+    const Field3d zero = Field3d::Zero(domain.size(), 3);
+    const IndexRange physical = handler.active_range(domain.grid);
+    for (double direction : {1.0, -1.0}) {
+        const Vector3R start = direction > 0 ? Vector3R(3.92, 0.92, 1.3) : Vector3R(0.08, 0.08, 2.7);
+        const Vector3R velocity = direction * Vector3R(0.7, 0.7, 0.15);
+        for (DepositMethod method : {DepositMethod::Buffered, DepositMethod::BorisAndDeposit}) {
+            ParticlesArray sp(check::species("Electrons", -1, 1, 1, 1), domain);
+            sp.add_particle(Particle(start, velocity));
+            const PathPolicy policy = handler.path_policy(sp, domain);
+            Field3d before(domain.size(), 1), after(domain.size(), 1);
+            coupling::deposit_density<ShapeType::Quadratic>(sp, before);
+            handler.apply_to_fields(before, FieldType::DENSITY, domain);
+            sp.currentOnGrid.setZero();
+            if (method == DepositMethod::BorisAndDeposit) {
+                Field3d trial_current = Field3d::Zero(domain.size(), 3);
+                double work = 0.0;
+                trial_corr_current(sp, zero, zero, 2.0, trial_current, policy);
+                fused_push_and_deposit<ShapeType::Quadratic>(sp, zero, zero, 2.0, 1.0, sp.currentOnGrid, work, policy);
+                check::near((trial_current - sp.currentOnGrid).norm(), 0.0, 1e-14,
+                            "trial and committed periodic current");
+            } else {
+                coupling::drift_and_deposit_current<ShapeType::Quadratic>(sp, 1.0, sp.currentOnGrid, policy);
+            }
+            Species empty;
+            handler.apply_to_particles(sp, empty, domain);
+            sp.update_cells(domain);
+            coupling::deposit_density<ShapeType::Quadratic>(sp, after);
+            handler.apply_to_fields(after, FieldType::DENSITY, domain);
+            handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
+            const Field3d& current = sp.currentOnGrid;
+            Vector3R summed_current = Vector3R::Zero();
+            for (int i = physical.start.x(); i < physical.end.x(); ++i)
+                for (int j = physical.start.y(); j < physical.end.y(); ++j)
+                    for (int k = physical.start.z(); k < physical.end.z(); ++k) {
+                        const double divergence = current(i, j, k, 0) - current(i - 1, j, k, 0) +
+                                                  current(i, j, k, 1) - current(i, j - 1, k, 1) +
+                                                  current(i, j, k, 2) - current(i, j, k - 1, 2);
+                        check::near(after(i, j, k, 0) - before(i, j, k, 0) + divergence, 0.0, 1e-13,
+                                    "nodal continuity across a periodic corner");
+                        summed_current += Vector3R(current(i, j, k, 0), current(i, j, k, 1), current(i, j, k, 2));
+                    }
+            check::vector(summed_current, sp.charge() * sp.mpw() * velocity, 1e-13, "integrated periodic current");
+        }
+    }
+}
+
 const char* method_name(DepositMethod method) {
     switch (method) {
         case DepositMethod::Buffered:
@@ -107,8 +160,21 @@ void reflected_electron_obeys_continuity(const std::string& condition, Face face
     if (method == DepositMethod::BorisAndDeposit) {
         Field3d zero(domain.size(), 3);
         zero.setZero();
+        Field3d trial_current = Field3d::Zero(domain.size(), 3);
+        if constexpr (ST == ShapeType::Quadratic) {
+            trial_corr_current(sp, zero, zero, 2.0, trial_current, handler.path_policy(sp, domain));
+            const Vector3R start(2.75, 2.0, z);
+            const Vector3I cell = domain.storage_cell_index(start);
+            const Particle& unchanged = sp(cell.x(), cell.y(), cell.z()).front();
+            check::vector(unchanged.coord, start, 0.0, "trial reflection must leave the particle position unchanged");
+            check::vector(unchanged.velocity, Vector3R(0.4, 0.0, vz), 0.0,
+                          "trial reflection must leave the particle velocity unchanged");
+        }
         double work = 0;
         fused_push_and_deposit<ST>(sp, zero, zero, 2.0, 1.0, sp.currentOnGrid, work, policy);
+        if constexpr (ST == ShapeType::Quadratic)
+            check::near((trial_current - sp.currentOnGrid).norm(), 0.0, 1e-14,
+                        "trial and committed reflection must deposit the same current");
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1.0, sp.currentOnGrid, policy);
     } else {
@@ -276,6 +342,7 @@ void absorbed_charge_leaves_interior_nodes(Face face, const Vector3R& start, con
 
 int main() {
     return check::run([] {
+        check::scenario("Periodic corner preserves charge and integrated current", periodic_corner_obeys_continuity);
         check::scenario("Saved absorption/reflection fates survive swap-and-pop particle removal",
                         frozen_boundary_fates_survive_particle_removal);
         const DepositMethod methods[] = {DepositMethod::Buffered, DepositMethod::Reference,

@@ -1,5 +1,6 @@
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -60,11 +61,12 @@ void TrajectoryCurrent::add(const CurrentSegment* segments, std::size_t count) {
     if (count == 0)
         return;
     if (count > capacity_) {
+        const std::size_t capacity = std::max(count, 2 * capacity_);
         CurrentSegment* storage = nullptr;
-        check(cudaMalloc(&storage, count * sizeof(CurrentSegment)), "allocate CUDA trajectory segments");
+        check(cudaMalloc(&storage, capacity * sizeof(CurrentSegment)), "allocate CUDA trajectory segments");
         cudaFree(segments_);
         segments_ = storage;
-        capacity_ = count;
+        capacity_ = capacity;
     }
     check(cudaMemcpy(segments_, segments, count * sizeof(CurrentSegment), cudaMemcpyHostToDevice),
           "upload CUDA trajectory segments");

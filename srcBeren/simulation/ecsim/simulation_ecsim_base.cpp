@@ -5,6 +5,8 @@
 #include "simulation_ecsim_base.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -58,7 +60,7 @@ std::vector<ecsim_cuda::ResidentWall> resident_walls(const BoundaryConditionHand
             if (axis >= 3 || boundaries.is_periodic(axis))
                 throw std::invalid_argument("Resident CUDA needs a nonperiodic axis for each planar wall");
             if (reflector != nullptr && axis != 2)
-                continue;
+                throw std::invalid_argument("Resident CUDA electron reflection supports the Z faces only");
             walls.push_back({face, reflector != nullptr, reflector != nullptr ? reflector->reflection_radius() : 0.0,
                              reflector != nullptr ? reflector->reflection_energy_threshold() : 0.0});
         }
@@ -79,6 +81,8 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
         return false;
 #ifdef BEREN_ENABLE_CUDA
     RECORD_TIMER;
+    if (continuity != nullptr && diagnostic_density_shape() != ShapeType::Quadratic)
+        throw std::invalid_argument("Resident CUDA charge continuity deposits the quadratic shape only");
     if (!resident_state_) {
         if (system_config.contains("Boundary_conditions"))
             for (const nlohmann::json& condition : system_config.at("Boundary_conditions"))
@@ -100,7 +104,8 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
         for (const Species::value_type& entry : species) {
             ParticlesArray& sp = *entry.second;
             resident_species_.push_back(&sp);
-            ecsim_cuda::ResidentSpeciesInput input{sp.charge(), sp.mass(), sp.mpw(), sp.name() == "Electrons", {}};
+            ecsim_cuda::ResidentSpeciesInput input{sp.charge(), sp.mass(), sp.mpw(), sp.name() == "Electrons",
+                                                   sp.is_neutral(), {}};
             for (int i = 0; i < sp.size(); ++i)
                 for (const Particle& particle : sp(i))
                     input.particles.push_back({particle.coord, particle.velocity});
@@ -150,12 +155,24 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
         }
         Vector3I periods;
         Vector3R reflection_center;
+        Vector3R exact_inverse_cell_size;
+        const bool exact_scaling = envOptions::getenvParsed<bool>("BEREN_CUDA_EXACT_CELL_SCALING", true);
         for (int axis = 0; axis < 3; ++axis) {
             periods[axis] = bc_handler.is_periodic(axis) ? domain.num_cells(axis) : 0;
             reflection_center[axis] = 0.5 * domain.num_cells(axis) * domain.cell_size()[axis];
+            if (exact_scaling) {
+                int exponent = 0;
+                const double spacing = domain.cell_size()[axis];
+                if (std::frexp(spacing, &exponent) == 0.5) {
+                    const double reciprocal = std::ldexp(1.0, 1 - exponent);
+                    if (std::isnormal(reciprocal))
+                        exact_inverse_cell_size[axis] = reciprocal;
+                }
+            }
         }
         const ecsim_cuda::ResidentGrid grid{ecsim_cuda::vector_field_strides(domain.grid), domain.size(),
-                                            domain.cell_size(), domain.geom.box_min, domain.geom.box_max,
+                                            domain.cell_size(), exact_inverse_cell_size,
+                                            domain.geom.box_min, domain.geom.box_max,
                                             reflection_center, fieldE.capacity()};
         const std::vector<int> storage_owners = EcsimFieldSystem::periodic_storage_owners(domain, bc_handler);
         const ecsim_cuda::ResidentBoundaryFields boundary{
@@ -164,11 +181,30 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
             fieldE0.data().data(), dirichlet_rows.data(),
             dirichlet_values.data(), static_cast<int>(dirichlet_rows.size()), response_mask.data(),
             host_csr(field_system.fixed_columns())};
+        const ecsim_response::cuda::RegularPositions response_positions =
+            ecsim_response::cuda::regular_response_positions(field_system.response_layout.position.data());
+        const std::array<bool, 3> periodic{periods[0] != 0, periods[1] != 0, periods[2] != 0};
+        const ecsim_response::cuda::HostResponseSlots response_slots = ecsim_response::cuda::response_slots(
+            field_system.L, domain, periodic, field_system.unknown_index, field_system.storage_index,
+            field_system.response_layout.regular);
+        const bool use_csr = envOptions::getenvParsed<bool>("BEREN_CUDA_RESIDENT_PREDICTOR_CSR", false);
+        const ecsim_response::cuda::HostStencilColumns response_columns =
+            use_csr ? ecsim_response::cuda::HostStencilColumns{}
+                    : ecsim_response::cuda::stencil_columns(field_system.L, domain, field_system.storage_index,
+                                                           field_system.response_layout.regular);
+        const bool uses_stencil = !response_columns.row_layout.empty();
+        const int stencil_rows = uses_stencil
+            ? (field_system.L.nonZeros() - std::ssize(response_columns.explicit_columns)) /
+                  ecsim_cuda::response_stencil_slots
+            : 0;
+        std::cout << "Resident predictor uses neighbor offsets for " << stencil_rows << " of "
+                  << field_system.unknowns() << " rows\n";
         const ecsim_cuda::ResidentInput input{
-            periods, grid, dt_, envOptions::useMixedPrecision(), host_csr(stencils.curlE),
-            host_csr(stencils.curlB), correction ? host_csr(stencils.divE) : ecsim_cuda::HostCsr{},
-            host_csr(field_system.M), host_csr(field_system.IM),
-            host_csr(field_system.L),
+            periods, grid, dt_, envOptions::useMixedPrecision(), stencils.curlE.outerIndexPtr(),
+            stencils.curlB.outerIndexPtr(), correction ? host_csr(stencils.divE) : ecsim_cuda::HostCsr{},
+            host_csr(field_system.IM),
+            field_system.L.outerIndexPtr(), field_system.L.innerIndexPtr(),
+            &response_positions, &response_slots, &response_columns,
             field_system.unknown_index.data(), field_system.storage_index.data(), positions.data(), values.data(),
             static_cast<int>(positions.size()), fieldE.data().data(), fieldB.data().data(),
             fieldE_external.data().data(), fieldBInit.data().data(),
@@ -183,8 +219,9 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction,
     filtered_current_power_ = resident_state_->step(correction, continuity != nullptr ? &norms : nullptr);
     if (continuity != nullptr)
         *continuity = {norms.l2, norms.linf};
-    resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(), fieldEp.data().data(),
-                                      fieldJp.data().data());
+    resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(),
+                                     correction ? nullptr : fieldEp.data().data(),
+                                     correction ? nullptr : fieldJp.data().data());
     for (int i = 0; i < std::ssize(resident_species_); ++i) {
         ParticlesArray& sp = *resident_species_[i];
         resident_moments_[sp.name()] = {resident_state_->kinetic_components(i), resident_state_->particle_count(i)};
@@ -381,6 +418,7 @@ void SimulationEcsimBase::init_fields() {
     fieldE_external.resize(domain.size(), 3);
 
     fieldJp.setZero();
+    fieldEp.setZero();
 
     fieldE.setZero();
     fieldB.setZero();

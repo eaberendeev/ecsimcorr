@@ -142,12 +142,57 @@ def compare_er0(binary, output, scheme, mode, mixed):
     print(f"{scheme}/er0-{mode}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
+def compare_dense_response(binary, output, scheme, mixed, spacing=None):
+    system, particles = configuration(scheme, "smoke", "two_species")
+    system["NumPartPerCell"] = 256
+    if spacing is not None:
+        system.update(Dx=spacing[0], Dy=spacing[1], Dz=spacing[2])
+        half = [0.5 * system["NumCells" + axis] * width for axis, width in zip("XYZ", spacing)]
+    for species in particles["particles"]:
+        species["NumPartPerCell"] = system["NumPartPerCell"]
+        if spacing is not None:
+            species["distribution"][0]["dist_space"].update(center=half, half_length=half)
+    system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
+    compare_runs(binary, output, system, particles, mixed)
+    case = "dense-response" if spacing is None else "dense-response-exact-scaling"
+    print(f"{scheme}/{case}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+
+
+def compare_mixed_response(binary, output, mixed):
+    scheme = "ecsim_corr"
+    system, particles = configuration(scheme, "smoke", "two_species")
+    ppc = 256
+    system["NumPartPerCell"] = ppc
+    for species in particles["particles"]:
+        species["NumPartPerCell"] = ppc
+        background = species["distribution"][0]
+        core = copy.deepcopy(background)
+        background["density"] = 2 / ppc
+        core["density"] = 1 - background["density"]
+        core["dist_space"]["half_length"] = [0.7 * width for width in background["dist_space"]["half_length"]]
+        species["distribution"].append(core)
+    system["diagnostics"]["outputs"].extend([
+        {"type": "full3d_all", "timesteps": [system["LastTimestep"]]},
+        {"type": "recovery", "interval": system["LastTimestep"]},
+    ])
+    compare_runs(binary, output, system, particles, mixed)
+    print(f"{scheme}/mixed-response/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     for scheme in ("ecsim", "ecsim_corr"):
+        for mixed in (False, True):
+            compare_dense_response(args.binary.resolve(), args.output / scheme / "dense-response" / str(mixed),
+                                   scheme, mixed)
+            if scheme == "ecsim_corr":
+                compare_dense_response(args.binary.resolve(),
+                                       args.output / scheme / "dense-response-exact-scaling" / str(mixed),
+                                       scheme, mixed, spacing=(0.5, 0.3, 0.25))
+                compare_mixed_response(args.binary.resolve(), args.output / scheme / "mixed-response" / str(mixed), mixed)
         for damping in ("Rectangle", "CircleXY"):
             for mixed in (False, True):
                 compare_options(args.binary.resolve(), args.output / scheme / damping / str(mixed), scheme, damping,

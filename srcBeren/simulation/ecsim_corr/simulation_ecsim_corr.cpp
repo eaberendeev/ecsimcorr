@@ -6,6 +6,7 @@
 
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 
 #include "algorithms_ecsim_corr.h"
@@ -37,6 +38,14 @@ bool uses_cuda_trajectory() {
 }   // namespace
 
 void SimulationEcsimCorr::init_fields() {
+    corrector_passes_ = system_config.value("CorrectorPasses", 0);
+    if (corrector_passes_ < 0)
+        throw std::invalid_argument("CorrectorPasses must not be negative");
+    if (corrector_passes_ > 0 &&
+        (envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false) || uses_cuda_trajectory() ||
+         ecsim_response::uses_cuda_response() || ecsim_cuda::stage_enabled("BEREN_CUDA_FIELD_SOLVER") ||
+         ecsim_cuda::stage_enabled("BEREN_CUDA_PARTICLE_PUSH")))
+        throw std::invalid_argument("ECSIM-Corr CorrectorPasses requires the CPU backend");
     SimulationEcsimBase::init_fields();
     fieldJe.resize(domain.size(), 3);
     fieldJe.setZero();
@@ -52,13 +61,12 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
     const double dt = dt_;
     [[maybe_unused]] const bool cuda_trajectory = uses_cuda_trajectory();
 
-    fieldBFull = fieldB + fieldBInit;
-    Field3d fieldE_full = fieldEp + fieldE_external;
+    const Field3d fieldE_full = fieldEp + fieldE_external;
 
     SecondHalfStepResults second_half_step;
-    for (auto& kv : charged_species) {
-        auto& sp = kv.second.get();
-        auto& result = second_half_step[sp.name()];
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
+        ParticlesArray& sp = kv.second.get();
+        SpeciesSecondHalfStep& result = second_half_step[sp.name()];
         const PathPolicy policy = bc_handler.path_policy(sp, domain, &result.boundary_events);
         const bool pushed = push_velocities_on_gpu(sp, fieldE_full, fieldBFull, &result.predictor_power);
 #ifdef BEREN_ENABLE_CUDA
@@ -80,6 +88,35 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
     }
 
     return second_half_step;
+}
+
+void SimulationEcsimCorr::refine_predicted_field(const Field3d& endpoint_without_current) {
+    RECORD_TIMER;
+    const Field3d total_electric = fieldEp + fieldE_external;
+    collect_current(fieldJe);
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
+        const ParticlesArray& sp = kv.second.get();
+        trial_corr_current(sp, total_electric, fieldBFull, dt_, fieldJe, bc_handler.path_policy(sp, domain));
+    }
+    fieldJe *= 0.5;
+    bc_handler.apply_to_fields(fieldJe, FieldType::CURRENT, domain);
+
+    // With D = I-M and D E^{n+1} = b(J), the midpoint residual is
+    // D(E^n/2 - E') + b(J)/2. The linear ECSIM predictor preconditions it.
+    const Field3d endpoint_rhs = field_system.restrict_rhs(endpoint_field_rhs(endpoint_without_current, fieldJe, dt_));
+    const Field3d midpoint_offset = field_system.restrict(0.5 * fieldE - fieldEp);
+    const Field3d residual = field_system.IM * midpoint_offset + 0.5 * endpoint_rhs;
+    const double residual_norm = residual.norm();
+    LOG_STEP("  Corr midpoint residual = " << residual_norm << "\n");
+    if (residual_norm == 0.0)
+        return;
+    Field3d delta(field_system.unknowns());
+    delta.setZero();
+    solve_field(field_system.prepared_predictor_matrix(), residual, delta);
+    Field3d correction(domain.size(), 3);
+    field_system.prolong(delta, correction);
+    blas::axpby(1.0, correction, 1.0, fieldEp);
+    bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
 }
 
 // First half: x^n -> x^{n+1/2}; v^n is unchanged except at walls.
@@ -163,14 +200,17 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     // --- solve A*E'_{n+1/2}=f(E_n, B_n, J(x_{n+1/2})).
     predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp);
     bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
+    const Field3d endpoint_without_current = endpoint_field_without_current(fieldE, fieldB, dt);
+    for (int pass = 0; pass < corrector_passes_; ++pass)
+        refine_predicted_field(endpoint_without_current);
 
     // Keep outgoing particles in the same storage until correction and
     // application of these saved decisions. Field solves do not move particles.
-    auto second_half_step = advance_velocities_and_deposit_second_half_current();
+    SecondHalfStepResults second_half_step = advance_velocities_and_deposit_second_half_current();
 
     collect_current(fieldJe);
 
-    solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt);
+    solve_endpoint_field(fieldEn, fieldE, endpoint_field_rhs(endpoint_without_current, fieldJe, dt));
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
 
     correct_particle_energy_and_apply_boundaries(second_half_step);

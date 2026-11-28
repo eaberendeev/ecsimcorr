@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 
 #include "coupling/stencil.h"
+#include "cuda_response.h"
 #include "particles/particle_array.h"
 #include "response_kernels.h"
 #include "runtime/env_options.h"
@@ -15,7 +17,6 @@
 
 #ifdef BEREN_ENABLE_CUDA
 #include "coupling/gather.h"
-#include "cuda_response.h"
 #include "simulation/ecsim/cuda_point_stencil_host.h"
 #endif
 
@@ -91,6 +92,18 @@ void fill_row_positions(const std::array<int, box_entries>& canonical, std::arra
     fill_block_positions<RowIdx, YIndexer>(canonical, position);
     fill_block_positions<RowIdx, ZIndexer>(canonical, position);
 }
+
+int coupling_column(const Domain& domain, const std::array<bool, 3>& periodic, const std::vector<int>& unknown_index,
+                    const std::array<int, 4>& node, const std::array<int, 4>& coupling) {
+    Vector3I neighbor(node[0] + coupling[0], node[1] + coupling[1], node[2] + coupling[2]);
+    for (int axis = 0; axis < 3; ++axis) {
+        if (periodic[axis])
+            neighbor[axis] = domain.grid.periodic_node_owner(neighbor[axis], axis);
+        if (neighbor[axis] < 0 || neighbor[axis] >= domain.grid.size(axis))
+            return -1;
+    }
+    return unknown_index[domain.vind(neighbor.x(), neighbor.y(), neighbor.z(), coupling[3])];
+}
 }   // namespace
 
 ResponseLayout response_layout(const Operator& response, const Domain& domain, const std::vector<int>& unknown_index,
@@ -154,15 +167,7 @@ static void pattern_row(int row, const Domain& domain, const std::array<bool, 3>
         const std::array<int, 4> node = grid.pos_vind_range(storage_index[row]);
         bool sorted = true;
         for (const std::array<int, 4>& coupling : couplings[node[3]]) {
-            Vector3I neighbor(node[0] + coupling[0], node[1] + coupling[1], node[2] + coupling[2]);
-            bool stored = true;
-            for (int a = 0; a < 3; ++a) {
-                if (periodic[a])
-                    neighbor[a] = grid.periodic_node_owner(neighbor[a], a);
-                stored = stored && neighbor[a] >= 0 && neighbor[a] < grid.size(a);
-            }
-            const int column =
-                stored ? unknown_index[domain.vind(neighbor.x(), neighbor.y(), neighbor.z(), coupling[3])] : -1;
+            const int column = coupling_column(domain, periodic, unknown_index, node, coupling);
             if (column >= 0) {
                 sorted = sorted && (columns.empty() || columns.back() < column);
                 columns.push_back(column);
@@ -342,7 +347,6 @@ static void add_cell_block(const Vector3I& cell, const Block& block, const Domai
     add_block_rows<ZIndexer, 6>(cell.x(), cell.y(), cell.z(), block, domain, unknown_index, layout, tolerance, response);
 }
 
-#ifdef BEREN_ENABLE_CUDA
 template <typename Index>
 static void store_cuda_offsets(cuda::SupportLayout& layout) {
     for (int x = 0; x < Index::size_x; ++x)
@@ -352,7 +356,7 @@ static void store_cuda_offsets(cuda::SupportLayout& layout) {
                     Vector3I(x + Index::offset_x, y + Index::offset_y, z + Index::offset_z);
 }
 
-static cuda::SupportLayout cuda_support_layout() {
+cuda::SupportLayout cuda::linear_support_layout() {
     cuda::SupportLayout layout{};
     store_cuda_offsets<XIndexer>(layout);
     store_cuda_offsets<YIndexer>(layout);
@@ -373,16 +377,142 @@ static cuda::SupportLayout cuda_support_layout() {
     return layout;
 }
 
+cuda::RegularPositions cuda::regular_response_positions(const int* block_positions) {
+    const SupportLayout support = linear_support_layout();
+    RegularPositions positions{};
+    for (int entry = 0; entry < block_entries; ++entry)
+        positions.cell_slot[entry] = static_cast<std::int8_t>(block_positions[entry]);
+    for (int component = 0; component < components; ++component)
+        for (int node = 0; node < nodes_per_component; ++node)
+            positions.cell_offset[component][node] = support.offsets[component][node];
+    for (int group = 0; group < support_groups; ++group)
+        for (int a = 0; a < components; ++a)
+            for (int row = 0; row < support_nodes; ++row) {
+                positions.cell_node[group][a][row] = a * nodes_per_component + support.nodes[group][a][row];
+                for (int b = 0; b < components; ++b)
+                    for (int col = 0; col < support_nodes; ++col) {
+                        const int r = support.nodes[group][a][row], c = support.nodes[group][b][col];
+                        const int position = block_positions[((a * nodes_per_component + r) * components + b) *
+                                                              nodes_per_component + c];
+                        if (position < 0 || position > std::numeric_limits<std::int8_t>::max())
+                            throw std::logic_error("Invalid slot for a regular CUDA response row");
+                        positions.slot[group][a][row][b][col] = static_cast<std::int8_t>(position);
+                    }
+            }
+    return positions;
+}
+
+cuda::HostStencilColumns cuda::stencil_columns(const Operator& response, const Domain& domain,
+                                                const std::vector<int>& storage_index,
+                                                const std::vector<char>& regular_rows) {
+    const int rows = response.rows();
+    const int* offsets = response.outerIndexPtr();
+    const int* columns = response.innerIndexPtr();
+    const Vector3I center(domain.size()[0] / 2, domain.size()[1] / 2, domain.size()[2] / 2);
+    const int center_index = domain.vind(center[0], center[1], center[2], 0);
+    int stencil_row[3] = {-1, -1, -1};
+    int nearest[3] = {std::numeric_limits<int>::max(), std::numeric_limits<int>::max(),
+                      std::numeric_limits<int>::max()};
+    for (int row = 0; row < rows; ++row) {
+        if (!regular_rows[row] || offsets[row + 1] - offsets[row] != ecsim_cuda::response_stencil_slots)
+            continue;
+        const int component = storage_index[row] % 3;
+        const int distance = std::abs(storage_index[row] - center_index);
+        if (distance < nearest[component]) {
+            nearest[component] = distance;
+            stencil_row[component] = row;
+        }
+    }
+    HostStencilColumns stencil;
+    for (int component = 0; component < 3; ++component) {
+        const int row = stencil_row[component];
+        if (row >= 0)
+            for (int p = 0; p < ecsim_cuda::response_stencil_slots; ++p)
+                stencil.by_component.delta[component][p] = columns[offsets[row] + p] - row;
+    }
+    stencil.row_layout.resize(rows);
+    int implicit_rows = 0;
+#pragma omp parallel for schedule(static) reduction(+ : implicit_rows)
+    for (int row = 0; row < rows; ++row) {
+        const int component = storage_index[row] % 3;
+        const int begin = offsets[row], end = offsets[row + 1];
+        bool implicit = regular_rows[row] && stencil_row[component] >= 0 &&
+                        end - begin == ecsim_cuda::response_stencil_slots;
+        for (int p = 0; implicit && p < end - begin; ++p)
+            implicit = columns[begin + p] - row == stencil.by_component.delta[component][p];
+        if (implicit) {
+            stencil.row_layout[row] = -component - 1;
+            ++implicit_rows;
+        }
+    }
+    if (implicit_rows == 0)
+        return {};
+    int explicit_count = 0;
+    for (int row = 0; row < rows; ++row) {
+        if (stencil.row_layout[row] >= 0) {
+            stencil.row_layout[row] = explicit_count;
+            explicit_count += offsets[row + 1] - offsets[row];
+        }
+    }
+    stencil.explicit_columns.resize(explicit_count);
+#pragma omp parallel for schedule(static)
+    for (int row = 0; row < rows; ++row)
+        if (stencil.row_layout[row] >= 0 && offsets[row] != offsets[row + 1])
+            std::copy(columns + offsets[row], columns + offsets[row + 1],
+                      stencil.explicit_columns.data() + stencil.row_layout[row]);
+    return stencil;
+}
+
+cuda::HostResponseSlots cuda::response_slots(const Operator& response, const Domain& domain,
+                                            const std::array<bool, 3>& periodic,
+                                            const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
+                                            const std::vector<char>& regular_rows) {
+    const std::array<std::vector<std::array<int, 4>>, 3> couplings{ordered_couplings(0), ordered_couplings(1),
+                                                                  ordered_couplings(2)};
+    const int* offsets = response.outerIndexPtr();
+    const int* columns = response.innerIndexPtr();
+    HostResponseSlots layout;
+    layout.offsets.assign(response.rows(), -1);
+    int slots = 0;
+    for (int row = 0; row < response.rows(); ++row) {
+        if (regular_rows[row])
+            continue;
+        constexpr int row_slots = ecsim_cuda::response_stencil_slots;
+        if (slots > std::numeric_limits<int>::max() - row_slots)
+            throw std::length_error("CUDA response slot lookup exceeds the device index range");
+        layout.offsets[row] = slots;
+        slots += row_slots;
+    }
+    layout.slots.assign(slots, -1);
+#pragma omp parallel for schedule(static)
+    for (int row = 0; row < response.rows(); ++row) {
+        if (layout.offsets[row] < 0 || offsets[row] == offsets[row + 1])
+            continue;
+        const std::array<int, 4> node = domain.grid.pos_vind_range(storage_index[row]);
+        const std::vector<std::array<int, 4>>& row_couplings = couplings[node[3]];
+        const int* begin = columns + offsets[row];
+        const int* end = columns + offsets[row + 1];
+        int* row_slots = layout.slots.data() + layout.offsets[row];
+        for (int slot = 0; slot < std::ssize(row_couplings); ++slot) {
+            const int column = coupling_column(domain, periodic, unknown_index, node, row_couplings[slot]);
+            if (column < 0)
+                continue;
+            const int* found = std::lower_bound(begin, end, column);
+            if (found != end && *found == column)
+                row_slots[slot] = static_cast<int>(found - begin);
+        }
+    }
+    return layout;
+}
+
+#ifdef BEREN_ENABLE_CUDA
 static bool compare_support(const cuda::ParticleInput& left, const cuda::ParticleInput& right) {
     return left.support_group < right.support_group;
 }
 
 static cuda::ParticleInput prepare_cuda_particle(const Particle& particle, const Domain& domain) {
     const ecsim_cuda::PointStencil stencil = ecsim_cuda::point_stencil(particle.coord, domain);
-    const Vector3I block_offset =
-        stencil.shifted_origin_offset - Vector3I(XIndexer::offset_x, YIndexer::offset_y, ZIndexer::offset_z);
-    return {{stencil, particle.velocity},
-            Indexer<2, 2, 2>::calculate(block_offset.x(), block_offset.y(), block_offset.z())};
+    return {{stencil, particle.velocity}, cuda::support_group(stencil.shifted_origin_offset)};
 }
 
 static void accumulate_cuda_species(const ParticlesArray& species, const Domain& domain, double dt,
@@ -439,7 +569,7 @@ void accumulate_cuda([[maybe_unused]] const std::vector<const ParticlesArray*>& 
     if (species.empty())
         return;
     const static bool use_wmma = envOptions::getenvParsed<bool>("BEREN_CUDA_RESPONSE_WMMA", false);
-    const static cuda::SupportLayout support_layout = cuda_support_layout();
+    const static cuda::SupportLayout support_layout = cuda::linear_support_layout();
     require_gather_grid(fieldB, domain.grid);
     if (predicted_current != nullptr)
         require_gather_grid(*predicted_current, domain.grid);
@@ -447,11 +577,11 @@ void accumulate_cuda([[maybe_unused]] const std::vector<const ParticlesArray*>& 
     double* current = predicted_current == nullptr ? nullptr : predicted_current->data().data();
     const cuda::AssemblyInput input{response.outerIndexPtr(), response.innerIndexPtr(), response.valuePtr(),
                                     static_cast<int>(response.rows()), static_cast<int>(response.nonZeros()),
-                                    unknown_index.data(), fieldB.size(), current, domain.size()};
+                                    unknown_index.data(), fieldB.size(), current != nullptr, domain.size()};
     std::shared_ptr<cuda::ResponseAssembly> temporary;
     std::shared_ptr<cuda::ResponseAssembly>& assembly = workspace == nullptr ? temporary : *workspace;
     if (assembly) {
-        assembly->reset(fieldB.data().data());
+        assembly->reset(fieldB.data().data(), current != nullptr);
     } else {
         assembly = std::make_shared<cuda::ResponseAssembly>(input, support_layout, use_wmma, fieldB.data().data(),
                                                             ecsim_cuda::vector_field_strides(domain.grid));

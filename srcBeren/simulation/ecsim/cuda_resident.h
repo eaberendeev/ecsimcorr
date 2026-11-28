@@ -7,11 +7,18 @@
 #include "core/vector3.h"
 #include "grid/geometry.h"
 
+namespace ecsim_response::cuda {
+struct HostStencilColumns;
+struct HostResponseSlots;
+struct RegularPositions;
+}
+
 namespace ecsim_cuda {
 struct ResidentGrid {
     Vector3I strides;
     Vector3I size;
     Vector3R cell_size;
+    Vector3R exact_inverse_cell_size;
     Vector3R lower;
     Vector3R upper;
     Vector3R reflection_center;
@@ -37,6 +44,8 @@ struct ResidentSpeciesInput {
     double mass;
     double weight;
     bool reflects_as_electron;
+    // Same predicate as ParticlesArray::is_neutral() for field coupling.
+    bool neutral;
     std::vector<ResidentParticle> particles;
 };
 
@@ -78,12 +87,15 @@ struct ResidentInput {
     ResidentGrid grid;
     double dt;
     bool mixed_precision;
-    HostCsr curl_e;
-    HostCsr curl_b;
+    const int* curl_e_offsets;
+    const int* curl_b_offsets;
     HostCsr divergence;
-    HostCsr maxwell_term;
     HostCsr correction;
-    HostCsr response_pattern;
+    const int* response_offsets;
+    const int* response_csr_columns;
+    const ecsim_response::cuda::RegularPositions* regular_response_positions;
+    const ecsim_response::cuda::HostResponseSlots* response_slots;
+    const ecsim_response::cuda::HostStencilColumns* response_columns;
     const int* storage_to_unknown;
     const int* unknown_to_storage;
     const int* fixed_positions;
@@ -108,6 +120,7 @@ class ResidentState {
     double step(bool correction, ResidentContinuity* continuity);
     void append_particles(int species, const std::vector<ResidentParticle>& particles);
     double apply_damping(double* damped_electric, double* damped_magnetic);
+    // Predictor snapshots are optional when diagnostics only use corrected fields.
     void download_fields(double* electric, double* magnetic, double* predictor, double* predicted_current);
     void download_energy_response(double* field);
     void download_particles(int species, ResidentParticle* particles) const;

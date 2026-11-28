@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
+#include "core/indexing.h"
 #include "simulation/ecsim/cuda_field_solver.h"
 #include "simulation/ecsim/cuda_point_stencil.h"
 
@@ -45,6 +48,35 @@ struct SupportLayout {
     Vector3I offsets[components][nodes_per_component];
 };
 
+// Upper bound of 123 columns in a regular response row fits in int8_t.
+struct RegularPositions {
+    std::int8_t slot[support_groups][components][support_nodes][components][support_nodes];
+    std::int8_t cell_slot[block_entries];
+    std::uint8_t cell_node[support_groups][components][support_nodes];
+    Vector3I cell_offset[components][nodes_per_component];
+};
+
+struct HostStencilColumns {
+    // Empty when the original CSR already represents every row explicitly.
+    std::vector<int> row_layout;
+    std::vector<int> explicit_columns;
+    ecsim_cuda::StencilColumnOffsets by_component{};
+};
+
+struct HostResponseSlots {
+    // Regular rows use canonical slots directly. Other rows map canonical slots to CSR slots.
+    std::vector<int> offsets;
+    std::vector<int> slots;
+};
+
+BEREN_HOST_DEVICE inline int support_group(const Vector3I& shifted_origin_offset) {
+    return Indexer<2, 2, 2>::calculate(shifted_origin_offset[0] + 1, shifted_origin_offset[1] + 1,
+                                      shifted_origin_offset[2] + 1);
+}
+
+SupportLayout linear_support_layout();
+RegularPositions regular_response_positions(const int* block_positions);
+
 struct CellResponse {
     double matrix[block_entries];
     double current[components][nodes_per_component];
@@ -58,7 +90,7 @@ struct AssemblyInput {
     int nonzeros;
     const int* unknowns;
     std::size_t storage_count;
-    const double* current;
+    bool deposit_current;
     Vector3I storage_size;
 };
 
@@ -70,7 +102,7 @@ class ResponseAssembly {
     ResponseAssembly(const ResponseAssembly&) = delete;
     ResponseAssembly& operator=(const ResponseAssembly&) = delete;
 
-    void reset(const double* magnetic);
+    void reset(const double* magnetic, bool deposit_current);
 
     // Each cell occupies [offsets[cell], offsets[cell+1]). With WMMA, each
     // range is grouped by support_group. Add batches in species order.

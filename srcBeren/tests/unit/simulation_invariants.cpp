@@ -398,6 +398,59 @@ void injection_loss_emission_and_diagnostic_lifetime(const std::string& scheme, 
     simulation->finalize();
 }
 
+double run_corr_shape_test(double dt, int passes, bool check_acceleration) {
+    nlohmann::json config = settings("ecsim_corr");
+    config["Dt"] = dt;
+    config["CorrectorPasses"] = passes;
+    const double weight = check_acceleration ? 1e-5 : 0.8;
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Beam", 1, 1, weight, 1)})}};
+    char program[] = "corr_shape";
+    char* argv[] = {program};
+    SimulationEcsimCorr simulation(config, particles, 1, argv);
+    simulation.init();
+    ParticlesArray& beam = *simulation.species.at("Beam");
+    const Vector3R velocity(0.2, 0.1, 0);
+    beam.add_particle(Particle(Vector3R(1.2, 2.0, 2.0), velocity));
+    // The quadratic weight of the powered row is 3/4 at y=2. The linear weight is 1.
+    const Grid& grid = simulation.domain.grid;
+    for (int i = 0; i < grid.size().x(); ++i)
+        for (int j = 0; j < grid.size().y(); ++j)
+            for (int k = 0; k < grid.size().z(); ++k)
+                simulation.fieldEn(i, j, k, 0) = grid.periodic_node_owner(j, 1) == GHOST_CELLS + 2;
+
+    const Field3d before = measure_charge_density(simulation.species, simulation.domain, simulation.bc_handler,
+                                                  ShapeType::Quadratic);
+    simulation.prepare_step(1);
+    simulation.make_step(1);
+    const Field3d after = measure_charge_density(simulation.species, simulation.domain, simulation.bc_handler,
+                                                 ShapeType::Quadratic);
+    const ChargeContinuityResidual continuity =
+        measure_charge_continuity(before, after, simulation.fieldJe, simulation.maxwell.divE, dt);
+    check::near(continuity.linf, 0.0, 1e-11, "Corr trial deposits do not enter the committed continuity equation");
+    Diagnostics diagnostic(simulation.species);
+    simulation.diagnostic_values(diagnostic);
+    check::near(diagnostic.values.at("energyConserve"), 0.0, 1e-10, "Corr committed step energy balance");
+    check::equal(beam.get_total_num_of_particles(), 1, "Corr commits one particle state");
+    if (check_acceleration)
+        for (int cell = 0; cell < beam.size(); ++cell)
+            for (const Particle& particle : beam(cell))
+                check::vector((particle.velocity - velocity) / dt, Vector3R(0.75, 0.0, 0.0), 2e-6,
+                              "Corr acceleration uses the instantaneous Esirkepov current weights");
+    const double mismatch = (0.5 * (simulation.fieldE + simulation.fieldEn) - simulation.fieldEp).norm();
+    simulation.finalize();
+    return mismatch;
+}
+
+void corr_quadratic_force_and_trajectory_correction() {
+    run_corr_shape_test(1e-4, 0, true);
+    run_corr_shape_test(1e-4, 1, true);
+    const double initial = run_corr_shape_test(0.25, 0, false);
+    const double once = run_corr_shape_test(0.25, 1, false);
+    const double twice = run_corr_shape_test(0.25, 2, false);
+    check::require(initial > 1e-4 && once < 0.1 * initial && twice < 0.1 * once,
+                   "Corr corrector must reduce the actual endpoint midpoint mismatch on each pass");
+}
+
 int main() {
     return check::run([] {
         Simulation default_simulation;
@@ -425,5 +478,7 @@ int main() {
         }
         check::scenario("Corr velocity correction: electric work, invalid energy and unchanged failed state",
                         velocity_correction_adds_current_work_and_rejects_invalid_energy);
+        check::scenario("Corr matches quadratic current weights and improves the endpoint midpoint on trial passes",
+                        corr_quadratic_force_and_trajectory_correction);
     });
 }

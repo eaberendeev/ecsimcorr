@@ -33,6 +33,12 @@
 #include "utils/containers.h"
 #include "utils/util.h"
 
+#ifdef BEREN_ENABLE_CUDA
+#include <cuda_profiler_api.h>
+
+#include "simulation/ecsim/cuda_memory.cuh"
+#endif
+
 Simulation::Simulation(const nlohmann::json& s_config, const nlohmann::json& p_config, int argc, char** argv)
     : system_config(s_config), particles_config(p_config) {
     (void) argv[argc - 1];
@@ -81,6 +87,13 @@ bool in_profiling_window(int timestep) {
 void Simulation::calculate() {
     const int startTimeStep = get_checked<int>(system_config, "StartTimeStep");
     const int lastTimestep = get_checked<int>(system_config, "LastTimestep");
+#ifdef BEREN_ENABLE_CUDA
+    const int cudaProfileStart = envOptions::getenvParsed<int>("BEREN_CUDA_PROFILE_START", 0);
+    const int cudaProfileEnd = envOptions::getenvParsed<int>("BEREN_CUDA_PROFILE_END", lastTimestep);
+    if (cudaProfileStart != 0 &&
+        (cudaProfileStart <= startTimeStep || cudaProfileEnd < cudaProfileStart || cudaProfileEnd > lastTimestep))
+        throw std::invalid_argument("The CUDA profile range must be within the simulated time steps");
+#endif
 
     std::cout << "\n=== beren3d ===\n";
     std::cout << "Scheme: " << get_checked<std::string>(system_config, "Scheme") << "\n";
@@ -105,6 +118,10 @@ void Simulation::calculate() {
     // group and is printed at its last step, together with the trace of the group.
     bool treeCollecting = false;
     for (int timestep = startTimeStep + 1; timestep <= lastTimestep; ++timestep) {
+#ifdef BEREN_ENABLE_CUDA
+        if (cudaProfileStart != 0 && timestep == cudaProfileStart)
+            ecsim_cuda::check(cudaProfilerStart(), "start CUDA step profiling");
+#endif
         const bool inTimerWindow = in_profiling_window(timestep);
         timer::profiling_enabled = inTimerWindow;
         if (inTimerWindow && !treeCollecting) {
@@ -113,7 +130,7 @@ void Simulation::calculate() {
         }
         // Production wall time includes preparation, physics and diagnostic I/O.
         // Detailed profile serialization and the timing log message are excluded.
-        const auto step_start = std::chrono::steady_clock::now();
+        const std::chrono::steady_clock::time_point step_start = std::chrono::steady_clock::now();
         logger::set_timestep(timestep);
         timer::commonTimer timerSimLoop("sim loop", timestep);
 
@@ -128,6 +145,10 @@ void Simulation::calculate() {
         const double wall_seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
         LOG_STEP("Step wall time: " << std::setprecision(17) << wall_seconds << " s");
+#ifdef BEREN_ENABLE_CUDA
+        if (cudaProfileStart != 0 && timestep == cudaProfileEnd)
+            ecsim_cuda::check(cudaProfilerStop(), "stop CUDA step profiling");
+#endif
 
         timerSimLoop.finish();
         const bool groupEnds =

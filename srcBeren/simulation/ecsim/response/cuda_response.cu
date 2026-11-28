@@ -114,7 +114,7 @@ __global__ void accumulate_cells(const ParticleResponse* particles, const std::s
 // A warp accumulates one component pair, and each support group has a fixed
 // 8-by-8 output footprint in the 12-by-12 block of that pair.
 __global__ void accumulate_cells_wmma(const ParticleResponse* particles, const std::size_t* offsets,
-                                      SupportLayout layout, CellResponse* blocks) {
+                                      SupportLayout layout, CellResponse* blocks, int* assembly_error) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     namespace wmma = nvcuda::wmma;
     constexpr int warp_size = 32;
@@ -187,7 +187,8 @@ __global__ void accumulate_cells_wmma(const ParticleResponse* particles, const s
     if (row_component == col_component && lane < nodes_per_component)
         blocks[cell].current[row_component][lane] = current;
 #else
-    asm("trap;");
+    if (blockIdx.x == 0 && threadIdx.x == 0)
+        atomicExch(assembly_error, 2);
 #endif
 }
 
@@ -203,7 +204,11 @@ struct StorageView {
 };
 
 __global__ void scatter_cells(const CellResponse* blocks, const Vector3I* cells, SupportLayout layout,
-                              StorageView view) {
+                              StorageView view, bool use_wmma) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    if (use_wmma)
+        return;
+#endif
     __shared__ int unknown[components * nodes_per_component];
     const int lane = threadIdx.x;
     const Vector3I cell = cells[blockIdx.x];
@@ -309,20 +314,28 @@ struct ResponseAssembly::Storage {
           columns(input.nonzeros),
           values(input.nonzeros),
           unknowns(input.storage_count),
-          current(input.current == nullptr ? 0 : input.storage_count),
           outside_pattern(1),
           field(magnetic, input.storage_count, strides),
           layout(support_layout),
           use_wmma(wmma),
-          view{row_offsets.data(), columns.data(),         unknowns.data(),    values.data(),
-               current.data(),     outside_pattern.data(), input.storage_size, strides} {
+          view{row_offsets.data(), columns.data(), unknowns.data(), values.data(), nullptr,
+               outside_pattern.data(), input.storage_size, strides} {
         row_offsets.upload(input.row_offsets);
         columns.upload(input.columns);
         values.upload(input.values);
         unknowns.upload(input.unknowns);
-        current.upload(input.current);
+        reset_current(input.deposit_current);
         const int zero = 0;
         outside_pattern.upload(&zero);
+    }
+
+    void reset_current(bool deposit_current) {
+        view.current = nullptr;
+        if (deposit_current) {
+            current.reserve(unknowns.capacity());
+            current.clear();
+            view.current = current.data();
+        }
     }
 
     int rows;
@@ -364,16 +377,16 @@ ResponseAssembly::ResponseAssembly(const AssemblyInput& input, const SupportLayo
 
 ResponseAssembly::~ResponseAssembly() = default;
 
-void ResponseAssembly::reset(const double* magnetic) {
+void ResponseAssembly::reset(const double* magnetic, bool deposit_current) {
     storage_->values.clear();
-    storage_->current.clear();
+    storage_->reset_current(deposit_current);
     storage_->outside_pattern.clear();
     storage_->field.upload(magnetic);
 }
 
 void ResponseAssembly::add(const ParticleInput* particles, std::size_t particle_count, const std::size_t* offsets,
                            const Vector3I* cells, int cell_count, const ResponseScales& scales) {
-    if (cell_count == 0)
+    if (cell_count == 0 || particle_count == 0)
         return;
     storage_->blocks.reserve(cell_count);
     storage_->particles.reserve(particle_count);
@@ -392,25 +405,29 @@ void ResponseAssembly::add(const ParticleInput* particles, std::size_t particle_
     if (storage_->use_wmma) {
         constexpr int wmma_threads = 32 * components * components;
         accumulate_cells_wmma<<<cell_count, wmma_threads>>>(storage_->prepared.data(), storage_->offsets.data(),
-                                                            storage_->layout, storage_->blocks.data());
+                                                            storage_->layout, storage_->blocks.data(),
+                                                            storage_->outside_pattern.data());
     } else {
         accumulate_cells<<<cell_count, threads_per_cell>>>(storage_->prepared.data(), storage_->offsets.data(),
                                                            storage_->blocks.data());
     }
     check(cudaGetLastError(), "launch CUDA response");
     scatter_cells<<<cell_count, threads_per_cell>>>(storage_->blocks.data(), storage_->cells.data(), storage_->layout,
-                                                    storage_->view);
+                                                    storage_->view, storage_->use_wmma);
     check(cudaGetLastError(), "scatter CUDA response");
 }
 
 void ResponseAssembly::download(double* values, double* current) {
     int outside_pattern = 0;
     storage_->outside_pattern.download(&outside_pattern);
+    if (outside_pattern == 2)
+        throw std::runtime_error("CUDA response binary lacks FP64 WMMA code for the selected device");
     if (outside_pattern != 0)
         throw std::runtime_error("CUDA response entry outside the fixed pattern");
     if (values != nullptr)
         storage_->values.download(values);
-    storage_->current.download(current);
+    if (current != nullptr && storage_->view.current != nullptr)
+        storage_->current.download(current);
 }
 
 void ResponseAssembly::configure_predictor(const char* response_mask, const int* fixed_positions,

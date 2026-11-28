@@ -15,6 +15,14 @@ class ParticlesArray;
 namespace ecsim_response {
 namespace cuda {
 class ResponseAssembly;
+struct HostStencilColumns;
+struct HostResponseSlots;
+
+HostStencilColumns stencil_columns(const Operator& response, const Domain& domain,
+                                   const std::vector<int>& storage_index, const std::vector<char>& regular_rows);
+HostResponseSlots response_slots(const Operator& response, const Domain& domain, const std::array<bool, 3>& periodic,
+                                 const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
+                                 const std::vector<char>& regular_rows);
 }
 // Fixed pattern of the response on field unknowns: every column that one Linear
 // particle couples to a row (offsets per axis [-1,1] for equal components,
