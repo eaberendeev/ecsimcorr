@@ -11,8 +11,16 @@ import math
 import os
 
 
-SCHEMES = ("ecsim", "ecsim_corr", "symplectic")
-TYPES = ("dense", "sparse", "mixed", "cylinder", "cylinder-sparse")
+SCHEMES = ("ecsim", "ecsim_corr", "symplectic", "eccapfim", "drift_kinetic", "hybrid_kinetic")
+# Fully implicit schemes: coupled E, B solve with the mass-matrix preconditioner,
+# inexact orbits and the tolerances of the production mirror runs (docs/eccapfim.md).
+IMPLICIT = ("eccapfim", "drift_kinetic", "hybrid_kinetic")
+ECCAPFIM = {"coupled_fields": True, "preconditioner": "mass_matrix", "coupled_solver": "anderson",
+            "inexact_orbits": 0.1, "coupled_rtol": 1e-6, "accept_rtol": 1e-2}
+TYPES = ("dense", "sparse", "mixed", "cylinder", "cylinder-sparse", "mirror")
+# Strong mirror of the ECCAPFIM measurements: two coils, open faces, a plasma
+# column between the coils; dx = 1, dt = 10, ion mass 100.
+MIRROR_CELLS = (40, 40, 120)
 # Machine class: (cells, threads, minimal physical cores, minimal RAM in GiB); threads=0
 # means all physical cores. socket is one 64-core CPU of a stark node, node is the
 # whole 2 x 64-core, 1 TB node. The socket grid is that of a working run (Glinskij
@@ -60,19 +68,27 @@ def make_config(kind, scheme, cells, ppc, steps, collisions, neutrals, ionizatio
     if any(n < 4 for n in cells) or steps < 2 or (ppc is not None and ppc < 1):
         raise ValueError("need at least 4 cells per axis, steps >= 2 and positive ppc")
     cylinder = kind.startswith("cylinder")
+    mirror = kind == "mirror"
     neutrals = neutrals or ionization
-    if scheme == "symplectic" and (cylinder or collisions or neutrals):
+    if scheme == "symplectic" and (cylinder or mirror or collisions or neutrals):
         raise ValueError("symplectic supports only collisionless periodic boxes")
+    if scheme in IMPLICIT and (collisions or neutrals):
+        raise ValueError(f"{scheme} perf workloads have no collisions or neutrals")
+    if scheme in ("drift_kinetic", "hybrid_kinetic") and not mirror:
+        raise ValueError(f"{scheme} needs the magnetic field of -type mirror")
     if ppc is None:
-        ppc = 2 if kind.endswith("sparse") else 200
+        ppc = 2 if kind.endswith("sparse") else (16 if mirror else 200)
     if kind == "mixed" and ppc < 3:
         raise ValueError("mixed requires ppc >= 3 (two background particles plus core)")
 
-    spacing = 0.5
+    spacing = 1.0 if mirror else 0.5
     lengths = [n * spacing for n in cells]
     center = [length / 2 for length in lengths]
     box = {"type": "rectangle", "center": center, "half_length": center}
     space = box
+    if mirror:
+        space = {"type": "cylinder_z", "center": center,
+                 "radius": 0.2 * min(lengths[:2]), "half_length": lengths[2] / 6}
     if cylinder:
         space = {"type": "cylinder_z", "center": center,
                  "radius": 0.4 * min(lengths[:2]), "half_length": 0.5 * lengths[2]}
@@ -93,25 +109,39 @@ def make_config(kind, scheme, cells, ppc, steps, collisions, neutrals, ionizatio
         return {"Name": name, "Charge": charge, "Mass": mass, "Density": 1.0,
                 "NumPartPerCell": ppc, "distribution": distributions}
 
-    particles = {"particles": [species("Electrons", -1.0, 1.0, 0.1),
-                               species("Ions", 1.0, 1836.0, 0.001)]}
+    if mirror:
+        particles = {"particles": [species("Electrons", -1.0, 1.0, 5.0), species("Ions", 1.0, 100.0, 5.0)]}
+        if scheme == "hybrid_kinetic":
+            particles["particles"][0]["model"] = "drift_kinetic"
+    else:
+        particles = {"particles": [species("Electrons", -1.0, 1.0, 0.1),
+                                   species("Ions", 1.0, 1836.0, 0.001)]}
     if neutrals:
         particles["particles"].append(species("Neutrals", 0.0, 1837.0, 0.001))
     boundaries = [{"periodic": {"face": face}} for face in ("XMIN", "YMIN", "ZMIN")]
     if cylinder:
         boundaries = [{"open": [{"face": face} for face in
                                 ("CYLINDER", "XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX")]}]
+    if mirror:
+        boundaries = [{"open": [{"face": face} for face in ("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX")]}]
     system = {
         "Scheme": scheme, "Dx": spacing, "Dy": spacing, "Dz": spacing,
-        "Dt": 0.25 if scheme == "symplectic" else 1.2,
+        "Dt": 10.0 if mirror else (0.25 if scheme == "symplectic" else 1.2),
         "NumCellsX": cells[0], "NumCellsY": cells[1], "NumCellsZ": cells[2],
         "StartTimeStep": 0, "LastTimestep": steps, "StartFromTime": 0,
-        "n0": 1.e18, "NumPartPerCell": ppc, "k_particles_reservation": -1.0,
+        "n0": 1.e13 if mirror else 1.e18, "NumPartPerCell": ppc, "k_particles_reservation": -1.0,
         "Boundary_conditions": boundaries, "DampingType": "None",
         "DampCellsX_glob": [0, 0], "DampCellsY_glob": [0, 0], "DampCellsZ_glob": [0, 0],
         "Collisions": [], "VerboseStep": True,
         "diagnostics": {"outputs": []},
     }
+    if mirror:
+        # Coil field ~ I / R: the current follows the radius of the 40x40x120 run.
+        radius = 0.6 * min(lengths[:2])
+        system["ExternalFieldB"] = [{"coils": [{"z": z, "R": radius, "I": 41.4 * radius / 24}
+                                               for z in (lengths[2] / 4, 3 * lengths[2] / 4)]}]
+    if scheme in IMPLICIT:
+        system["Eccapfim"] = dict(ECCAPFIM)
     if cylinder:
         system["CylinderDomain"] = {"radius": 0.48 * min(lengths[:2]), "center": center[:2]}
     if collisions:
@@ -149,7 +179,7 @@ def parse_arguments(argv):
     if args.machine == "auto":
         args.machine = detect_machine()
     cells, threads, _, _ = MACHINES[args.machine]
-    args.cells = args.cells or cells
+    args.cells = args.cells or (MIRROR_CELLS if args.type == "mirror" else cells)
     args.threads = args.threads or threads or physical_cores()
     return parser, args
 
