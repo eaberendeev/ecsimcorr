@@ -4,14 +4,15 @@
 #include <random>
 #include <string_view>
 
-#include "simulation/eccapfim/algorithms_eccapfim.h"
-#include "simulation/eccapfim/simulation_eccapfim.h"
 #include "config/boundary_config.h"
 #include "io/field_io.h"
+#include "simulation/eccapfim/algorithms_eccapfim.h"
+#include "simulation/eccapfim/simulation_eccapfim.h"
 #include "test_support.h"
 
 namespace {
 constexpr int Z = static_cast<int>(Axis::Z);
+
 double physical_sum(const Field3d& field, const Domain& domain) {
     const int g = GHOST_CELLS;
     const Vector3I n = domain.num_cells();
@@ -87,7 +88,8 @@ void orbit_invariants() {
         const algorithmsECCAPFIM::OrbitFields gathered =
             algorithmsECCAPFIM::gather_orbit(electric, magnetic, {-0.5, 0.3, 2.7}, {4.5, 7.0, -0.3}, domain);
         check::vector(gathered.electric, Vector3R::Constant(0.3), 2e-15, "constant electric field partition of unity");
-        check::vector(gathered.magnetic, Vector3R::Constant(-0.2), 2e-15, "quadratic magnetic gather partition of unity");
+        check::vector(gathered.magnetic, Vector3R::Constant(-0.2), 2e-15,
+                      "quadratic magnetic gather partition of unity");
 
         // Uniform B gives the analytic Crank-Nicolson Cayley rotation, |v| conserved.
         electric.setZero();
@@ -129,7 +131,8 @@ void orbit_invariants() {
         IndexRange range;
         range.start = Vector3I::Constant(ghost);
         range.end = domain.num_cells() + Vector3I::Constant(ghost);
-        const double kinetic_change = 0.5 * (-0.7 / qm) * (subcycled.velocity.squaredNorm() - initial.velocity.squaredNorm());
+        const double kinetic_change =
+            0.5 * (-0.7 / qm) * (subcycled.velocity.squaredNorm() - initial.velocity.squaredNorm());
         check::near(kinetic_change, dt * dot_product_sum(electric, current, range), 2e-10,
                     "substep particle energy equals full-step current work");
     }
@@ -517,8 +520,7 @@ struct OrbitAccuracyProbe : SimulationEccapfim {
         fieldJ.setZero();
         if (orbit_tolerance_ > 0.0)
             return;
-        for (int i = 0; i < fieldJ.capacity(); i += 3)
-            fieldJ[i] = resolved_current;
+        for (int i = 0; i < fieldJ.capacity(); i += 3) fieldJ[i] = resolved_current;
     }
 };
 
@@ -682,17 +684,21 @@ void cold_plasma() {
 // current response to a unit E at one Yee edge.
 struct MassProbe : SimulationEccapfim {
     using SimulationEccapfim::SimulationEccapfim;
+
     Vector current(const Field3d& electric) {
         evaluate_current(electric + fieldE_external, fieldB + fieldBInit);
         return pack(fieldJ);
     }
+
     void start() {
         kinetic_states_ = save_particles();
     }
+
     Eigen::SparseMatrix<double> mass() {
         rebuild_mass_matrix(fieldB + fieldBInit);
         return mass_only_matrix();
     }
+
     // Solves A x = rhs with the given GMRES preconditioner; returns iterations.
     int solve(YeeStencilMatrix::Preconditioner preconditioner, const Vector& rhs, Vector& x) {
         stencil_operator_.factor(preconditioner);
@@ -700,6 +706,7 @@ struct MassProbe : SimulationEccapfim {
         check::require(stencil_operator_.solve_gmres(rhs, x, 1e-10, 50, 2000, iterations), "mass-matrix GMRES");
         return iterations;
     }
+
     void reset_operator() {
         stencil_operator_.reset();
     }
@@ -711,6 +718,7 @@ struct MassProbe : SimulationEccapfim {
     bool circulant() const {
         return stencil_operator_.supports_circulant();
     }
+
     int dof(int i, int j, int k, int c) const {
         return reduced_dof(i + GHOST_CELLS, j + GHOST_CELLS, k + GHOST_CELLS, c);
     }
@@ -876,6 +884,7 @@ void accept_unconverged_step() {
         sim->finalize();
     }
 }
+
 void external_work() {
     std::unique_ptr<SimulationEccapfim> sim = simulation(settings());
     sim->fieldE_external.data().setConstant(0.07);
@@ -1029,8 +1038,8 @@ void sticky_substeps() {
     first.setZero();
     second.setZero();
     third.setZero();
-    algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, first, qm, charge, dt, domain, 1e-10, 4,
-                                         nullptr, PathPolicy::none(), &events);
+    algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, first, qm, charge, dt, domain, 1e-10, 4, nullptr,
+                                         PathPolicy::none(), &events);
     check::require(events.halvings > 0 && events.level > 0, "four iterations must split the step");
     const int level = events.level;
     const Particle kept = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, second, qm, charge, dt,

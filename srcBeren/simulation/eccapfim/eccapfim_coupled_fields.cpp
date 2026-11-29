@@ -423,8 +423,8 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
         // Confirm the residual and commit the orbits at the configured accuracy.
         // When the adaptive residual stalls, continue with that same accuracy
         // for the rest of the step and discard the old secant pairs.
-        const bool tighten_orbits = orbit_tolerance_ > 0.0 &&
-                                    (stalled_history || nonlinear_residual <= target || outer == coupled_max_outer_);
+        const bool tighten_orbits =
+            orbit_tolerance_ > 0.0 && (stalled_history || nonlinear_residual <= target || outer == coupled_max_outer_);
         if (tighten_orbits) {
             orbit_tolerance_ = 0.0;
             residual = coupled_residual(state);

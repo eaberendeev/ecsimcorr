@@ -1,14 +1,13 @@
 #pragma once
 
-
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 
-#include <nlohmann/json.hpp>
 #include "grid/domain.h"
 #include "grid/grid.h"
 #include "particles/Particle.h"
-#include "utils/containers.h"
 #include "simulation/boundary_conditions.h"
+#include "utils/containers.h"
 
 // ECCAPFIM formulas from vakurshakov/xpic, implemented with Beren3D shapes/buffers.
 // See XPIC_LICENSE and docs/eccapfim.md for provenance and time levels.
@@ -44,6 +43,7 @@ void deposit_charge(Field3d& density, const Vector3R& position, double charge_we
 // Numerical failure data are assembled only on failure; kernels perform no I/O.
 struct ParticleSolveFailure : std::runtime_error {
     nlohmann::json details;
+
     explicit ParticleSolveFailure(nlohmann::json report)
         : std::runtime_error("ECCAPFIM: particle solve did not converge: " + report.at("reason").get<std::string>()),
           details(std::move(report)) {

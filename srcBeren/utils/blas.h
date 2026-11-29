@@ -2,9 +2,8 @@
 
 #include <omp.h>
 
-#include <cassert>
-
 #include <Eigen/Dense>
+#include <cassert>
 
 #include "runtime/profiler.h"
 

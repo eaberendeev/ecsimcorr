@@ -3,7 +3,6 @@
 #include <Eigen/Core>
 #include <Eigen/LU>
 #include <Eigen/SparseCore>
-
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -20,9 +19,11 @@ class BlockJacobi {
     using Scalar = typename MatrixType::Scalar;
     using Vector = Eigen::Matrix<Scalar, Eigen::Dynamic, 1>;
     using StorageIndex = typename Vector::StorageIndex;
+
     enum { ColsAtCompileTime = Eigen::Dynamic, MaxColsAtCompileTime = Eigen::Dynamic };
 
-    BlockJacobi() : m_isInitialized(false) {}
+    BlockJacobi() : m_isInitialized(false) {
+    }
 
     template <typename MatType>
     explicit BlockJacobi(const MatType& mat) : m_isInitialized(false) {
@@ -32,6 +33,7 @@ class BlockJacobi {
     Eigen::Index rows() const {
         return 3 * static_cast<Eigen::Index>(m_inverse.size());
     }
+
     Eigen::Index cols() const {
         return rows();
     }

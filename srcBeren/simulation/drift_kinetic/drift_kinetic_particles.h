@@ -19,7 +19,11 @@ namespace driftKinetic {
 class DriftKineticParticles {
    public:
     DriftKineticParticles(const Domain& domain, std::string name, double charge, double mass, double weight = 1.0)
-        : domain_(domain), name_(std::move(name)), charge_(charge), mass_(mass), weight_(weight),
+        : domain_(domain),
+          name_(std::move(name)),
+          charge_(charge),
+          mass_(mass),
+          weight_(weight),
           cells_(domain.size()) {
         if (!(mass_ > 0.0) || !std::isfinite(mass_))
             throw std::invalid_argument("drift-kinetic species requires positive finite mass");
@@ -49,18 +53,23 @@ class DriftKineticParticles {
     const std::string& name() const {
         return name_;
     }
+
     double charge() const {
         return charge_;
     }
+
     double mass() const {
         return mass_;
     }
+
     double weight() const {
         return weight_;
     }
+
     bool is_neutral() const {
         return charge_ == 0.0;
     }
+
     const Domain& domain() const {
         return domain_;
     }
@@ -68,15 +77,19 @@ class DriftKineticParticles {
     int size() const {
         return cells_.capacity();
     }
+
     std::vector<GuidingCenter>& operator()(int cell) {
         return cells_(cell);
     }
+
     const std::vector<GuidingCenter>& operator()(int cell) const {
         return cells_(cell);
     }
+
     std::vector<GuidingCenter>& operator()(int i, int j, int k) {
         return cells_(i, j, k);
     }
+
     const std::vector<GuidingCenter>& operator()(int i, int j, int k) const {
         return cells_(i, j, k);
     }

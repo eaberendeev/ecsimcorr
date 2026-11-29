@@ -146,26 +146,23 @@ Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentB
                 // Esirkepov transverse factors with a linear longitudinal
                 // factor at the midpoint: quadratic charge -> edge current.
                 if (n < 2)
-                    weights(n, m, k, X) = midpoint_shape(n, Axis::X) *
-                                          (end_shape(m, Axis::Y) *
-                                               (2 * end_shape(k, Axis::Z) + start_shape(k, Axis::Z)) +
-                                           start_shape(m, Axis::Y) *
-                                               (2 * start_shape(k, Axis::Z) + end_shape(k, Axis::Z))) /
-                                          6;
+                    weights(n, m, k, X) =
+                        midpoint_shape(n, Axis::X) *
+                        (end_shape(m, Axis::Y) * (2 * end_shape(k, Axis::Z) + start_shape(k, Axis::Z)) +
+                         start_shape(m, Axis::Y) * (2 * start_shape(k, Axis::Z) + end_shape(k, Axis::Z))) /
+                        6;
                 if (m < 2)
-                    weights(n, m, k, Y) = midpoint_shape(m, Axis::Y) *
-                                          (end_shape(n, Axis::X) *
-                                               (2 * end_shape(k, Axis::Z) + start_shape(k, Axis::Z)) +
-                                           start_shape(n, Axis::X) *
-                                               (2 * start_shape(k, Axis::Z) + end_shape(k, Axis::Z))) /
-                                          6;
+                    weights(n, m, k, Y) =
+                        midpoint_shape(m, Axis::Y) *
+                        (end_shape(n, Axis::X) * (2 * end_shape(k, Axis::Z) + start_shape(k, Axis::Z)) +
+                         start_shape(n, Axis::X) * (2 * start_shape(k, Axis::Z) + end_shape(k, Axis::Z))) /
+                        6;
                 if (k < 2)
-                    weights(n, m, k, Z) = midpoint_shape(k, Axis::Z) *
-                                          (end_shape(n, Axis::X) *
-                                               (2 * end_shape(m, Axis::Y) + start_shape(m, Axis::Y)) +
-                                           start_shape(n, Axis::X) *
-                                               (2 * start_shape(m, Axis::Y) + end_shape(m, Axis::Y))) /
-                                          6;
+                    weights(n, m, k, Z) =
+                        midpoint_shape(k, Axis::Z) *
+                        (end_shape(n, Axis::X) * (2 * end_shape(m, Axis::Y) + start_shape(m, Axis::Y)) +
+                         start_shape(n, Axis::X) * (2 * start_shape(m, Axis::Y) + end_shape(m, Axis::Y))) /
+                        6;
             }
     return start_shape.origin;
 }
@@ -284,11 +281,13 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
     Particle start = initial, end = initial;
     double remaining = dt;
     int substeps = 0;
+
     struct Retry {
         double tau, position_error, velocity_residual, wall_fraction;
         int iterations;
         bool position_converged;
     };
+
     std::array<Retry, 60> retries;
     int retry_count = 0;
     OrbitFields last_fields;

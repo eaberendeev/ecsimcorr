@@ -397,6 +397,7 @@ void injection_loss_emission_and_diagnostic_lifetime(const std::string& scheme, 
     check::require(product.step_state.boundary.empty(), "new step resets old emission events");
     simulation->finalize();
 }
+
 void small_periodic_energy() {
     for (int cells : {1, 2}) {
         nlohmann::json cfg = settings("ecsim_corr");
@@ -466,7 +467,6 @@ int main() {
         }
         check::scenario("Corr velocity correction: electric work, invalid energy and unchanged failed state",
                         velocity_correction_adds_current_work_and_rejects_invalid_energy);
-        check::scenario("ECSIM-Corr: energy and Gauss law across one/two periodic Z cells",
-                        small_periodic_energy);
+        check::scenario("ECSIM-Corr: energy and Gauss law across one/two periodic Z cells", small_periodic_energy);
     });
 }

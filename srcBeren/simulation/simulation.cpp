@@ -27,11 +27,11 @@
 #include "runtime/env_options.h"
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
+#include "simulation/drift_kinetic/simulation_drift_kinetic.h"
+#include "simulation/eccapfim/simulation_eccapfim.h"
 #include "simulation/ecsim/simulation_ecsim.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
 #include "simulation/symplectic/simulation_symplectic.h"
-#include "simulation/drift_kinetic/simulation_drift_kinetic.h"
-#include "simulation/eccapfim/simulation_eccapfim.h"
 #include "utils/containers.h"
 #include "utils/util.h"
 

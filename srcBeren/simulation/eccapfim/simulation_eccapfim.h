@@ -202,7 +202,7 @@ class SimulationEccapfim : public Simulation {
     // orbits. 0 (default): always the configured tolerances.
     double inexact_orbits_ = 0.0;
     double orbit_tolerance_floor_ = 0.0;   // smallest configured orbit tolerance
-    double orbit_tolerance_ = 0.0;   // of the next evaluation; 0: configured
+    double orbit_tolerance_ = 0.0;         // of the next evaluation; 0: configured
     void set_orbit_tolerance(double relative_residual, double contraction);
 
     // ---- Mass matrix (eccapfim_mass_matrix.cpp) -----------------------------
@@ -240,8 +240,8 @@ class SimulationEccapfim : public Simulation {
     bool mass_matrix_every_iteration_ = false;
     bool mass_matrix_check_ = false;
     double mass_matrix_check_epsilon_ = 1e-7;   // relative difference step of the check
-    bool mass_matrix_at_end_ = false;   // xpic: latest end position; default: orbit midpoint
-    bool mass_matrix_lu_ = false;       // sparse LU instead of GMRES
+    bool mass_matrix_at_end_ = false;           // xpic: latest end position; default: orbit midpoint
+    bool mass_matrix_lu_ = false;               // sparse LU instead of GMRES
     std::string mass_preconditioner_name_ = "auto";
     YeeStencilMatrix::Preconditioner mass_preconditioner_kind_ = YeeStencilMatrix::Preconditioner::BlockJacobi;
     double mass_matrix_tolerance_ = 1e-2;

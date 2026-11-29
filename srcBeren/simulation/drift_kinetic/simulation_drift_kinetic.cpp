@@ -527,8 +527,8 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
             Vector3R cached_start(0, 0, 0), cached_field(0, 0, 0);
             double cached_theta = -1.0;
             const Vector3R* step_start_field = nullptr;
-            const driftKinetic::IntervalFieldFunction fields = [&](const Vector3R& a, const Vector3R& end,
-                                                                  double theta0, double theta1) -> driftKinetic::Fields {
+            const driftKinetic::IntervalFieldFunction fields =
+                [&](const Vector3R& a, const Vector3R& end, double theta0, double theta1) -> driftKinetic::Fields {
                 // A trial end past an open wall is evaluated at the wall: the stencil
                 // stays in storage, and such orbits are cut at the wall anyway.
                 Vector3R b = end;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Eigen/Core>
+#include <Eigen/LU>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -7,9 +9,6 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
-
-#include <Eigen/Core>
-#include <Eigen/LU>
 
 #include "core/vector3.h"
 

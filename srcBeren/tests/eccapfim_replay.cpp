@@ -2,8 +2,8 @@
 #include <fstream>
 #include <iostream>
 
-#include "simulation/eccapfim/algorithms_eccapfim.h"
 #include "io/field_io.h"
+#include "simulation/eccapfim/algorithms_eccapfim.h"
 #include "simulation/simulation.h"
 
 // Replay a single trial orbit with the exact total Lorentz fields from a
