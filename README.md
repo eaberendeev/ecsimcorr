@@ -276,7 +276,7 @@ Configure simulation parameters by editing **`gen_config.py`** directly. This fi
 | `Dt`, `MaxTime`, `Tau` | Time step, duration, injection timescale |
 | `Scheme_name` | `"ecsim"` or `"ecsim_corr"` |
 | `CorrectorPasses` | `ecsim_corr` only: extra velocity pushes per step (default `0`). Use `1` when `Omega_e * Dt > 0.3`; see [the wave tests](tests/integration/wave_cases/README.md) |
-| `ResponseSolverTolerance` | Relative tolerance of the ECSIM-Corr predictor and response solves inside `CorrectorPasses` (default `1e-10`). Set `1e-2` to use inexact response solves. The endpoint solve continues to use `1e-10`. |
+| `ResponseSolverTolerance` | Relative tolerance of the ECSIM-Corr predictor, `QuadraticPointPredictor` and response solves inside `CorrectorPasses` (default `1e-10`). Set `1e-2` to use inexact response solves. The endpoint solve continues to use `1e-10`. |
 | `EnergyCorrection` | ECSIM-Corr JSON option. `global` is the default. Experimental `local` uses each particle’s trajectory work. |
 | `Boundary_conditions` | Open, periodic, reflecting, secondary emission |
 | `ExternalFieldB` | Uniform B-field + coil configuration |

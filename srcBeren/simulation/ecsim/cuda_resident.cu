@@ -2489,7 +2489,7 @@ struct ResidentState::Storage {
         profile.end();
         profile.begin(ResidentStage::quadratic_solve);
         pass_delta.clear();
-        predictor->solve_device(pass_rhs.data(), pass_delta.data(), SLE_SOLVER_MAX_ITERATIONS, SLE_SOLVER_TOLERANCE,
+        predictor->solve_device(pass_rhs.data(), pass_delta.data(), SLE_SOLVER_MAX_ITERATIONS, response_tolerance,
                                 iterations);
         add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), pass_delta.data(),
                                                    electric_scale.data(), ep.data());

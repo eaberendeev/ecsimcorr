@@ -211,7 +211,7 @@ void SimulationEcsimCorr::refine_quadratic_point_predictor(const Operator& matri
     Field3d zero = rhs;
     zero.setZero();
     Field3d update = zero;
-    const double error = solve_linear_system<BicgstabSolver<Field3d>>(matrix, rhs, update, zero);
+    const double error = solve_linear_system<BicgstabSolver<Field3d>>(matrix, rhs, update, zero, response_tolerance_);
     Field3d correction(domain.size(), 3);
     field_system.prolong(update, correction);
     fieldEp += correction;

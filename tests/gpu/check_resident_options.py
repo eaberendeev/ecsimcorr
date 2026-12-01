@@ -257,7 +257,7 @@ def compare_open_cylinder(binary, output, mixed, passes, long_drift=False, quadr
     print(f"ecsim_corr/{case}-passes{passes}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
-def canon_configuration():
+def canon_configuration(tolerance=None):
     """A small Canon trap: open cylinder, two coils, injected plasma, er0 plateau on both ends,
     the quadratic point predictor and the global energy correction of the production runs."""
     system, particles = configuration("ecsim_corr", "smoke", "magnetized")
@@ -271,6 +271,8 @@ def canon_configuration():
                                              {"z": centre_z + 13.0, "R": 11, "I": 2}]}],
                   Boundary_conditions=[{"open": [{"face": "CYLINDER"}]},
                                        {"er0": dict(plateau, face="ZMIN")}, {"er0": dict(plateau, face="ZMAX")}])
+    if tolerance is not None:
+        system["ResponseSolverTolerance"] = tolerance
     for axis, count in zip("XYZ", cells):
         system["NumCells" + axis] = count
     system["diagnostics"]["outputs"].extend([
@@ -287,8 +289,8 @@ def canon_configuration():
     return system, particles
 
 
-def compare_canon(binary, output, mixed):
-    system, particles = canon_configuration()
+def compare_canon(binary, output, mixed, tolerance=None):
+    system, particles = canon_configuration(tolerance)
     rows = compare_runs(binary, output, system, particles, mixed)
     cpu_boundary = boundary_rows(output / "cpu")
     cuda_boundary = boundary_rows(output / "cuda")
@@ -298,7 +300,8 @@ def compare_canon(binary, output, mixed):
                 raise ValueError(f"{key}: CPU {value}, GPU {cuda_step[key]}")
     if not any(row.get("energyWallTransfer", 0.0) != 0.0 for row in rows):
         print("ecsim_corr/canon: note, no wall transfer in this window", flush=True)
-    print(f"ecsim_corr/canon-quadratic-er0-plateau/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+    label = "" if tolerance is None else f"-tolerance{tolerance:g}"
+    print(f"ecsim_corr/canon-quadratic-er0-plateau{label}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
 if __name__ == "__main__":
@@ -315,6 +318,7 @@ if __name__ == "__main__":
             compare_open_cylinder(args.binary.resolve(), args.output / f"cylinder-quadratic-{mixed}", mixed, 0,
                                   quadratic=True)
             compare_canon(args.binary.resolve(), args.output / f"canon-{mixed}", mixed)
+            compare_canon(args.binary.resolve(), args.output / f"canon-tol-{mixed}", mixed, 1e-8)
         sys.exit(0)
     if not args.periodic_only:
         for mixed in (False, True):
