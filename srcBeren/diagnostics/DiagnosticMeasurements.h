@@ -17,6 +17,15 @@ class IDiagnosticOutput;
 
 // Endpoint fields and particles after collision_step. Density is sampled on
 // request; the deposited current retains its scheme-defined temporal level.
+// Particle moments computed where the particles live (resident CUDA), so the
+// host needs no particle snapshot for them. Density: q mpw S per storage node,
+// before the density boundary condition. Second moments: the six raw moments
+// per node (Field3d with six components), complete on the given planes.
+struct DeviceParticleMoments {
+    std::function<void(const std::string&, Field3d&)> density;
+    std::function<void(const std::string&, const SliceIndices&, Field3d&)> second_moments;
+};
+
 struct DiagnosticSources {
     const Domain& domain;
     const Species& species;
@@ -26,6 +35,7 @@ struct DiagnosticSources {
     const Field3d& external_magnetic;
     const BoundaryConditionHandler& boundaries;
     ShapeType density_shape = SHAPE;
+    const DeviceParticleMoments* device_moments = nullptr;
 };
 
 enum class TotalGridQuantity { ChargeDensity, Current };
@@ -79,6 +89,8 @@ class DiagnosticMeasurements {
     std::map<std::string, FieldSlices> density_slices_;
     std::array<FieldSlices, 2> totals_;
     std::map<Point, ProbeSample> probes_;
+    // Charge density from the device moments, with the density condition, kept for reuse.
+    const Field3d& device_density(const std::string& species);
     void require_requests_open() const;
     void require_ready() const;
 };

@@ -99,6 +99,7 @@ class SimulationEcsimBase : public Simulation {
     std::shared_ptr<ecsim_cuda::FieldSolver> cuda_predictor_;
     std::shared_ptr<ecsim_cuda::ResidentState> resident_state_;
     std::vector<ParticlesArray*> resident_species_;
+    int resident_species_index(const std::string& name) const;
     const ResidentParticleSnapshots particle_snapshots_;
     std::map<std::string, ParticleMoments> resident_moments_;
     void synchronize_resident_particles();

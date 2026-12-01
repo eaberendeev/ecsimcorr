@@ -332,6 +332,58 @@ __global__ void deposit_charge(ParticleView particles, int count, ResidentGrid g
             }
 }
 
+// Planes of the diagnostic second moments (storage node index along `axis`).
+struct MomentPlanes {
+    static constexpr int capacity = 16;
+    int count;
+    int axis[capacity];
+    int position[capacity];
+};
+
+// deposit_second_moments_on_planes of the host: m mpw v_a v_b (rr, pp, zz, rp, rz, zp) with the
+// linear node shape, from the particles whose shape reaches a requested plane. Nodes off the
+// planes receive partial sums and are not read.
+__global__ void deposit_second_moments(ParticleView particles, int count, ResidentGrid grid, double weight,
+                                       Vector3R center, MomentPlanes planes, double* moments) {
+    const int i = thread_index();
+    if (i >= count || particles.removed(i))
+        return;
+    const Vector3R position = particles.position(i);
+    const Vector3R coord = normalized(position, grid);
+    const Vector3I origin = cell_origin(coord);
+    bool near = false;
+    for (int plane = 0; plane < planes.count; ++plane) {
+        const int offset = planes.position[plane] - (origin[planes.axis[plane]] + GHOST_CELLS);
+        near |= offset == 0 || offset == 1;
+    }
+    if (!near)
+        return;
+    const Vector3R velocity = particles.velocity(i);
+    const double x = position[0] - center[0], y = position[1] - center[1];
+    const double radius2 = x * x + y * y;
+    Vector3R v = velocity;
+    if (radius2 != 0.0) {
+        const double inverse = 1.0 / sqrt(radius2);
+        v = Vector3R((x * velocity[0] + y * velocity[1]) * inverse, (-y * velocity[0] + x * velocity[1]) * inverse,
+                     velocity[2]);
+    }
+    const double moment[6] = {v[0] * v[0], v[1] * v[1], v[2] * v[2], v[0] * v[1], v[0] * v[2], v[2] * v[1]};
+    for (int n = 0; n < 8; ++n) {
+        const int offsets[3] = {(n >> 2) & 1, (n >> 1) & 1, n & 1};
+        double w = weight;
+        Vector3I node;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double fraction = coord[axis] - origin[axis];
+            w *= offsets[axis] ? fraction : 1.0 - fraction;
+            node[axis] = origin[axis] + GHOST_CELLS + offsets[axis];
+        }
+        if (w == 0.0)
+            continue;
+        const int index = node.dot(grid.strides) / components;
+        for (int c = 0; c < 6; ++c) atomicAdd(moments + std::size_t(index) * 6 + c, w * moment[c]);
+    }
+}
+
 // The CPU diagnostic includes periodic aliases and all halo rows.
 struct ContinuityReduction {
     double square_sum;
@@ -2661,6 +2713,8 @@ struct ResidentState::Storage {
     DeviceBuffer<double> trial_total, pass_rhs, pass_delta;
     DeviceBuffer<int> divergence_offsets, divergence_columns;
     DeviceBuffer<double> divergence_values, density_scale, charge_before, charge_after;
+    // Density and second moments of one species for host diagnostics.
+    DeviceBuffer<double> diagnostic;
     DeviceBuffer<ContinuityReduction> continuity_result;
     DeviceBuffer<unsigned char> curl_e_flags, curl_b_flags, identity_rows;
     const BinGrid bins;
@@ -2959,6 +3013,42 @@ void ResidentState::download_current(int species, double* current) {
                                                        sp.current.data(), s.combined_e.data());
     check(cudaGetLastError(), "snapshot resident CUDA deposited current");
     s.combined_e.download(current);
+}
+
+void ResidentState::download_density(int species, double* density) {
+    Storage& s = *state_;
+    const DeviceSpecies& sp = *s.species.at(species);
+    const std::size_t nodes = std::size_t(s.field_count) / components;
+    s.diagnostic.reserve(6 * nodes);
+    s.diagnostic.clear();
+    if (sp.macro_charge != 0.0 && sp.stored != 0)
+        deposit_charge<<<blocks(sp.stored), threads>>>(sp.view(), sp.stored, s.grid, s.periods, sp.macro_charge,
+                                                       s.diagnostic.data());
+    check(cudaGetLastError(), "deposit resident CUDA diagnostic density");
+    s.diagnostic.download(density, nodes);
+}
+
+void ResidentState::download_second_moments(int species, const std::vector<int>& axes, const std::vector<int>& positions,
+                                            const Vector3R& center, double* moments) {
+    Storage& s = *state_;
+    const DeviceSpecies& sp = *s.species.at(species);
+    MomentPlanes planes{};
+    if (axes.size() != positions.size() || axes.size() > std::size_t(MomentPlanes::capacity))
+        throw std::invalid_argument("Resident CUDA second moments support at most 16 planes");
+    planes.count = static_cast<int>(axes.size());
+    for (int i = 0; i < planes.count; ++i) {
+        planes.axis[i] = axes[i];
+        planes.position[i] = positions[i];
+    }
+    const std::size_t entries = 6 * (std::size_t(s.field_count) / components);
+    s.diagnostic.reserve(entries);
+    s.diagnostic.clear();
+    if (sp.charge_to_mass != 0.0 && sp.stored != 0)
+        deposit_second_moments<<<blocks(sp.stored), threads>>>(sp.view(), sp.stored, s.grid,
+                                                               sp.macro_charge / sp.charge_to_mass, center, planes,
+                                                               s.diagnostic.data());
+    check(cudaGetLastError(), "deposit resident CUDA second moments");
+    s.diagnostic.download(moments, entries);
 }
 
 Vector3R ResidentState::kinetic_components(int species) const {

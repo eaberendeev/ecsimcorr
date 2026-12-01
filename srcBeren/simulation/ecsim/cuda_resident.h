@@ -133,6 +133,13 @@ class ResidentState {
     void download_energy_response(double* field);
     void download_particles(int species, ResidentParticle* particles) const;
     void download_current(int species, double* current);
+    // Diagnostic deposits on the device, without the particle snapshot: the quadratic charge density
+    // q mpw S (one value per storage node, no boundary condition) and the six raw second moments
+    // m mpw v_a v_b in cylindrical components about `center` (six values per node), complete on
+    // the requested planes (axis, storage node index).
+    void download_density(int species, double* density);
+    void download_second_moments(int species, const std::vector<int>& axes, const std::vector<int>& positions,
+                                 const Vector3R& center, double* moments);
     Vector3R kinetic_components(int species) const;
     int particle_count(int species) const;
     ResidentWallEvents wall_events(int species) const;

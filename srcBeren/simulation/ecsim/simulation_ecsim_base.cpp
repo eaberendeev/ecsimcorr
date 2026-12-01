@@ -609,10 +609,37 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     std::function<void()> synchronize_particles;
     if (resident_state_ && particle_snapshots_ == ResidentParticleSnapshots::OnDemand)
         synchronize_particles = std::bind_front(&SimulationEcsimBase::synchronize_resident_particles, this);
-    write_diagnostics(
-        timestep, *diagnostic_ptr_,
-        {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
-        outputs_, synchronize_particles);
+    DiagnosticSources sources{domain,     species,          fieldEn,    fieldBn,
+                              fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()};
+    // The device deposits the quadratic charge shape; other density shapes use the particle snapshot.
+    DeviceParticleMoments device_moments;
+#ifdef BEREN_ENABLE_CUDA
+    if (resident_state_ && diagnostic_density_shape() == ShapeType::Quadratic) {
+        device_moments.density = [this](const std::string& name, Field3d& density) {
+            resident_state_->download_density(resident_species_index(name), density.data().data());
+        };
+        device_moments.second_moments = [this](const std::string& name, const SliceIndices& planes,
+                                               Field3d& moments) {
+            std::vector<int> axes, positions;
+            for (int axis = 0; axis < 3; ++axis)
+                for (int position : planes[axis]) {
+                    axes.push_back(axis);
+                    positions.push_back(position);
+                }
+            resident_state_->download_second_moments(resident_species_index(name), axes, positions,
+                                                     domain.cylindrical_axis(), moments.data().data());
+        };
+        sources.device_moments = &device_moments;
+    }
+#endif
+    write_diagnostics(timestep, *diagnostic_ptr_, sources, outputs_, synchronize_particles);
+}
+
+int SimulationEcsimBase::resident_species_index(const std::string& name) const {
+    for (int i = 0; i < std::ssize(resident_species_); ++i)
+        if (resident_species_[i]->name() == name)
+            return i;
+    throw std::invalid_argument("Resident CUDA has no species " + name);
 }
 
 void SimulationEcsimBase::initialize_diagnostic_outputs() {

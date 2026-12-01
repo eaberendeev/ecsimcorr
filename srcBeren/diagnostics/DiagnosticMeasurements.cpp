@@ -141,22 +141,39 @@ void DiagnosticMeasurements::request_particle_snapshot() {
 }
 
 bool DiagnosticMeasurements::requires_particle_snapshot() const {
-    return snapshot_requested_ || !density_requests_.empty() || !spectrum_requests_.empty() || !moment_requests_.empty();
+    if (sources_.device_moments != nullptr)
+        return snapshot_requested_ || !spectrum_requests_.empty();
+    return snapshot_requested_ || !density_requests_.empty() || !density_plane_requests_.empty() ||
+           !spectrum_requests_.empty() || !moment_requests_.empty();
+}
+
+const Field3d& DiagnosticMeasurements::device_density(const std::string& name) {
+    const std::map<std::string, Field3d>::const_iterator found = densities_.find(name);
+    if (found != densities_.end())
+        return found->second;
+    Field3d density(sources_.domain.size(), 1);
+    sources_.device_moments->density(name, density);
+    sources_.boundaries.apply_to_fields(density, FieldType::DENSITY, sources_.domain);
+    return densities_.emplace(name, std::move(density)).first->second;
 }
 
 void DiagnosticMeasurements::calculate() {
     RECORD_TIMER;
     if (ready_)
         return;
+    const bool device = sources_.device_moments != nullptr;
     for (const auto& name : density_requests_)
-        densities_.emplace(name, measure_density(*sources_.species.at(name), sources_.domain, sources_.boundaries,
-                                                 sources_.density_shape));
+        if (device)
+            device_density(name);
+        else
+            densities_.emplace(name, measure_density(*sources_.species.at(name), sources_.domain,
+                                                     sources_.boundaries, sources_.density_shape));
     for (const std::pair<const std::string, SliceIndices>& request : density_plane_requests_) {
         const std::string& name = request.first;
         FieldSlices& slices = density_slices_[name];
         slices = make_field_slices(sources_.domain.size(), 1, request.second);
-        if (densities_.contains(name))
-            add_field_to_slices(slices, densities_.at(name));
+        if (densities_.contains(name) || device)
+            add_field_to_slices(slices, device ? device_density(name) : densities_.at(name));
         else
             add_field_to_slices(
                 slices, measure_density_on_planes(*sources_.species.at(name), sources_.domain, sources_.boundaries,
@@ -168,7 +185,16 @@ void DiagnosticMeasurements::calculate() {
         if (species.is_neutral() || !has_planes(planes))
             continue;
         for (FieldSlices& component : result) component = make_field_slices(sources_.domain.size(), 1, planes);
-        deposit_second_moments_on_planes(species, result);
+        if (!device) {
+            deposit_second_moments_on_planes(species, result);
+            continue;
+        }
+        Field3d moments(sources_.domain.size(), 6), component(sources_.domain.size(), 1);
+        sources_.device_moments->second_moments(name, planes, moments);
+        for (int c = 0; c < 6; ++c) {
+            for (int i = 0; i < component.capacity(); ++i) component[i] = moments[6 * i + c];
+            add_field_to_slices(result[c], component);
+        }
     }
     for (const auto& name : spectrum_requests_)
         spectra_.emplace(name, sources_.species.at(name)->calculate_energy_spectrum());
