@@ -348,6 +348,7 @@ def main():
     parser.add_argument("--steps", type=int)
     parser.add_argument("--dt", type=float, default=0.1)
     parser.add_argument("--mixed-precision", action="store_true")
+    parser.add_argument("--response-solver-tolerance", type=float, help="override the ECSIM-Corr predictor tolerance")
     parser.add_argument("--energy-tol", type=float, default=1e-8)
     parser.add_argument("--continuity-tol", type=float, default=1e-10)
     parser.add_argument("--symplectic-energy-tol", type=float, default=1e-3)
@@ -375,6 +376,8 @@ def main():
         parser.error("binary must be an executable file")
     cells, npc, steps = PROFILES[args.profile]
     PROFILES["requested"] = (tuple(args.cells or cells), args.npc or npc, args.steps or steps)
+    if args.response_solver_tolerance is not None and not 0 < args.response_solver_tolerance < 1:
+        parser.error("--response-solver-tolerance must lie in (0, 1)")
     cases = ["periodic", "magnetized", "two_species"] if args.case == "all" else [args.case]
     if args.output:
         args.output = args.output.resolve()
@@ -396,6 +399,8 @@ def main():
             for scheme in args.schemes:
                 system, particles = configuration(scheme, "requested", case)
                 system["Dt"] = args.dt
+                if scheme == "ecsim_corr" and args.response_solver_tolerance is not None:
+                    system["ResponseSolverTolerance"] = args.response_solver_tolerance
                 input_id = reference_input(system, particles, args.mixed_precision, args.threads)
                 needs_state = bool(args.save_reference or args.reference)
                 if needs_state:

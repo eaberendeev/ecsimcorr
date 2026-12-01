@@ -165,6 +165,8 @@ BEREN_PROFILE_TOOL=none BEREN_PROFILE_WORKLOAD=dense BEREN_PROFILE_BACKENDS='res
 BEREN_PROFILE_TOOL=none BEREN_PROFILE_BACKENDS='resident-host-bicgstab resident-batched resident' sbatch tests/gpu/profile_stark9.slurm
 ```
 
+The profiling workload defaults to an open cylinder. Set
+`BEREN_PROFILE_WORKLOAD=cylinder-sparse` to use two particles per cell.
 Use `BEREN_PROFILE_CELLS` (default `24 24 24`), `BEREN_PROFILE_PPC`,
 `BEREN_PROFILE_STEPS`, `BEREN_CUDA_PROFILE_START` and `BEREN_CUDA_PROFILE_END`
 to set the workload and capture window. `BEREN_PROFILE_BACKENDS` accepts a
@@ -173,7 +175,8 @@ and the solver controls `resident-host-bicgstab resident-batched`. The
 `resident-csr` run uses the same coefficients and physics with a CSR predictor
 matrix instead of the slot-major stencil.
 
-The resident backend needs FP64 Tensor Cores (compute capability 8.0 or newer).
+The resident backend uses FP64 Tensor Cores on compute capability 8.0 and
+later and warp-level emulation on older devices.
 Each step it sorts every species by storage cell and linear-support octant
 (struct of arrays, one plane per coordinate), so all particle kernels read
 contiguous memory. The velocity correction of ECSIM-Corr is applied while the
@@ -216,8 +219,10 @@ the boolean overrides are `BEREN_CUDA_RESPONSE`, `BEREN_CUDA_PARTICLE_PUSH`,
 
 Set `BEREN_ECSIM_RESIDENT=1` to keep the evolving particle populations, fields,
 currents and sparse operators on the GPU between time steps. This mode supports
-both schemes with rectangular domains, periodic axes, planar open boundaries,
-electron reflection, and the `er0` overwrite and solve modes. Prescribed
+both schemes in rectangular domains and in cylinders with open transverse
+boundaries. It supports periodic axes in the rectangular domain, axial
+electron reflection and the `er0` overwrite and solve modes. ECSIM-Corr tracks
+the energy carried out by particles and the work of the absorption tail. Prescribed
 electromagnetic fields, damping, particle injection and checkpoint/restart are
 supported in these domains. Particle sources
 generate particles on the host and upload the accepted additions to the
@@ -227,14 +232,35 @@ norms. Both schemes measure kinetic energy on the GPU. ECSIM deposits its
 diagnostic point current there, while ECSIM-Corr keeps its path current.
 The executable downloads full particle snapshots on steps that request density,
 pressure, energy spectra or recovery. The fields and currents that host
-diagnostics use are copied each step. Cylindrical boundaries, secondary emission
-and collisions use the hybrid mode.
+diagnostics use are copied each step. Secondary emission and collisions use
+the hybrid mode.
 
 The resident predictor stores its coefficients slot-major (slot s of row r at
 s * rows + r), so one thread per row reads every slot coalesced. Regular rows
 share neighbor offsets; rows that differ, including periodic seams, keep
 explicit columns. `BEREN_CUDA_RESIDENT_PREDICTOR_CSR=1` selects a CSR matrix
 for comparison.
+
+For ECSIM-Corr, set `BEREN_CUDA_FP32_RESPONSE=1` to store only the response
+in FP32 and apply the fixed Maxwell operator with Yee differences. In open
+geometries the response omits rows zeroed by the boundary mask. Assembly uses
+FP64 MMA and the solver checks the residual in FP64.
+`BEREN_CUDA_MATRIX_FREE_OPEN_CORRECTOR=1` uses Yee differences for the open-domain
+endpoint solve with BiCGStab, including prescribed electric rows.
+`BEREN_CUDA_FFT_CORRECTOR=1` enables the spectral endpoint solve when cuFFT
+is built in and the compact layout contains all periodic field components.
+`BEREN_CUDA_CHEBYSHEV_CORRECTOR=1` selects matrix-free iteration for periodic
+grids with a bounded polynomial degree. The endpoint solve in both cases
+uses the FP64 residual tolerance. `BEREN_CUDA_OVERLAP_RHS=1` overlaps the
+old-field terms with particle work.
+
+Set `BEREN_CUDA_PROFILE_STAGES=1` to log CUDA event intervals, iteration counts,
+particle counts and total GPU memory in use. The profiler adds NVTX ranges
+when the toolkit provides the headers. Use
+`tests/gpu/benchmark_resident.py` inside one Slurm allocation to alternate
+the baseline and candidate binaries on the same input. Use `--config-dir`
+with the two JSON files of a trap or generate a cylindrical workload with
+`--workload cylinder` or `--workload cylinder-sparse`.
 
 ## Configuration
 
@@ -250,6 +276,7 @@ Configure simulation parameters by editing **`gen_config.py`** directly. This fi
 | `Dt`, `MaxTime`, `Tau` | Time step, duration, injection timescale |
 | `Scheme_name` | `"ecsim"` or `"ecsim_corr"` |
 | `CorrectorPasses` | `ecsim_corr` only: extra velocity pushes per step (default `0`). Use `1` when `Omega_e * Dt > 0.3`; see [the wave tests](tests/integration/wave_cases/README.md) |
+| `ResponseSolverTolerance` | Relative tolerance of the ECSIM-Corr predictor and response solves inside `CorrectorPasses` (default `1e-10`). Set `1e-2` to use inexact response solves. The endpoint solve continues to use `1e-10`. |
 | `EnergyCorrection` | ECSIM-Corr JSON option. `global` is the default. Experimental `local` uses each particle’s trajectory work. |
 | `Boundary_conditions` | Open, periodic, reflecting, secondary emission |
 | `ExternalFieldB` | Uniform B-field + coil configuration |

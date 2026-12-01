@@ -42,7 +42,7 @@ class SimulationEcsimBase : public Simulation {
     void finalize() override;
     // Returns I-M+L of the solve, valid until the next predictor assembly: the Corr passes solve with it again.
     const Operator& predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
-                                           Field3d& J);
+                                           Field3d& J, double tolerance = SLE_SOLVER_TOLERANCE);
 
     // Response L of the charged species and their predicted current, added to fieldJp.
     void assembleLmat2(double dt);
@@ -66,12 +66,15 @@ class SimulationEcsimBase : public Simulation {
     double dampingEnergy_ = 0;
 
    protected:
-    bool resident_step(bool correction, int corrector_passes = 0, ChargeContinuityResidual* continuity = nullptr);
+    bool resident_step(bool correction, int corrector_passes = 0, ChargeContinuityResidual* continuity = nullptr,
+                       double response_tolerance = SLE_SOLVER_TOLERANCE, double* wall_work = nullptr);
     bool download_resident_energy_response(Field3d& response) const;
     const std::map<std::string, ParticleMoments>* resident_moments() const;
-    double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution) const;
+    double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution,
+                       double tolerance = SLE_SOLVER_TOLERANCE) const;
     // The predictor with FieldSmoothing, solved by its product.
-    double solve_smoothed_predictor(const Field3d& rhs, Field3d& solution) const;
+    double solve_smoothed_predictor(const Field3d& rhs, Field3d& solution,
+                                    double tolerance = SLE_SOLVER_TOLERANCE) const;
     // S `field` on the unknowns, copied to the images; fixed components kept.
     Field3d smoothed_field(const Field3d& field) const;
     void init_smoothing();
@@ -98,7 +101,7 @@ class SimulationEcsimBase : public Simulation {
     const ResidentParticleSnapshots particle_snapshots_;
     std::map<std::string, ParticleMoments> resident_moments_;
     void synchronize_resident_particles();
-    double solve_predictor(const Field3d& rhs, Field3d& solution);
+    double solve_predictor(const Field3d& rhs, Field3d& solution, double tolerance);
     // Initialized with the fields; fixed while stepping and reconstructed on restart.
     DampingParameters damping_parameters_;
     // Scratch of assembleLmat2(): storage cells holding charged particles.

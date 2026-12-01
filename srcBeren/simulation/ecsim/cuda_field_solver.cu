@@ -284,6 +284,21 @@ struct FieldSolver::Storage {
         }
     }
 
+    Storage(const DeviceStencilPattern& pattern, const float* response, bool mixed_precision,
+            const CompactYeeOperator* fixed)
+        : Storage(pattern.rows, 0) {
+        const CompactYeeOperator op = fixed != nullptr ? *fixed : CompactYeeOperator{};
+        full = std::make_unique<Matrix<double>>(pattern, response, op);
+        if (mixed_precision)
+            lower = std::make_unique<Matrix<float>>(pattern, response, op);
+    }
+
+    Storage(int rows, const CompactYeeOperator& fixed, bool mixed_precision) : Storage(rows, 0) {
+        full = std::make_unique<Matrix<double>>(rows, fixed);
+        if (mixed_precision)
+            lower = std::make_unique<Matrix<float>>(rows, fixed);
+    }
+
 #if CUDART_VERSION >= 12030
     bool initialize_sell(const DeviceCsr& csr, bool mixed_precision) {
         constexpr int slice_rows = 32;
@@ -376,6 +391,15 @@ FieldSolver::FieldSolver(const DeviceStencilPattern& pattern, const double* valu
         storage_ = std::make_unique<Storage>(pattern, values, mixed_precision);
 }
 
+FieldSolver::FieldSolver(const DeviceStencilPattern& pattern, const float* values, bool mixed_precision,
+                         const CompactYeeOperator* fixed_operator)
+    : storage_(std::make_unique<Storage>(pattern, values, mixed_precision, fixed_operator)) {
+}
+
+FieldSolver::FieldSolver(int rows, const CompactYeeOperator& fixed, bool mixed_precision)
+    : storage_(std::make_unique<Storage>(rows, fixed, mixed_precision)) {
+}
+
 FieldSolver::~FieldSolver() = default;
 
 void FieldSolver::update_device_values() {
@@ -403,12 +427,15 @@ double FieldSolver::solve(const double* rhs, double* solution, unsigned max_iter
     return solve_impl(rhs, solution, max_iterations, tolerance, false);
 }
 
-double FieldSolver::solve_device(const double* rhs, double* solution, unsigned max_iterations, double tolerance) {
-    return solve_impl(rhs, solution, max_iterations, tolerance, true);
+double FieldSolver::solve_device(const double* rhs, double* solution, unsigned max_iterations, double tolerance,
+                                 std::size_t* iterations) {
+    return solve_impl(rhs, solution, max_iterations, tolerance, true, iterations);
 }
 
 double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max_iterations, double tolerance,
-                               bool device) {
+                               bool device, std::size_t* iterations) {
+    if (iterations != nullptr)
+        *iterations = 0;
     if (!storage_)
         return 0.0;
     if (!std::isfinite(tolerance) || tolerance <= 0.0)
@@ -504,6 +531,8 @@ double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max
         thrust::copy(x.begin(), x.end(), thrust::device_ptr<double>(solution));
     else
         thrust::copy(x.begin(), x.end(), solution);
+    if (iterations != nullptr)
+        *iterations = used;
     return scaled ? residual_norm * rhs_norm : residual_norm;
 }
 }   // namespace ecsim_cuda

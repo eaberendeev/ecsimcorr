@@ -71,6 +71,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     // "CorrectorPasses": extra velocity pushes per step, each with the predicted
     // field moved towards (E^n+E^{n+1})/2. Zero keeps the single-pass scheme.
     int corrector_passes_ = 0;
+    double response_tolerance_ = SLE_SOLVER_TOLERANCE;
 
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();

@@ -21,6 +21,7 @@
 #include "fields/Damping.h"
 #include "fields/solverSLE.h"
 #include "io/recovery.h"
+#include "particles/particle_path.h"
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
 
@@ -56,7 +57,7 @@ std::vector<ecsim_cuda::ResidentWall> resident_walls(const BoundaryConditionHand
         condition->collect_removing_faces(faces);
         for (Face face : faces) {
             const int axis = static_cast<int>(face) / 2;
-            if (axis >= 3 || boundaries.is_periodic(axis))
+            if (face != Face::CYLINDER && (axis >= 3 || boundaries.is_periodic(axis)))
                 throw std::invalid_argument("Resident CUDA needs a nonperiodic axis for each planar wall");
             if (reflector != nullptr && axis != 2)
                 throw std::invalid_argument("Resident CUDA electron reflection supports the Z faces only");
@@ -75,7 +76,9 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
 }
 
 bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[maybe_unused]] int corrector_passes,
-                                        [[maybe_unused]] ChargeContinuityResidual* continuity) {
+                                        [[maybe_unused]] ChargeContinuityResidual* continuity,
+                                        [[maybe_unused]] double response_tolerance,
+                                        [[maybe_unused]] double* wall_work) {
     if (!uses_resident_cuda())
         return false;
 #ifdef BEREN_ENABLE_CUDA
@@ -87,8 +90,10 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
             for (const nlohmann::json& condition : system_config.at("Boundary_conditions"))
                 if (condition.contains("second_emission"))
                     throw std::invalid_argument("Resident CUDA does not yet support secondary emission");
-        if (domain.geom.use_cylinder || collision_manager.enabled())
-            throw std::invalid_argument("Resident CUDA currently requires rectangular geometry without collisions");
+        if (collision_manager.enabled())
+            throw std::invalid_argument("Resident CUDA currently requires collisions to be disabled");
+        if (domain.geom.use_cylinder && (bc_handler.is_periodic(0) || bc_handler.is_periodic(1)))
+            throw std::invalid_argument("Resident CUDA cylinder requires nonperiodic transverse axes");
 #if defined(SET_PARTICLE_IDS) || defined(PARTICLE_MASS) || defined(PARTICLE_MPW)
         throw std::invalid_argument("Resident CUDA currently supports the default particle layout");
 #endif
@@ -176,7 +181,19 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
                                             domain.geom.box_min,
                                             domain.geom.box_max,
                                             reflection_center,
-                                            fieldE.capacity()};
+                                            fieldE.capacity(),
+                                            domain.geom.cyl_center,
+                                            domain.geom.cyl_radius,
+                                            domain.geom.use_cylinder};
+        std::vector<unsigned char> cylinder_nodes;
+        if (domain.geom.use_cylinder) {
+            const Vector3I size = domain.size();
+            cylinder_nodes.resize(std::size_t(size.x()) * size.y());
+            for (int i = 0; i < size.x(); ++i)
+                for (int j = 0; j < size.y(); ++j)
+                    cylinder_nodes[std::size_t(i) * size.y() + j] =
+                        node_inside_cylinder_field(domain, i - GHOST_CELLS, j - GHOST_CELLS, 0);
+        }
         const std::vector<int> storage_owners = EcsimFieldSystem::periodic_storage_owners(domain, bc_handler);
         const ecsim_cuda::ResidentBoundaryFields boundary{
             storage_owners.data(),         electric_scale.data().data(),
@@ -208,6 +225,7 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
             grid,
             dt_,
             envOptions::useMixedPrecision(),
+            response_tolerance,
             stencils.curlE.outerIndexPtr(),
             stencils.curlB.outerIndexPtr(),
             correction ? host_csr(stencils.divE) : ecsim_cuda::HostCsr{},
@@ -227,6 +245,7 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
             fieldE_external.data().data(),
             fieldBInit.data().data(),
             damping_parameters_.type == DampingType::None ? nullptr : damping.data().data(),
+            cylinder_nodes.data(),
             boundary,
             std::move(walls)};
         resident_state_ = std::make_shared<ecsim_cuda::ResidentState>(input, input_species);
@@ -239,6 +258,8 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
         resident_state_->step(correction, corrector_passes, continuity != nullptr ? &norms : nullptr);
     if (continuity != nullptr)
         *continuity = {norms.l2, norms.linf};
+    if (wall_work != nullptr)
+        *wall_work = resident_state_->wall_work();
     resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(),
                                      correction ? nullptr : fieldEp.data().data(),
                                      correction ? nullptr : fieldJp.data().data());
@@ -248,13 +269,15 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
         if (correction ? !sp.is_neutral() : sp.charge() != 0.0)
             resident_state_->download_current(i, sp.currentOnGrid.data().data());
         const ecsim_cuda::ResidentWallEvents events = resident_state_->wall_events(i);
-        for (int direction = 0; direction < 6; ++direction)
+        for (Face face : ALL_FACES) {
+            const int direction = static_cast<int>(face);
             if (events.lost[direction] != 0 || events.reflected[direction] != 0) {
-                BoundaryStepEvents& wall = sp.step_state.boundary[static_cast<Face>(direction)];
+                BoundaryStepEvents& wall = sp.step_state.boundary[face];
                 wall.lost_energy += events.lost_energy[direction];
                 wall.lost_count += events.lost[direction];
                 wall.reflected_count += events.reflected[direction];
             }
+        }
     }
     if (particle_snapshots_ == ResidentParticleSnapshots::EveryStep)
         synchronize_resident_particles();
@@ -324,7 +347,7 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
 }
 
 const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
-                                                            const Field3d& B, Field3d& J) {
+                                                            const Field3d& B, Field3d& J, double tolerance) {
     RECORD_TIMER;
     const double dt = dt_;
 
@@ -343,14 +366,15 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     timerRhs.finish();
 
     Field3d solution = field_system.restrict(E);
-    const double err = smoothing_.active() ? solve_smoothed_predictor(rhs, solution) : solve_predictor(rhs, solution);
+    const double err = smoothing_.active() ? solve_smoothed_predictor(rhs, solution, tolerance)
+                                           : solve_predictor(rhs, solution, tolerance);
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return field_system.prepared_predictor_matrix();
 }
 
 // (I-M + S L S) x = rhs: the response to the smoothed field of the particles, deposited through S.
-double SimulationEcsimBase::solve_smoothed_predictor(const Field3d& rhs, Field3d& solution) const {
+double SimulationEcsimBase::solve_smoothed_predictor(const Field3d& rhs, Field3d& solution, double tolerance) const {
     RECORD_TIMER;
     Field3d smoothed(field_system.unknowns()), response(field_system.unknowns());
     const std::function<void(const Field3d&, Field3d&)> apply = [&](const Field3d& x, Field3d& y) {
@@ -362,7 +386,7 @@ double SimulationEcsimBase::solve_smoothed_predictor(const Field3d& rhs, Field3d
         y.data() += response.data();
     };
     const Field3d guess = solution;
-    return solve_linear_operator(apply, rhs, solution, guess);
+    return solve_linear_operator(apply, rhs, solution, guess, tolerance);
 }
 
 Field3d SimulationEcsimBase::smoothed_field(const Field3d& field) const {
@@ -371,7 +395,7 @@ Field3d SimulationEcsimBase::smoothed_field(const Field3d& field) const {
     return out;
 }
 
-double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solution) {
+double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solution, double tolerance) {
 #ifdef BEREN_ENABLE_CUDA
     if (cuda_response_ && uses_cuda_field_solver()) {
         RECORD_TIMER;
@@ -391,14 +415,14 @@ double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solutio
             cuda_predictor_->update_device_values();
         else
             cuda_predictor_ = std::make_shared<ecsim_cuda::FieldSolver>(matrix, envOptions::useMixedPrecision());
-        return cuda_predictor_->solve(rhs.data().data(), solution.data().data(), SLE_SOLVER_MAX_ITERATIONS,
-                                      SLE_SOLVER_TOLERANCE);
+        return cuda_predictor_->solve(rhs.data().data(), solution.data().data(), SLE_SOLVER_MAX_ITERATIONS, tolerance);
     }
 #endif
-    return solve_field(field_system.predictor_matrix(), rhs, solution);
+    return solve_field(field_system.predictor_matrix(), rhs, solution, tolerance);
 }
 
-double SimulationEcsimBase::solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution) const {
+double SimulationEcsimBase::solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution,
+                                        double tolerance) const {
     [[maybe_unused]] const bool use_cuda = uses_cuda_field_solver();
 #ifdef BEREN_ENABLE_CUDA
     if (use_cuda) {
@@ -410,15 +434,14 @@ double SimulationEcsimBase::solve_field(const Operator& matrix, const Field3d& r
                     matrix.rows(), matrix.outerIndexPtr(), matrix.innerIndexPtr(), matrix.valuePtr(), mixed_precision);
             }
             return cuda_corrector_->solve(rhs.data().data(), solution.data().data(), SLE_SOLVER_MAX_ITERATIONS,
-                                          SLE_SOLVER_TOLERANCE);
+                                          tolerance);
         }
         ecsim_cuda::FieldSolver predictor(matrix.rows(), matrix.outerIndexPtr(), matrix.innerIndexPtr(),
                                           matrix.valuePtr(), mixed_precision);
-        return predictor.solve(rhs.data().data(), solution.data().data(), SLE_SOLVER_MAX_ITERATIONS,
-                               SLE_SOLVER_TOLERANCE);
+        return predictor.solve(rhs.data().data(), solution.data().data(), SLE_SOLVER_MAX_ITERATIONS, tolerance);
     }
 #endif
-    return solve_linear_system<BicgstabSolver<Field3d>>(matrix, rhs, solution, solution);
+    return solve_linear_system<BicgstabSolver<Field3d>>(matrix, rhs, solution, solution, tolerance);
 }
 
 bool SimulationEcsimBase::push_velocities_on_gpu([[maybe_unused]] ParticlesArray& particles,

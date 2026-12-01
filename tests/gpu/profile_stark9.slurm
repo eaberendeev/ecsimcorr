@@ -14,7 +14,7 @@ repo=$PWD
 build=$(realpath -m "${BEREN_CUDA_PROFILE_BUILD_DIR:-$repo/_build_cuda_profile}")
 threads=${SLURM_CPUS_PER_TASK:-8}
 tool=${BEREN_PROFILE_TOOL:-nsys}
-workload=${BEREN_PROFILE_WORKLOAD:-mixed}
+workload=${BEREN_PROFILE_WORKLOAD:-cylinder}
 scheme=${BEREN_PROFILE_SCHEME:-ecsim_corr}
 steps=${BEREN_PROFILE_STEPS:-10}
 start=${BEREN_CUDA_PROFILE_START:-3}
@@ -34,7 +34,7 @@ case "$tool" in
 esac
 read -r -a backends <<< "${BEREN_PROFILE_BACKENDS:-$default_backends}"
 case "$workload" in
-    sparse|mixed|dense) ;;
+    sparse|mixed|dense|cylinder|cylinder-sparse) ;;
     *) printf 'Unknown CUDA profiling workload: %s\n' "$workload" >&2; exit 2 ;;
 esac
 case "$scheme" in
@@ -73,8 +73,11 @@ if [[ $tool != none ]]; then
     "$tool" --version
 fi
 {
-    git rev-parse HEAD
-    git status --short
+    if git rev-parse --verify HEAD 2>/dev/null; then
+        git status --short
+    else
+        printf 'source_revision=%s\n' "${BEREN_PROFILE_REVISION:-unknown}"
+    fi
     printf 'tool=%s scheme=%s workload=%s cells=%s steps=%s capture=%s..%s threads=%s mixed=%s\n' \
         "$tool" "$scheme" "$workload" "${cells[*]}" "$steps" "$start" "$end" "$threads" "${USE_MIXED_PRECISION:-1}"
     if $gpu && command -v nvidia-smi >/dev/null; then
@@ -112,7 +115,7 @@ for backend in "${backends[@]}"; do
         else
             export BEREN_CUDA_PROFILE_START=$start BEREN_CUDA_PROFILE_END=$end
             if [[ $tool == nsys ]]; then
-                nsys profile --trace=cuda,osrt --sample=none --cpuctxsw=none \
+                nsys profile --trace=cuda,nvtx,osrt --sample=none --cpuctxsw=none \
                     --cuda-graph-trace="${BEREN_PROFILE_GRAPH_TRACE:-graph}" \
                     --capture-range=cudaProfilerApi --capture-range-end=stop --stats=true \
                     --output=timeline "$build/beren3d" || exit $?

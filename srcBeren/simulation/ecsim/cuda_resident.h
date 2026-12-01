@@ -23,6 +23,9 @@ struct ResidentGrid {
     Vector3R upper;
     Vector3R reflection_center;
     int field_count;
+    Vector3R cylinder_center;
+    double cylinder_radius;
+    bool use_cylinder;
 };
 
 struct HostCsr {
@@ -72,9 +75,9 @@ struct ResidentBoundaryFields {
 };
 
 struct ResidentWallEvents {
-    double lost_energy[6];
-    int lost[6];
-    int reflected[6];
+    double lost_energy[ALL_FACES.size()];
+    int lost[ALL_FACES.size()];
+    int reflected[ALL_FACES.size()];
 };
 
 struct ResidentContinuity {
@@ -87,6 +90,7 @@ struct ResidentInput {
     ResidentGrid grid;
     double dt;
     bool mixed_precision;
+    double response_tolerance;
     const int* curl_e_offsets;
     const int* curl_b_offsets;
     HostCsr divergence;
@@ -106,6 +110,7 @@ struct ResidentInput {
     const double* imposed_electric;
     const double* imposed_magnetic;
     const double* damping;
+    const unsigned char* cylinder_nodes;
     ResidentBoundaryFields boundary;
     std::vector<ResidentWall> walls;
 };
@@ -129,6 +134,7 @@ class ResidentState {
     Vector3R kinetic_components(int species) const;
     int particle_count(int species) const;
     ResidentWallEvents wall_events(int species) const;
+    double wall_work() const;
 
    private:
     struct Storage;

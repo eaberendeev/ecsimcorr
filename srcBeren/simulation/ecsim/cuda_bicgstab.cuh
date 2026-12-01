@@ -10,8 +10,6 @@
 
 namespace ecsim_cuda {
 namespace bicgstab {
-enum class Status { active, converged, breakdown };
-
 template <typename T>
 struct State {
     T rho;
@@ -98,8 +96,10 @@ __global__ void update_direction(int rows, const State<T>* state, const T* r, co
 
 template <typename T>
 __global__ void finish_direction(State<T>* state, const T* sums, int count) {
+    if (state->status != Status::active)
+        return;
     const Products<T> dot = total(sums, count);
-    if (threadIdx.x != 0 || state->status != Status::active)
+    if (threadIdx.x != 0)
         return;
     const T alpha = state->next_rho / dot.first;
     if (dot.first == T(0) || !isfinite(alpha)) {
@@ -126,8 +126,10 @@ __global__ void advance_alpha(int rows, const State<T>* state, const T* r, const
 
 template <typename T>
 __global__ void finish_alpha(State<T>* state, const T* sums, int count) {
+    if (state->status != Status::active)
+        return;
     const Products<T> dot = total(sums, count);
-    if (threadIdx.x != 0 || state->status != Status::active)
+    if (threadIdx.x != 0)
         return;
     ++state->iterations;
     check_residual(*state, dot.first);
@@ -135,8 +137,10 @@ __global__ void finish_alpha(State<T>* state, const T* sums, int count) {
 
 template <typename T>
 __global__ void finish_omega(State<T>* state, const T* sums, int count) {
+    if (state->status != Status::active)
+        return;
     const Products<T> dot = total(sums, count);
-    if (threadIdx.x != 0 || state->status != Status::active)
+    if (threadIdx.x != 0)
         return;
     const T omega = dot.first / dot.second;
     if (dot.second == T(0) || !isfinite(omega) || omega == T(0))
@@ -160,8 +164,10 @@ __global__ void advance_omega(int rows, const State<T>* state, const T* s, const
 
 template <typename T>
 __global__ void finish_iteration(State<T>* state, const T* sums, int count) {
+    if (state->status != Status::active)
+        return;
     const Products<T> dot = total(sums, count);
-    if (threadIdx.x != 0 || state->status != Status::active)
+    if (threadIdx.x != 0)
         return;
     check_residual(*state, dot.first);
     state->next_rho = dot.second;
@@ -333,7 +339,7 @@ class DeviceIteration {
     // y = A x with block partials of first . y and second . y.
     void multiply(const DeviceMatrix<T>& matrix, const T* x, T* y, const T* first, const T* second,
                   cudaStream_t stream) {
-        const DotPartials<T> dots{first, second, sums_.data()};
+        const DotPartials<T> dots{first, second, sums_.data(), &state_.data()->status};
         if (matrix.spmv_dot(x, y, dots))
             return;
         matrix.spmv(1, x, 0, y);

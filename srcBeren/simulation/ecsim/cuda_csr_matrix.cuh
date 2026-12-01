@@ -33,6 +33,12 @@ class DeviceMatrix {
         : rows_(stencil.rows), handle_(nullptr), stencil_(stencil), stencil_values_(values) {
     }
 
+    DeviceMatrix(const DeviceStencilPattern& stencil, const float* response, CompactYeeOperator fixed)
+        : rows_(stencil.rows), handle_(nullptr), stencil_(stencil), response_(response), fixed_(fixed) {
+    }
+
+    DeviceMatrix(int rows, CompactYeeOperator fixed) : rows_(rows), handle_(nullptr), fixed_(fixed) {}
+
 #if CUDART_VERSION >= 12030
     DeviceMatrix(int rows, int nonzeros, int padded_entries, int slice_size, const int* offsets, const int* columns,
                  const T* values, cusparseHandle_t handle)
@@ -66,8 +72,10 @@ class DeviceMatrix {
     // storage has no fused kernel and the caller has to reduce separately.
     bool spmv_dot(const T* x, T* y, DotPartials<T> dots) const {
         if (stencil_.rows != 0) {
-            stencil_spmv<T, true><<<spmv_blocks(rows_), spmv_threads, 0, stream_>>>(stencil_, stencil_values_, x, T(1),
-                                                                                  T(0), y, dots);
+            apply_stencil_matrix<T, true>(stencil_, stencil_values_, response_, fixed_, T(1), x, T(0), y, dots,
+                                          stream_);
+        } else if (fixed_.owner != nullptr) {
+            yee_spmv<T, true><<<spmv_blocks(rows_), spmv_threads, 0, stream_>>>(rows_, fixed_, x, T(1), T(0), y, dots);
         } else if (csr_offsets_ != nullptr) {
             csr_spmv<T, true><<<spmv_blocks(rows_), spmv_threads, 0, stream_>>>(rows_, csr_offsets_, csr_columns_,
                                                                               csr_values_, x, y, dots);
@@ -88,7 +96,14 @@ class DeviceMatrix {
 
     void spmv(T alpha, const T* x, T beta, T* output) const {
         if (stencil_.rows != 0) {
-            apply_stencil_matrix(stencil_, stencil_values_, alpha, x, beta, output, stream_);
+            apply_stencil_matrix<T, false>(stencil_, stencil_values_, response_, fixed_, alpha, x, beta, output, {},
+                                           stream_);
+            return;
+        }
+        if (fixed_.owner != nullptr) {
+            yee_spmv<T, false><<<spmv_blocks(rows_), spmv_threads, 0, stream_>>>(rows_, fixed_, x, alpha, beta, output,
+                                                                                {});
+            check(cudaGetLastError(), "apply CUDA compact Maxwell operator");
             return;
         }
         T* input = const_cast<T*>(x);
@@ -127,6 +142,8 @@ class DeviceMatrix {
     const cusparseSpMVAlg_t algorithm_ = CUSPARSE_SPMV_CSR_ALG1;
     DeviceStencilPattern stencil_{};
     const T* stencil_values_ = nullptr;
+    const float* response_ = nullptr;
+    CompactYeeOperator fixed_{};
     const int* csr_offsets_ = nullptr;
     const int* csr_columns_ = nullptr;
     const T* csr_values_ = nullptr;

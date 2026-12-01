@@ -191,9 +191,10 @@ struct Vector3 {
         return dot(*this);
     }
 
-    T abs_max() const {
-        return std::max(std::abs(data[0]),   //
-                        std::max(std::abs(data[1]), std::abs(data[2])));
+    BEREN_HOST_DEVICE T abs_max() const {
+        const T x = std::abs(data[0]), y = std::abs(data[1]), z = std::abs(data[2]);
+        const T transverse = y < z ? z : y;
+        return x < transverse ? transverse : x;
     }
 
     template <typename U = T, typename = std::enable_if_t<std::is_floating_point_v<U>>>

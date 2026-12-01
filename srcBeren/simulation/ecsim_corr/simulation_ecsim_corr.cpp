@@ -46,6 +46,9 @@ void SimulationEcsimCorr::init_fields() {
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
     if (corrector_passes_ < 0)
         throw std::invalid_argument("CorrectorPasses must not be negative");
+    response_tolerance_ = system_config.value("ResponseSolverTolerance", SLE_SOLVER_TOLERANCE);
+    if (!(response_tolerance_ > 0.0 && response_tolerance_ < 1.0))
+        throw std::invalid_argument("ResponseSolverTolerance must lie in (0, 1)");
     const std::string correction = system_config.value("EnergyCorrection", std::string("global"));
     if (correction != "global" && correction != "local")
         throw std::invalid_argument("EnergyCorrection must be global or local");
@@ -145,7 +148,8 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
         return;
     Field3d solution(field_system.unknowns());
     solution.setZero();
-    const double err = smoothing_.active() ? solve_smoothed_predictor(rhs, solution) : solve_field(A, rhs, solution);
+    const double err = smoothing_.active() ? solve_smoothed_predictor(rhs, solution, response_tolerance_)
+                                           : solve_field(A, rhs, solution, response_tolerance_);
     LOG_STEP("  corrector pass: |(I-M)(E_mid-E')|=" << rhs.norm() << " solver error=" << err << "\n");
     Field3d correction(domain.size(), 3);
     field_system.prolong(solution, correction);
@@ -335,7 +339,8 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     continuity_.reset();
     const bool check_continuity = charge_continuity_requested(timestep);
     ChargeContinuityResidual resident_norms{};
-    if (resident_step(true, corrector_passes_, check_continuity ? &resident_norms : nullptr)) {
+    if (resident_step(true, corrector_passes_, check_continuity ? &resident_norms : nullptr, response_tolerance_,
+                      &wall_transfer_)) {
         collect_current(fieldJe);
         if (check_continuity)
             continuity_ = resident_norms;
@@ -350,7 +355,8 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 
     {
         // --- solve A*E'_{n+1/2}=f(E_n, B_n, J(x_{n+1/2})); A lives through the passes.
-        const Operator& A = predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp);
+        const Operator& A =
+            predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp, response_tolerance_);
         bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
         for (int pass = 0; pass < corrector_passes_; ++pass) {
             deposit_trial_current();

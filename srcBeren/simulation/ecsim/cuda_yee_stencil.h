@@ -15,7 +15,20 @@ struct YeeCurl {
     Vector3R inverse_cell_size;
     const unsigned char* row_flags;
 
+    struct StorageField {
+        const double* data;
+
+        BEREN_HOST_DEVICE double operator()(int row) const {
+            return data[row];
+        }
+    };
+
     BEREN_HOST_DEVICE double apply(int row, const double* field) const {
+        return apply_field(row, StorageField{field});
+    }
+
+    template <typename Field>
+    BEREN_HOST_DEVICE double apply_field(int row, const Field& field) const {
         const unsigned char flags = row_flags[row];
         if (flags == 0)
             return 0.0;
@@ -24,8 +37,8 @@ struct YeeCurl {
         const int da = (flags & 2) != 0 ? periodic_step[a] : step[a];
         const int db = (flags & 4) != 0 ? periodic_step[b] : step[b];
         const int base = row - component;
-        const double diff_a = field[base + da + b] - field[base + b];
-        const double diff_b = field[base + db + a] - field[base + a];
+        const double diff_a = field(base + da + b) - field(base + b);
+        const double diff_b = field(base + db + a) - field(base + a);
         return inverse_cell_size[a] * diff_a - inverse_cell_size[b] * diff_b;
     }
 };

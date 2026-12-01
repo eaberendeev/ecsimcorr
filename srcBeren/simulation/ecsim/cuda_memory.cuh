@@ -91,4 +91,31 @@ class DeviceBuffer {
     std::size_t count_ = 0;
 };
 
+// One pinned host value for a transfer queued with other step results.
+template <typename T>
+class PinnedValue {
+   public:
+    PinnedValue() {
+        check(cudaMallocHost(&data_, sizeof(T)), "allocate pinned CUDA result");
+    }
+
+    ~PinnedValue() {
+        cudaFreeHost(data_);
+    }
+
+    PinnedValue(const PinnedValue&) = delete;
+    PinnedValue& operator=(const PinnedValue&) = delete;
+
+    void download(const T* device) {
+        check(cudaMemcpyAsync(data_, device, sizeof(T), cudaMemcpyDeviceToHost), "queue CUDA result download");
+    }
+
+    const T& value() const {
+        return *data_;
+    }
+
+   private:
+    T* data_ = nullptr;
+};
+
 }   // namespace ecsim_cuda

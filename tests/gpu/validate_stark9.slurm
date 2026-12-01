@@ -15,6 +15,7 @@ unset BEREN_CUDA_PARTICLE_PUSH BEREN_CUDA_FIELD_SOLVER BEREN_CUDA_TRAJECTORY
 unset BEREN_CUDA_BATCHED_BICGSTAB BEREN_CUDA_BICGSTAB_GRAPH BEREN_CUDA_ASYNC_REFINEMENT
 unset BEREN_CUDA_STATIC_SELL BEREN_CUDA_RESIDENT_PREDICTOR_CSR
 unset BEREN_CUDA_EXACT_CELL_SCALING
+unset BEREN_CUDA_FP32_RESPONSE BEREN_CUDA_MATRIX_FREE_OPEN_CORRECTOR
 unset BEREN_CUDA_PROFILE_START BEREN_CUDA_PROFILE_END
 build=${BEREN_CUDA_BUILD_DIR:-"$PWD/_build_cuda"}
 cmake -S srcBeren -B "$build" -DCMAKE_BUILD_TYPE=Release -DENABLE_CUDA=ON -DBUILD_TESTS=ON \
@@ -60,3 +61,7 @@ for precision in fp64 mixed; do
 done
 
 python3 tests/gpu/check_resident_options.py --binary "$build/beren3d" --output "$artifacts/resident-options"
+
+BEREN_CUDA_FP32_RESPONSE=1 BEREN_CUDA_MATRIX_FREE_OPEN_CORRECTOR=1 \
+    python3 tests/gpu/check_resident_options.py --open-only --binary "$build/beren3d" \
+    --output "$artifacts/resident-open-yee"

@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 
 namespace ecsim_cuda {
+struct CompactYeeOperator;
+
 struct DeviceCsr {
     int rows;
     int nonzeros;
@@ -26,6 +29,9 @@ struct DeviceStencilPattern {
     int explicit_rows;
     const int* explicit_columns;
     const StencilColumnOffsets* columns_by_component;
+    // Open-boundary rows with a fully masked response have index -1.
+    const int* response_row_index = nullptr;
+    int response_rows = 0;
 };
 
 // Owns the device solver workspace and any uploaded matrix data.
@@ -35,19 +41,24 @@ class FieldSolver {
     // The caller keeps these device buffers alive for the lifetime of the solver.
     FieldSolver(const DeviceCsr& matrix, bool mixed_precision);
     FieldSolver(const DeviceStencilPattern& pattern, const double* values, bool mixed_precision);
+    FieldSolver(const DeviceStencilPattern& pattern, const float* values, bool mixed_precision,
+                const CompactYeeOperator* fixed_operator = nullptr);
+    FieldSolver(int rows, const CompactYeeOperator& fixed, bool mixed_precision);
     ~FieldSolver();
     FieldSolver(const FieldSolver&) = delete;
     FieldSolver& operator=(const FieldSolver&) = delete;
 
     // Uses the supplied initial guess and returns the norm of the true FP64 residual.
     double solve(const double* rhs, double* solution, unsigned max_iterations, double tolerance);
-    double solve_device(const double* rhs, double* solution, unsigned max_iterations, double tolerance);
+    double solve_device(const double* rhs, double* solution, unsigned max_iterations, double tolerance,
+                        std::size_t* iterations = nullptr);
     void multiply_device(const double* input, double* output);
     void update_device_values();
 
    private:
     struct Storage;
     std::unique_ptr<Storage> storage_;
-    double solve_impl(const double* rhs, double* solution, unsigned max_iterations, double tolerance, bool device);
+    double solve_impl(const double* rhs, double* solution, unsigned max_iterations, double tolerance, bool device,
+                      std::size_t* iterations = nullptr);
 };
 }   // namespace ecsim_cuda

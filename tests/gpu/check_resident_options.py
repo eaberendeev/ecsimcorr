@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from validate_physics import (
-    check_continuity, component_errors, configuration, execute, parse_energy_file, read_field, state_arrays,
+    PROFILES, check_continuity, component_errors, configuration, execute, parse_energy_file, read_field, state_arrays,
 )
 
 
@@ -183,11 +183,97 @@ def compare_mixed_response(binary, output, mixed):
     print(f"{scheme}/mixed-response/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
+def compare_sparse_response(binary, output, mixed):
+    with patch.dict(PROFILES, sparse_odd=((7, 6, 5), 2, 6)):
+        system, particles = configuration("ecsim_corr", "sparse_odd", "magnetized")
+    system["CorrectorPasses"] = 1
+    system["diagnostics"]["outputs"].append({"type": "recovery", "interval": system["LastTimestep"]})
+    compare_runs(binary, output, system, particles, mixed)
+    check_continuity(output / "cuda", system["LastTimestep"], system["Dt"])
+    print(f"ecsim_corr/sparse-odd/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+
+
+def boundary_rows(directory):
+    header, *rows = (directory / "boundary.txt").read_text().splitlines()
+    names = header.split()
+    table = []
+    for row in rows:
+        values = row.split()
+        if len(values) != len(names):
+            raise ValueError(f"{directory}: wrong number of boundary diagnostic columns")
+        table.append(dict(zip(names, map(float, values))))
+    return table
+
+
+def compare_open_cylinder(binary, output, mixed, passes, long_drift=False):
+    system, particles = configuration("ecsim_corr", "smoke", "magnetized")
+    system.update(LastTimestep=5, Dt=0.16, CorrectorPasses=passes,
+                  CylinderDomain={"center": [1.2, 0.9], "radius": 0.8},
+                  Boundary_conditions=[{"open": [{"face": face} for face in
+                                                  ("CYLINDER", "XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX")]}])
+    system["diagnostics"]["outputs"].extend([
+        {"type": "boundary_stats", "interval": 1},
+        {"type": "recovery", "interval": system["LastTimestep"]},
+    ])
+    electrons = particles["particles"][0]
+    electrons["NumPartPerCell"] = 256
+    clouds = [
+        ([1.2, 0.9, 0.6], [0.24, 0.24, 0.24], [0.03, 0, 0]),
+        ([1.96, 0.9, 0.6], [0.025, 0.07, 0.12], [0.70, 0, 0]),
+        ([1.2, 0.9, 1.105], [0.12, 0.12, 0.02], [0, 0, 0.70]),
+    ]
+    if long_drift:
+        system["Dt"] = 1.6
+        electrons["Density"] = 0.01
+        # Both displaced clouds hit an open wall during the first drift.
+        # Their physical legs exceed one cell and the CPU removes the
+        # particles before binning the surviving population.
+        clouds[1] = ([1.50, 0.9, 0.6], [0.025, 0.07, 0.12], [0.8, 0, 0])
+        clouds[2] = ([1.2, 0.9, 0.70], [0.12, 0.12, 0.02], [0, 0, 0.8])
+    electrons["distribution"] = [
+        {"type": "initial", "density": 1.0,
+         "dist_space": {"type": "rectangle", "center": center, "half_length": half},
+         "dist_pulse": {"type": "gaussian", "mean": velocity, "sigma": [0.0, 0.0, 0.0]}}
+        for center, half, velocity in clouds
+    ]
+    rows = compare_runs(binary, output, system, particles, mixed)
+    cpu_boundary = boundary_rows(output / "cpu")
+    cuda_boundary = boundary_rows(output / "cuda")
+    if len(cpu_boundary) != system["LastTimestep"] + 1 or len(cpu_boundary) != len(cuda_boundary):
+        raise ValueError("Incomplete boundary diagnostics")
+    for cpu_step, cuda_step in zip(cpu_boundary, cuda_boundary):
+        if cpu_step.keys() != cuda_step.keys():
+            raise ValueError("Boundary diagnostic columns differ")
+        for key, value in cpu_step.items():
+            if not math.isclose(value, cuda_step[key], rel_tol=1e-8, abs_tol=1e-10):
+                raise ValueError(f"{key}: CPU {value}, GPU {cuda_step[key]}")
+    for face in ("CYLINDER", "ZMAX"):
+        if not any(row[f"Electrons_{face}LostN"] > 0 for row in cpu_boundary):
+            raise ValueError(f"Open cylinder fixture did not exercise absorption at {face}")
+    if not any(row["energyWallTransfer"] != 0.0 for row in rows):
+        raise ValueError("Open cylinder fixture did not exercise wall transfer")
+    case = "open-cylinder-long-drift" if long_drift else "open-cylinder"
+    print(f"ecsim_corr/{case}-passes{passes}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--periodic-only", action="store_true", help="run periodic response cases")
+    scope.add_argument("--open-only", action="store_true", help="run open-wall cases")
     args = parser.parse_args()
+    if not args.periodic_only:
+        for mixed in (False, True):
+            for passes in (0, 1):
+                compare_open_cylinder(args.binary.resolve(), args.output / f"cylinder-{mixed}-{passes}", mixed, passes)
+            compare_open_cylinder(args.binary.resolve(), args.output / f"cylinder-long-{mixed}", mixed, 1, long_drift=True)
+    if args.open_only:
+        for mode in ("overwrite", "solv"):
+            for mixed in (False, True):
+                compare_er0(args.binary.resolve(), args.output / f"er0-{mode}-{mixed}", "ecsim_corr", mode, mixed)
+        sys.exit(0)
     for scheme in ("ecsim", "ecsim_corr"):
         for mixed in (False, True):
             compare_dense_response(args.binary.resolve(), args.output / scheme / "dense-response" / str(mixed),
@@ -197,10 +283,13 @@ if __name__ == "__main__":
                                        args.output / scheme / "dense-response-exact-scaling" / str(mixed),
                                        scheme, mixed, spacing=(0.5, 0.3, 0.25))
                 compare_mixed_response(args.binary.resolve(), args.output / scheme / "mixed-response" / str(mixed), mixed)
+                compare_sparse_response(args.binary.resolve(), args.output / scheme / "sparse-odd" / str(mixed), mixed)
                 for passes in (1, 2):
                     compare_dense_response(args.binary.resolve(),
                                            args.output / scheme / f"dense-response-passes{passes}" / str(mixed),
                                            scheme, mixed, passes=passes)
+        if args.periodic_only:
+            continue
         for damping in ("Rectangle", "CircleXY"):
             for mixed in (False, True):
                 compare_options(args.binary.resolve(), args.output / scheme / damping / str(mixed), scheme, damping,
