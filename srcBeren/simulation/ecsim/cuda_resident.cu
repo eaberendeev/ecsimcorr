@@ -1310,75 +1310,130 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
     }
 }
 
-// The same current, one block per cell: the particles of a cell are contiguous after the sort
-// (offsets by cell and support octant). A chunk of particles stores its weights and velocity in
-// shared memory, then each thread sums one node and component of the 4^3 neighbourhood of the
-// cell over the chunk without atomics, and adds it to the global current once.
+// The same current, one block per cell. The particles of a cell are contiguous after the sort and
+// grouped by support octant, which fixes the 54 (component, node) entries they reach. A chunk of
+// particles stores its weights and velocity in shared memory, one thread per entry sums it over
+// the chunk, and the entries collect in the 4^3 neighbourhood of the cell before one global add.
 constexpr int quadratic_side = 4;
-constexpr int quadratic_cell_threads = quadratic_side * quadratic_side * quadratic_side * components;
-constexpr int quadratic_chunk = 64;
+constexpr int quadratic_entries = components * 2 * 3 * 3;
+constexpr int quadratic_cell_threads = 64;
+constexpr int quadratic_chunk = quadratic_cell_threads;
 struct QuadraticChunk {
     double along[quadratic_chunk][components][2];
     double across[quadratic_chunk][components][3];
     double value[quadratic_chunk][components];
-    int along_first[quadratic_chunk][components];
-    int across_first[quadratic_chunk][components];
 };
+
+__device__ int quadratic_node(const int first[2][components], int component, int entry) {
+    const int a = (component + 1) % components, b = (component + 2) % components;
+    int node[components];
+    node[component] = first[0][component] + entry / 9;
+    node[a] = first[1][a] + (entry / 3) % 3;
+    node[b] = first[1][b] + entry % 3;
+    return ((node[0] * quadratic_side + node[1]) * quadratic_side + node[2]) * components + component;
+}
 
 __global__ void __launch_bounds__(quadratic_cell_threads)
     deposit_quadratic_cells(ParticleView particles, const int* offsets, ResidentGrid grid, double dt_qm,
                             double macro_charge, const double* electric, const double* magnetic,
                             const int* storage_owner, const double* current_scale, double* current) {
+    constexpr int block_nodes = quadratic_side * quadratic_side * quadratic_side * components;
     const int cell = blockIdx.x;
-    const int begin = offsets[cell * support_groups], end = offsets[(cell + 1) * support_groups];
-    if (begin == end)
+    if (offsets[cell * support_groups] == offsets[(cell + 1) * support_groups])
         return;
     __shared__ QuadraticChunk chunk;
-    const int component = threadIdx.x % components, node = threadIdx.x / components;
-    const int position[components] = {node / (quadratic_side * quadratic_side), (node / quadratic_side) % quadratic_side,
-                                      node % quadratic_side};
-    const int a = (component + 1) % components, b = (component + 2) % components;
-    double sum = 0.0;
-    for (int start = begin; start < end; start += quadratic_chunk) {
-        const int count = min(quadratic_chunk, end - start);
-        if (threadIdx.x < count) {
-            const int p = start + threadIdx.x;
-            const Vector3R coord = normalized(particles.position(p), grid);
-            const Vector3I origin = cell_origin(coord);
-            const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
-            const QuadraticAcross across = quadratic_across(coord, origin);
-            const Vector3R velocity = particles.velocity(p);
-            const Vector3R next = borisPusher::updated_velocity(
-                velocity, dt_qm, gather_compatible_electric(electric, stencil, across, grid.strides),
-                gather<true>(magnetic, stencil, grid.strides));
-            for (int axis = 0; axis < components; ++axis) {
-                chunk.along[threadIdx.x][axis][0] = stencil.weights[1][axis][0];
-                chunk.along[threadIdx.x][axis][1] = stencil.weights[1][axis][1];
-                for (int n = 0; n < 3; ++n) chunk.across[threadIdx.x][axis][n] = across.weights[axis][n];
-                chunk.value[threadIdx.x][axis] = 0.5 * macro_charge * (velocity[axis] + next[axis]);
-                chunk.along_first[threadIdx.x][axis] = stencil.shifted_origin_offset[axis] + 1;
-                chunk.across_first[threadIdx.x][axis] = across.origin_offset[axis] + 1;
+    __shared__ double block_current[block_nodes];
+    // Node offsets (+1, so 0..3) of the first particle of the group: [0] along, [1] across.
+    __shared__ int group_first[2][components];
+    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) block_current[n] = 0.0;
+    const int entry_component = threadIdx.x / 18, entry = threadIdx.x % 18;
+    const int ea = (entry_component + 1) % components, eb = (entry_component + 2) % components;
+    for (int group = 0; group < support_groups; ++group) {
+        const int begin = offsets[cell * support_groups + group], end = offsets[cell * support_groups + group + 1];
+        if (begin == end)
+            continue;
+        double sum = 0.0;
+        for (int start = begin; start < end; start += quadratic_chunk) {
+            const int count = min(quadratic_chunk, end - start);
+            __syncthreads();
+            const bool active = threadIdx.x < count;
+            double along[components][2], across_weights[components][3];
+            Vector3R value(0.0, 0.0, 0.0);
+            int first[2][components] = {};
+            if (active) {
+                const int p = start + threadIdx.x;
+                const Vector3R coord = normalized(particles.position(p), grid);
+                const Vector3I origin = cell_origin(coord);
+                const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
+                const QuadraticAcross across = quadratic_across(coord, origin);
+                const Vector3R velocity = particles.velocity(p);
+                const Vector3R next = borisPusher::updated_velocity(
+                    velocity, dt_qm, gather_compatible_electric(electric, stencil, across, grid.strides),
+                    gather<true>(magnetic, stencil, grid.strides));
+                value = (0.5 * macro_charge) * (velocity + next);
+                for (int axis = 0; axis < components; ++axis) {
+                    first[0][axis] = stencil.shifted_origin_offset[axis] + 1;
+                    first[1][axis] = across.origin_offset[axis] + 1;
+                    along[axis][0] = stencil.weights[1][axis][0];
+                    along[axis][1] = stencil.weights[1][axis][1];
+                    for (int n = 0; n < 3; ++n) across_weights[axis][n] = across.weights[axis][n];
+                }
+                if (start == begin && threadIdx.x == 0)
+                    for (int axis = 0; axis < components; ++axis) {
+                        group_first[0][axis] = first[0][axis];
+                        group_first[1][axis] = first[1][axis];
+                    }
+            }
+            __syncthreads();
+            if (active) {
+                bool same = true;
+                for (int axis = 0; axis < components; ++axis)
+                    same &= first[0][axis] == group_first[0][axis] && first[1][axis] == group_first[1][axis];
+                if (!same) {
+                    // A particle off the octant of its group adds its own entries.
+                    for (int component = 0; component < components; ++component) {
+                        const int a = (component + 1) % components, b = (component + 2) % components;
+                        for (int e = 0; e < 18; ++e)
+                            atomicAdd(&block_current[quadratic_node(first, component, e)],
+                                      along[component][e / 9] * across_weights[a][(e / 3) % 3] *
+                                          across_weights[b][e % 3] * value[component]);
+                    }
+                    value = Vector3R(0.0, 0.0, 0.0);
+                }
+                for (int axis = 0; axis < components; ++axis) {
+                    chunk.along[threadIdx.x][axis][0] = along[axis][0];
+                    chunk.along[threadIdx.x][axis][1] = along[axis][1];
+                    for (int n = 0; n < 3; ++n) chunk.across[threadIdx.x][axis][n] = across_weights[axis][n];
+                    chunk.value[threadIdx.x][axis] = value[axis];
+                }
+            }
+            __syncthreads();
+            if (threadIdx.x < quadratic_entries) {
+                const int along = entry / 9, j = (entry / 3) % 3, k = entry % 3;
+                for (int q = 0; q < count; ++q)
+                    sum += chunk.along[q][entry_component][along] * chunk.across[q][ea][j] * chunk.across[q][eb][k] *
+                           chunk.value[q][entry_component];
             }
         }
         __syncthreads();
-        for (int q = 0; q < count; ++q) {
-            const int i = position[component] - chunk.along_first[q][component];
-            const int j = position[a] - chunk.across_first[q][a];
-            const int k = position[b] - chunk.across_first[q][b];
-            if (i >= 0 && i < 2 && j >= 0 && j < 3 && k >= 0 && k < 3)
-                sum += chunk.along[q][component][i] * chunk.across[q][a][j] * chunk.across[q][b][k] *
-                       chunk.value[q][component];
-        }
-        __syncthreads();
+        if (threadIdx.x < quadratic_entries)
+            block_current[quadratic_node(group_first, entry_component, entry)] += sum;
     }
-    if (sum == 0.0)
-        return;
-    int index = component;
-    for (int axis = 0; axis < components; ++axis)
-        index += ((cell * components / grid.strides[axis]) % grid.size[axis] + position[axis] - 1) * grid.strides[axis];
-    const double scaled = current_scale[index] * sum;
-    if (scaled != 0.0)
-        atomicAdd(current + storage_owner[index], scaled);
+    __syncthreads();
+    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) {
+        const double total = block_current[n];
+        if (total == 0.0)
+            continue;
+        const int node = n / components;
+        const int shift[components] = {node / (quadratic_side * quadratic_side) - 1,
+                                       (node / quadratic_side) % quadratic_side - 1, node % quadratic_side - 1};
+        int index = n % components;
+        for (int axis = 0; axis < components; ++axis)
+            index += ((cell * components / grid.strides[axis]) % grid.size[axis] + shift[axis]) * grid.strides[axis];
+        const double scaled = current_scale[index] * total;
+        if (scaled != 0.0)
+            atomicAdd(current + storage_owner[index], scaled);
+    }
 }
 
 constexpr int max_response_species = 4;
