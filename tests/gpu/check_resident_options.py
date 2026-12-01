@@ -5,6 +5,7 @@ import copy
 import math
 import os
 from pathlib import Path
+import struct
 import sys
 from unittest.mock import patch
 
@@ -275,9 +276,13 @@ def canon_configuration(tolerance=None):
         system["ResponseSolverTolerance"] = tolerance
     for axis, count in zip("XYZ", cells):
         system["NumCells" + axis] = count
+    planes = {"x": [radius], "y": [radius], "z": [centre_z, 1.0]}
     system["diagnostics"]["outputs"].extend([
         {"type": "boundary_stats", "interval": 1},
         {"type": "recovery", "interval": system["LastTimestep"]},
+        {"type": "density_2d", "species": "all", "planes": planes, "interval": 4, "average_steps": 4},
+        {"type": "pressure_2d", "species": "all", "planes": planes, "interval": 8},
+        {"type": "current_2d", "species": "all", "planes": planes, "interval": 8, "average_steps": 4},
     ])
     space = {"type": "cylinder_z", "center": [radius, radius, centre_z], "radius": 5, "half_length": 6}
     pulse = {"type": "gaussian", "mean": [0, 0, 0], "sigma": [1.0, 1.0, 1.0]}
@@ -289,9 +294,32 @@ def canon_configuration(tolerance=None):
     return system, particles
 
 
+def compare_slices(output):
+    """Particle Diag2D files (density, pressure, current) of the CPU and GPU runs."""
+    cpu_files = sorted(p.relative_to(output / "cpu") for p in (output / "cpu" / "Particles").rglob("*_Plane*"))
+    gpu_files = sorted(p.relative_to(output / "cuda") for p in (output / "cuda" / "Particles").rglob("*_Plane*"))
+    if not cpu_files or cpu_files != gpu_files:
+        raise ValueError(f"Slice files differ: {len(cpu_files)} CPU, {len(gpu_files)} GPU")
+    worst = 0.0
+    for name in cpu_files:
+        a = (output / "cpu" / name).read_bytes()
+        b = (output / "cuda" / name).read_bytes()
+        if len(a) != len(b):
+            raise ValueError(f"{name}: sizes differ")
+        values_a = struct.unpack(f"={len(a) // 4}f", a)
+        values_b = struct.unpack(f"={len(b) // 4}f", b)
+        scale = max(max(abs(v) for v in values_a), 1e-30)
+        worst = max(worst, max(abs(x - y) for x, y in zip(values_a, values_b)) / scale)
+    if worst > 1e-5:
+        raise ValueError(f"Slices differ: max relative to the plane maximum {worst}")
+    return len(cpu_files), worst
+
+
 def compare_canon(binary, output, mixed, tolerance=None):
     system, particles = canon_configuration(tolerance)
     rows = compare_runs(binary, output, system, particles, mixed)
+    files, worst = compare_slices(output)
+    print(f"ecsim_corr/canon: {files} particle slice files agree to {worst:.1e} (float32 files)", flush=True)
     cpu_boundary = boundary_rows(output / "cpu")
     cuda_boundary = boundary_rows(output / "cuda")
     for cpu_step, cuda_step in zip(cpu_boundary, cuda_boundary):
