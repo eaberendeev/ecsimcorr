@@ -1181,19 +1181,23 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
     const bool lane_zero = (threadIdx.x % warp_size) == 0;
     if (uniform && leader < 0)
         return;
+#pragma unroll
     for (int component = 0; component < 3; ++component) {
         const int a = (component + 1) % 3;
         const int b = (component + 2) % 3;
         const int first = stencil.base + component +
                           stencil.shifted_origin_offset[component] * grid.strides[component] +
                           across.origin_offset[a] * grid.strides[a] + across.origin_offset[b] * grid.strides[b];
+#pragma unroll
         for (int along = 0; along < 2; ++along)
+#pragma unroll
             for (int j = 0; j < 3; ++j)
+#pragma unroll
                 for (int k = 0; k < 3; ++k) {
                     double contribution = stencil.weights[1][component][along] * across.weights[a][j] *
                                           across.weights[b][k] * value[component];
-                    const int index = first + along * grid.strides[component] + j * grid.strides[a] + k * grid.strides[b];
                     if (uniform) {
+#pragma unroll
                         for (int offset = warp_size / 2; offset > 0; offset /= 2)
                             contribution += __shfl_xor_sync(full, contribution, offset);
                         if (!lane_zero)
@@ -1201,6 +1205,7 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
                     } else if (!active) {
                         continue;
                     }
+                    const int index = first + along * grid.strides[component] + j * grid.strides[a] + k * grid.strides[b];
                     const double scaled = current_scale[index] * contribution;
                     if (scaled != 0.0)
                         atomicAdd(current + storage_owner[index], scaled);
