@@ -349,6 +349,42 @@ __global__ void index_response_rows(int rows, const int* flags, const int* posit
         index[row] = flags[row] != 0 ? positions[row] : -1;
 }
 
+// Diagonal of the compact Yee operator by probing: unknowns of one colour (node mod 3 per axis and
+// component) never share a row of the operator, so A applied to their indicator gives the diagonal.
+__device__ int yee_colour(int row, const int* owner, ResidentGrid grid) {
+    const int index = owner[row];
+    int colour = index % components;
+    for (int axis = 0; axis < components; ++axis)
+        colour += components * ((index / grid.strides[axis]) % grid.size[axis] % 3) * (axis == 0 ? 9 : axis == 1 ? 3 : 1);
+    return colour;
+}
+
+__global__ void set_colour_probe(int rows, const int* owner, ResidentGrid grid, int colour, double* probe) {
+    const int row = thread_index();
+    if (row < rows)
+        probe[row] = yee_colour(row, owner, grid) == colour ? 1.0 : 0.0;
+}
+
+__global__ void read_colour_diagonal(int rows, CompactYeeOperator op, const int* owner, ResidentGrid grid, int colour,
+                                     const double* probe, double* diagonal) {
+    const int row = thread_index();
+    if (row < rows && yee_colour(row, owner, grid) == colour)
+        diagonal[row] = op.apply(row, probe);
+}
+
+// Inverse diagonal of the predictor (I - M + L) for the left Jacobi preconditioner.
+__global__ void jacobi_diagonal(int rows, const double* yee, const int* self_slot, const int* response_index,
+                                const float* response, std::size_t stride, float* inverse) {
+    const int row = thread_index();
+    if (row >= rows)
+        return;
+    double value = yee[row];
+    const int index = response_index == nullptr ? row : response_index[row];
+    if (index >= 0 && self_slot[row] >= 0)
+        value += response[std::size_t(self_slot[row]) * stride + index];
+    inverse[row] = value != 0.0 ? static_cast<float>(1.0 / value) : 1.0f;
+}
+
 __global__ void deposit_charge(ParticleView particles, int count, ResidentGrid grid, Vector3I periods,
                                double macro_charge, double* density) {
     const int i = thread_index();
@@ -2086,6 +2122,8 @@ struct ResidentState::Storage {
                                 std::find(input.boundary.response_mask, input.boundary.response_mask + nonzeros, 0) !=
                                     input.boundary.response_mask + nonzeros),
           active_response(compact_predictor && envOptions::getenvParsed<bool>("BEREN_CUDA_ACTIVE_RESPONSE", false)),
+          jacobi(compact_predictor && input.mixed_precision &&
+                 envOptions::getenvParsed<bool>("BEREN_CUDA_JACOBI", false)),
           cache_magnetic(envOptions::getenvParsed<bool>("BEREN_CUDA_RESPONSE_SHARED_B", false)),
           reorder_interval(envOptions::getenvParsed<int>("BEREN_CUDA_REORDER_INTERVAL", 1)),
           sparse_direct_current(envOptions::getenvParsed<bool>("BEREN_CUDA_SPARSE_DIRECT_CURRENT", false)),
@@ -2307,6 +2345,31 @@ struct ResidentState::Storage {
                 response_operator = std::make_unique<FieldSolver>(pattern, response_fp32.data(), false);
                 predictor = std::make_unique<FieldSolver>(pattern, response_fp32.data(), input.mixed_precision,
                                                           &compact_yee);
+                if (jacobi) {
+                    std::vector<int> self(unknown_count, -1);
+                    for (int row = 0; row < unknown_count; ++row) {
+                        for (int slot = 0; slot < response_stencil_slots && self[row] < 0; ++slot) {
+                            const bool diagonal =
+                                layout[row] < 0 ? input.response_columns->by_component.delta[-layout[row] - 1][slot] == 0
+                                           : columns[std::size_t(slot) * explicit_rows + layout[row]] == row;
+                            if (diagonal)
+                                self[row] = slot;
+                        }
+                    }
+                    jacobi_self_slot.reserve(unknown_count);
+                    jacobi_self_slot.upload(self.data());
+                    jacobi_yee.reserve(unknown_count);
+                    jacobi_inverse.reserve(unknown_count);
+                    DeviceBuffer<double> probe(unknown_count);
+                    for (int colour = 0; colour < 81; ++colour) {
+                        set_colour_probe<<<blocks(unknown_count), threads>>>(unknown_count, owner.data(), grid, colour,
+                                                                           probe.data());
+                        read_colour_diagonal<<<blocks(unknown_count), threads>>>(
+                            unknown_count, compact_yee, owner.data(), grid, colour, probe.data(), jacobi_yee.data());
+                    }
+                    check(cudaGetLastError(), "probe resident CUDA Yee diagonal");
+                    predictor->set_jacobi(jacobi_inverse.data());
+                }
             } else {
                 response_operator = std::make_unique<FieldSolver>(pattern, response.data(), false);
                 predictor = std::make_unique<FieldSolver>(pattern, predictor_values.data(), input.mixed_precision);
@@ -2761,7 +2824,7 @@ struct ResidentState::Storage {
     const int wall_count, dirichlet_count, divergence_nonzeros;
     unsigned wall_mask = 0;
     int wall_faces = 0;
-    const bool stencil, compact_predictor, mask_compact_response, active_response, cache_magnetic;
+    const bool stencil, compact_predictor, mask_compact_response, active_response, jacobi, cache_magnetic;
     const int reorder_interval;
     const bool sparse_direct_current;
     std::size_t steps = 0;
@@ -2772,6 +2835,9 @@ struct ResidentState::Storage {
     DeviceBuffer<StencilColumnOffsets> stencil_offsets;
     DeviceBuffer<int> response_slot_offsets, irregular_response_slots, response_row_index;
     DeviceBuffer<int> response_row_flags, response_row_positions;
+    DeviceBuffer<int> jacobi_self_slot;
+    DeviceBuffer<double> jacobi_yee;
+    DeviceBuffer<float> jacobi_inverse;
     DeviceBuffer<const int*> species_offsets;
     DeviceBuffer<ecsim_response::cuda::RegularPositions> regular_positions;
     DeviceBuffer<int> storage_owner, fixed_offsets, fixed_indices, dirichlet_rows;
@@ -2928,6 +2994,11 @@ double ResidentState::step(bool correction, int corrector_passes, ResidentContin
     else
         apply_curl<<<storage_blocks, threads>>>(s.field_count, s.curl_b, s.b.data(), 1.0, s.curl.data());
     s.predictor->update_device_values();
+    if (s.jacobi)
+        jacobi_diagonal<<<field_blocks, threads>>>(
+            s.unknown_count, s.jacobi_yee.data(), s.jacobi_self_slot.data(),
+            s.response_row_index.capacity() != 0 ? s.response_row_index.data() : nullptr, s.response_fp32.data(),
+            std::size_t(s.packed_response_rows), s.jacobi_inverse.data());
     // E' at the half step continues the line through the previous E' and E^n.
     s.profile.end();
     s.profile.begin(ResidentStage::predictor);

@@ -133,6 +133,12 @@ __global__ void prepare_refinement(int rows, const double* residual, double divi
     }
 }
 
+__global__ void scale_refinement(int rows, const float* scale, float* rhs) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row < rows)
+        rhs[row] *= scale[row];
+}
+
 __global__ void apply_refinement(int rows, const double* x, const float* correction, double scale, double* candidate) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row < rows)
@@ -175,7 +181,7 @@ struct RefinementWorkspace {
 std::size_t refine(RefinementWorkspace& workspace, const Matrix<double>& full, const Matrix<float>& lower,
                    const DotProduct<double>& dot, const thrust::device_vector<double>& rhs, thrust::device_vector<double>& x,
                    thrust::device_vector<double>& residual, double target, std::size_t budget, double& residual_norm,
-                   bool asynchronous) {
+                   bool asynchronous, const float* jacobi) {
     std::size_t used = 0;
     const int rows = static_cast<int>(rhs.size());
     while (used < budget && residual_norm > target) {
@@ -189,6 +195,12 @@ std::size_t refine(RefinementWorkspace& workspace, const Matrix<double>& full, c
             thrust::transform(residual.begin(), residual.end(), workspace.correction_rhs.begin(),
                               ScaleResidual{previous_norm});
             amgcl::backend::clear(workspace.correction);
+        }
+        // The FP32 correction solves D^-1 A c = D^-1 r; the FP64 residual is unscaled.
+        if (jacobi != nullptr) {
+            scale_refinement<<<vector_blocks(rows), vector_threads>>>(
+                rows, jacobi, thrust::raw_pointer_cast(workspace.correction_rhs.data()));
+            check(cudaGetLastError(), "precondition CUDA field refinement");
         }
         std::tuple<std::size_t, float> result;
         if (workspace.device_solver) {
@@ -372,6 +384,7 @@ struct FieldSolver::Storage {
     std::unique_ptr<Solver<double>> solver;
     std::unique_ptr<bicgstab::DeviceIteration<double>> device_solver;
     std::unique_ptr<RefinementWorkspace> refinement;
+    const float* jacobi = nullptr;
 };
 
 FieldSolver::FieldSolver(int rows, const int* offsets, const int* columns, const double* values, bool mixed_precision) {
@@ -401,6 +414,13 @@ FieldSolver::FieldSolver(int rows, const CompactYeeOperator& fixed, bool mixed_p
 }
 
 FieldSolver::~FieldSolver() = default;
+
+void FieldSolver::set_jacobi(const float* inverse_diagonal) {
+    if (!storage_ || !storage_->lower)
+        return;
+    storage_->lower->set_row_scale(inverse_diagonal);
+    storage_->jacobi = inverse_diagonal;
+}
 
 void FieldSolver::update_device_values() {
     if (storage_)
@@ -495,7 +515,7 @@ double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max
         if (!storage_->refinement || bool(storage_->refinement->device_solver) != batched)
             storage_->refinement = std::make_unique<RefinementWorkspace>(rows, sparse, batched);
         used = refine(*storage_->refinement, full, *storage_->lower, dot, b, x, residual, target, max_iterations / 2,
-                      residual_norm, asynchronous);
+                      residual_norm, asynchronous, storage_->jacobi);
     }
     if (batched && std::isfinite(residual_norm) && residual_norm > target && used < max_iterations) {
         if (!storage_->device_solver)

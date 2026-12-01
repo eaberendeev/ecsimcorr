@@ -45,10 +45,11 @@ __device__ void store_partials(const DotPartials<T>& dots, int row, int rows, T 
 
 // One thread per row: every slot load is coalesced over the warp and the regular
 // neighbor offsets come from shared memory.
+// `scale`, when given, multiplies each row (a left Jacobi preconditioner).
 template <typename T, bool Dots, typename Coefficient = T, bool Fixed = false>
 __global__ void __launch_bounds__(spmv_threads) stencil_spmv(DeviceStencilPattern pattern, const Coefficient* values,
                                                              const T* x, T alpha, T beta, T* y, DotPartials<T> dots,
-                                                             CompactYeeOperator fixed) {
+                                                             CompactYeeOperator fixed, const float* scale) {
     if constexpr (Dots)
         if (!dots.active())
             return;
@@ -80,6 +81,8 @@ __global__ void __launch_bounds__(spmv_threads) stencil_spmv(DeviceStencilPatter
         }
         if constexpr (Fixed)
             sum += static_cast<T>(fixed.apply(row, x));
+        if (scale != nullptr)
+            sum *= static_cast<T>(scale[row]);
         result = beta == T(0) ? alpha * sum : alpha * sum + beta * y[row];
         y[row] = result;
     }
@@ -127,15 +130,17 @@ inline unsigned spmv_blocks(int rows) {
 template <typename T, bool Dots>
 void apply_stencil_matrix(DeviceStencilPattern pattern, const T* values, const float* response,
                           const CompactYeeOperator& fixed, T alpha, const T* x, T beta, T* y,
-                          DotPartials<T> dots, cudaStream_t stream) {
+                          DotPartials<T> dots, cudaStream_t stream, const float* scale = nullptr) {
     const unsigned blocks = spmv_blocks(pattern.rows);
     if (response == nullptr)
-        stencil_spmv<T, Dots><<<blocks, spmv_threads, 0, stream>>>(pattern, values, x, alpha, beta, y, dots, {});
+        stencil_spmv<T, Dots><<<blocks, spmv_threads, 0, stream>>>(pattern, values, x, alpha, beta, y, dots, {},
+                                                                   scale);
     else if (fixed.owner == nullptr)
-        stencil_spmv<T, Dots, float><<<blocks, spmv_threads, 0, stream>>>(pattern, response, x, alpha, beta, y, dots, {});
+        stencil_spmv<T, Dots, float><<<blocks, spmv_threads, 0, stream>>>(pattern, response, x, alpha, beta, y, dots, {},
+                                                                          scale);
     else
         stencil_spmv<T, Dots, float, true><<<blocks, spmv_threads, 0, stream>>>(pattern, response, x, alpha, beta, y,
-                                                                              dots, fixed);
+                                                                              dots, fixed, scale);
     check(cudaGetLastError(), "apply CUDA response stencil");
 }
 }   // namespace ecsim_cuda

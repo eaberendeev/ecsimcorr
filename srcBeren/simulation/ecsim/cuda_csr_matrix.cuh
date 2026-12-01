@@ -62,6 +62,11 @@ class DeviceMatrix {
     DeviceMatrix(const DeviceMatrix&) = delete;
     DeviceMatrix& operator=(const DeviceMatrix&) = delete;
 
+    // Left Jacobi scaling of the stencil rows; the caller scales the right-hand side alike.
+    void set_row_scale(const float* scale) {
+        row_scale_ = scale;
+    }
+
     void set_stream(cudaStream_t stream) const {
         if (handle_ != nullptr)
             check_sparse(cusparseSetStream(handle_, stream), "set CUDA SpMV stream");
@@ -73,7 +78,7 @@ class DeviceMatrix {
     bool spmv_dot(const T* x, T* y, DotPartials<T> dots) const {
         if (stencil_.rows != 0) {
             apply_stencil_matrix<T, true>(stencil_, stencil_values_, response_, fixed_, T(1), x, T(0), y, dots,
-                                          stream_);
+                                          stream_, row_scale_);
         } else if (fixed_.owner != nullptr) {
             yee_spmv<T, true><<<spmv_blocks(rows_), spmv_threads, 0, stream_>>>(rows_, fixed_, x, T(1), T(0), y, dots);
         } else if (csr_offsets_ != nullptr) {
@@ -97,7 +102,7 @@ class DeviceMatrix {
     void spmv(T alpha, const T* x, T beta, T* output) const {
         if (stencil_.rows != 0) {
             apply_stencil_matrix<T, false>(stencil_, stencil_values_, response_, fixed_, alpha, x, beta, output, {},
-                                           stream_);
+                                           stream_, row_scale_);
             return;
         }
         if (fixed_.owner != nullptr) {
@@ -144,6 +149,7 @@ class DeviceMatrix {
     const T* stencil_values_ = nullptr;
     const float* response_ = nullptr;
     CompactYeeOperator fixed_{};
+    const float* row_scale_ = nullptr;
     const int* csr_offsets_ = nullptr;
     const int* csr_columns_ = nullptr;
     const T* csr_values_ = nullptr;

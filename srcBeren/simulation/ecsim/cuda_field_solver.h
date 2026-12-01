@@ -54,6 +54,8 @@ class FieldSolver {
                         std::size_t* iterations = nullptr);
     void multiply_device(const double* input, double* output);
     void update_device_values();
+    // Left Jacobi preconditioner of the FP32 refinement solves (device buffer kept by the caller).
+    void set_jacobi(const float* inverse_diagonal);
 
    private:
     struct Storage;
