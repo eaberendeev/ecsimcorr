@@ -19,6 +19,8 @@ enum class ResidentStage {
     predictor_setup,
     predictor,
     passes,
+    quadratic_current,
+    quadratic_solve,
     push_j2,
     corrector,
     finish,
@@ -113,9 +115,10 @@ class ResidentStageProfile {
         cudaEvent_t begin = nullptr, end = nullptr;
     };
 
-    static constexpr const char* names[] = {"setup",           "sort",      "j1",      "response",
-                                            "predictor_setup", "predictor", "passes",  "push_j2",
-                                            "corrector",       "finish",    "download"};
+    static constexpr const char* names[] = {"setup",           "sort",      "j1",        "response",
+                                            "predictor_setup", "predictor", "passes",    "quadratic_current",
+                                            "quadratic_solve", "push_j2",   "corrector", "finish",
+                                            "download"};
     bool enabled_;
     std::size_t step_ = 0;
     static constexpr std::size_t stages = static_cast<std::size_t>(ResidentStage::count);

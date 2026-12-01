@@ -1153,32 +1153,74 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
                                                 double dt_qm, double macro_charge, const double* electric,
                                                 const double* magnetic, const int* storage_owner,
                                                 const double* current_scale, double* current) {
+    // Particles are sorted by cell: the nodes of a block share the 4^3 neighbourhood of the
+    // cell of its first particle and are summed in shared memory; others go straight to global.
+    constexpr int side = 4, block_nodes = side * side * side * 3;
+    __shared__ double block_current[block_nodes];
+    __shared__ int reference_base;
+    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) block_current[n] = 0.0;
     const int i = thread_index();
-    if (i >= *stored)
+    const bool active = i < *stored;
+    Vector3R coord;
+    Vector3I origin;
+    if (active) {
+        coord = normalized(particles.position(i), grid);
+        origin = cell_origin(coord);
+    }
+    if (threadIdx.x == 0)
+        reference_base = active ? origin.dot(grid.strides) : -1;
+    __syncthreads();
+    if (active) {
+        const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
+        const QuadraticAcross across = quadratic_across(coord, origin);
+        const Vector3R velocity = particles.velocity(i);
+        const Vector3R next = borisPusher::updated_velocity(
+            velocity, dt_qm, gather_compatible_electric(electric, stencil, across, grid.strides),
+            gather<true>(magnetic, stencil, grid.strides));
+        const Vector3R value = (0.5 * macro_charge) * (velocity + next);
+        const bool shared = origin.dot(grid.strides) == reference_base;
+        for (int component = 0; component < 3; ++component) {
+            const int a = (component + 1) % 3;
+            const int b = (component + 2) % 3;
+            Vector3I first;
+            first[component] = stencil.shifted_origin_offset[component];
+            first[a] = across.origin_offset[a];
+            first[b] = across.origin_offset[b];
+            for (int along = 0; along < 2; ++along)
+                for (int j = 0; j < 3; ++j)
+                    for (int k = 0; k < 3; ++k) {
+                        Vector3I node = first;
+                        node[component] += along;
+                        node[a] += j;
+                        node[b] += k;
+                        const double contribution = stencil.weights[1][component][along] * across.weights[a][j] *
+                                                    across.weights[b][k] * value[component];
+                        if (shared) {
+                            atomicAdd(&block_current[(((node[0] + 1) * side + node[1] + 1) * side + node[2] + 1) * 3 +
+                                                     component],
+                                      contribution);
+                        } else {
+                            const int index = stencil.base + component + node.dot(grid.strides);
+                            const double scaled = current_scale[index] * contribution;
+                            if (scaled != 0.0)
+                                atomicAdd(current + storage_owner[index], scaled);
+                        }
+                    }
+        }
+    }
+    __syncthreads();
+    if (reference_base < 0)
         return;
-    const Vector3R coord = normalized(particles.position(i), grid);
-    const Vector3I origin = cell_origin(coord);
-    const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
-    const QuadraticAcross across = quadratic_across(coord, origin);
-    const Vector3R velocity = particles.velocity(i);
-    const Vector3R next = borisPusher::updated_velocity(velocity, dt_qm,
-                                                        gather_compatible_electric(electric, stencil, across, grid.strides),
-                                                        gather<true>(magnetic, stencil, grid.strides));
-    const Vector3R value = (0.5 * macro_charge) * (velocity + next);
-    for (int component = 0; component < 3; ++component) {
-        const int a = (component + 1) % 3;
-        const int b = (component + 2) % 3;
-        const int first = stencil.base + component + stencil.shifted_origin_offset[component] * grid.strides[component] +
-                          across.origin_offset[a] * grid.strides[a] + across.origin_offset[b] * grid.strides[b];
-        for (int along = 0; along < 2; ++along)
-            for (int j = 0; j < 3; ++j)
-                for (int k = 0; k < 3; ++k) {
-                    const int index = first + along * grid.strides[component] + j * grid.strides[a] + k * grid.strides[b];
-                    const double weight = stencil.weights[1][component][along] * across.weights[a][j] * across.weights[b][k];
-                    const double scaled = current_scale[index] * weight * value[component];
-                    if (scaled != 0.0)
-                        atomicAdd(current + storage_owner[index], scaled);
-                }
+    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) {
+        const double sum = block_current[n];
+        if (sum == 0.0)
+            continue;
+        const int component = n % 3, cell = n / 3;
+        const Vector3I node((cell / (side * side)) - 1, (cell / side) % side - 1, cell % side - 1);
+        const int index = reference_base + component + node.dot(grid.strides);
+        const double scaled = current_scale[index] * sum;
+        if (scaled != 0.0)
+            atomicAdd(current + storage_owner[index], scaled);
     }
 }
 
@@ -2361,6 +2403,7 @@ struct ResidentState::Storage {
         trial_total.reserve(field_count);
         pass_rhs.reserve(unknown_count);
         pass_delta.reserve(unknown_count);
+        profile.begin(ResidentStage::quadratic_current);
         trial_total.clear();
         for (const std::unique_ptr<DeviceSpecies>& entry : species) {
             DeviceSpecies& sp = *entry;
@@ -2377,13 +2420,20 @@ struct ResidentState::Storage {
                                                         pass_delta.data());
         combine<<<field_blocks, threads>>>(unknown_count, 1.0, pass_rhs.data(), 1.0, pass_delta.data(),
                                            pass_rhs.data());
-        pass_delta.clear();
-        predictor->solve_device(pass_rhs.data(), pass_delta.data(), SLE_SOLVER_MAX_ITERATIONS, SLE_SOLVER_TOLERANCE,
-                                iterations);
-        add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), pass_delta.data(),
+        profile.end();
+        profile.begin(ResidentStage::quadratic_solve);
+        // The correction changes slowly between steps: start from the previous one.
+        if (quadratic_guess.capacity() == 0) {
+            quadratic_guess.reserve(unknown_count);
+            quadratic_guess.clear();
+        }
+        predictor->solve_device(pass_rhs.data(), quadratic_guess.data(), SLE_SOLVER_MAX_ITERATIONS,
+                                SLE_SOLVER_TOLERANCE, iterations);
+        add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), quadratic_guess.data(),
                                                    electric_scale.data(), ep.data());
         combine<<<storage_blocks, threads>>>(field_count, 1.0, ep.data(), 1.0, external_e.data(), combined_e.data());
         check(cudaGetLastError(), "resident CUDA quadratic point predictor");
+        profile.end();
     }
 
     void assemble_response(ResponseOutput output) {
@@ -2545,6 +2595,8 @@ struct ResidentState::Storage {
     PinnedValue<int> downloaded_error;
     PinnedValue<double> downloaded_port;
     DeviceBuffer<double> raw_predicted, current_predicted, current_total;
+    // Last correction of the quadratic point predictor, the initial guess of the next one.
+    DeviceBuffer<double> quadratic_guess;
     // Scratch of corrector_pass(), allocated on the first pass.
     DeviceBuffer<double> trial_total, pass_rhs, pass_delta;
     DeviceBuffer<int> divergence_offsets, divergence_columns;
@@ -2691,11 +2743,8 @@ double ResidentState::step(bool correction, int corrector_passes, ResidentContin
                                                     s.dynamic_term.data());
         }
         s.profile.end();
-        if (quadratic_predictor) {
-            s.profile.begin(ResidentStage::passes);
+        if (quadratic_predictor)
             s.quadratic_point_predictor(&pass_iterations);
-            s.profile.end();
-        }
         if (corrector_passes != 0) {
             s.profile.begin(ResidentStage::passes);
             for (int pass = 0; pass < corrector_passes; ++pass) {
