@@ -142,7 +142,7 @@ void DiagnosticMeasurements::request_particle_snapshot() {
 
 bool DiagnosticMeasurements::requires_particle_snapshot() const {
     if (sources_.device_moments != nullptr)
-        return snapshot_requested_ || !spectrum_requests_.empty();
+        return snapshot_requested_;
     return snapshot_requested_ || !density_requests_.empty() || !density_plane_requests_.empty() ||
            !spectrum_requests_.empty() || !moment_requests_.empty();
 }
@@ -197,7 +197,8 @@ void DiagnosticMeasurements::calculate() {
         }
     }
     for (const auto& name : spectrum_requests_)
-        spectra_.emplace(name, sources_.species.at(name)->calculate_energy_spectrum());
+        spectra_.emplace(name, device ? sources_.device_moments->spectrum(name)
+                                      : sources_.species.at(name)->calculate_energy_spectrum());
     for (size_t index = 0; index < total_requests_.size(); ++index) {
         if (!has_planes(total_requests_[index]))
             continue;

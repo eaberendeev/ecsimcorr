@@ -140,6 +140,8 @@ class ResidentState {
     void download_density(int species, double* density);
     void download_second_moments(int species, const std::vector<int>& axes, const std::vector<int>& positions,
                                  const Vector3R& center, double* moments);
+    // ParticlesArray::calculate_energy_spectrum on the device (1000 bins between the extreme energies).
+    void download_spectrum(int species, std::vector<int>& counts, double& minimum, double& maximum);
     Vector3R kinetic_components(int species) const;
     int particle_count(int species) const;
     ResidentWallEvents wall_events(int species) const;

@@ -17,13 +17,14 @@ class IDiagnosticOutput;
 
 // Endpoint fields and particles after collision_step. Density is sampled on
 // request; the deposited current retains its scheme-defined temporal level.
-// Particle moments computed where the particles live (resident CUDA), so the
-// host needs no particle snapshot for them. Density: q mpw S per storage node,
+// Particle moments and energy spectra computed where the particles live (resident
+// CUDA), so the host needs no particle snapshot for them. Density: q mpw S per storage node,
 // before the density boundary condition. Second moments: the six raw moments
 // per node (Field3d with six components), complete on the given planes.
 struct DeviceParticleMoments {
     std::function<void(const std::string&, Field3d&)> density;
     std::function<void(const std::string&, const SliceIndices&, Field3d&)> second_moments;
+    std::function<EnergySpectrum(const std::string&)> spectrum;
 };
 
 struct DiagnosticSources {

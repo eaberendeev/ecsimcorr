@@ -283,6 +283,7 @@ def canon_configuration(tolerance=None):
         {"type": "density_2d", "species": "all", "planes": planes, "interval": 4, "average_steps": 4},
         {"type": "pressure_2d", "species": "all", "planes": planes, "interval": 8},
         {"type": "current_2d", "species": "all", "planes": planes, "interval": 8, "average_steps": 4},
+        {"type": "energy_spectrum", "species": "all", "interval": 8},
     ])
     space = {"type": "cylinder_z", "center": [radius, radius, centre_z], "radius": 5, "half_length": 6}
     pulse = {"type": "gaussian", "mean": [0, 0, 0], "sigma": [1.0, 1.0, 1.0]}
@@ -315,11 +316,40 @@ def compare_slices(output):
     return len(cpu_files), worst
 
 
+def compare_spectra(output):
+    """Energy spectra of the CPU and GPU runs: same totals and ranges, few particles in another bin."""
+    cpu_files = sorted(p.relative_to(output / "cpu") for p in (output / "cpu" / "Particles").rglob("energy_spectrum_*"))
+    gpu_files = sorted(p.relative_to(output / "cuda") for p in (output / "cuda" / "Particles").rglob("energy_spectrum_*"))
+    if not cpu_files or cpu_files != gpu_files:
+        raise ValueError(f"Spectrum files differ: {len(cpu_files)} CPU, {len(gpu_files)} GPU")
+    worst = 0.0
+    for name in cpu_files:
+        a = [line.split() for line in (output / "cpu" / name).read_text().splitlines() if line.strip()]
+        b = [line.split() for line in (output / "cuda" / name).read_text().splitlines() if line.strip()]
+        if len(a) != len(b):
+            raise ValueError(f"{name}: bin counts differ")
+        counts_a = [float(row[-1]) for row in a]
+        counts_b = [float(row[-1]) for row in b]
+        total = max(sum(counts_a), 1.0)
+        if sum(counts_a) != sum(counts_b):
+            raise ValueError(f"{name}: totals {sum(counts_a)} and {sum(counts_b)}")
+        for row_a, row_b in zip(a, b):
+            for x, y in zip(row_a[:-1], row_b[:-1]):
+                if not math.isclose(float(x), float(y), rel_tol=1e-6, abs_tol=1e-12):
+                    raise ValueError(f"{name}: bin edges {row_a} and {row_b}")
+        worst = max(worst, sum(abs(x - y) for x, y in zip(counts_a, counts_b)) / total)
+    if worst > 1e-3:
+        raise ValueError(f"Spectra differ: {worst} of the particles change bins")
+    return len(cpu_files), worst
+
+
 def compare_canon(binary, output, mixed, tolerance=None):
     system, particles = canon_configuration(tolerance)
     rows = compare_runs(binary, output, system, particles, mixed)
     files, worst = compare_slices(output)
     print(f"ecsim_corr/canon: {files} particle slice files agree to {worst:.1e} (float32 files)", flush=True)
+    spectra, moved = compare_spectra(output)
+    print(f"ecsim_corr/canon: {spectra} spectra agree, {moved:.1e} of the particles in another bin", flush=True)
     cpu_boundary = boundary_rows(output / "cpu")
     cuda_boundary = boundary_rows(output / "cuda")
     for cpu_step, cuda_step in zip(cpu_boundary, cuda_boundary):

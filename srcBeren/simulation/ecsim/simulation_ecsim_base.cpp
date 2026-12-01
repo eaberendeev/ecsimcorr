@@ -629,6 +629,12 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
             resident_state_->download_second_moments(resident_species_index(name), axes, positions,
                                                      domain.cylindrical_axis(), moments.data().data());
         };
+        device_moments.spectrum = [this](const std::string& name) -> EnergySpectrum {
+            std::vector<int> counts;
+            double minimum = 0.0, maximum = 0.0;
+            resident_state_->download_spectrum(resident_species_index(name), counts, minimum, maximum);
+            return EnergySpectrum(counts, minimum, maximum);
+        };
         sources.device_moments = &device_moments;
     }
 #endif

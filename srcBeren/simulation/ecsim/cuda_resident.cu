@@ -388,8 +388,9 @@ struct MomentPlanes {
 // deposit_second_moments_on_planes of the host: m mpw v_a v_b (rr, pp, zz, rp, rz, zp) with the
 // linear node shape, from the particles whose shape reaches a requested plane. Nodes off the
 // planes receive partial sums and are not read.
-__global__ void deposit_second_moments(ParticleView particles, int count, ResidentGrid grid, double weight,
-                                       Vector3R center, MomentPlanes planes, double* moments) {
+__global__ void deposit_second_moments(ParticleView particles, int count, int scaled, double scale,
+                                       ResidentGrid grid, double weight, Vector3R center, MomentPlanes planes,
+                                       double* moments) {
     const int i = thread_index();
     if (i >= count || particles.removed(i))
         return;
@@ -403,7 +404,8 @@ __global__ void deposit_second_moments(ParticleView particles, int count, Reside
     }
     if (!near)
         return;
-    const Vector3R velocity = particles.velocity(i);
+    // The pending energy correction of the first `scaled` particles, as in the particle snapshot.
+    const Vector3R velocity = (i < scaled ? scale : 1.0) * particles.velocity(i);
     const double x = position[0] - center[0], y = position[1] - center[1];
     const double radius2 = x * x + y * y;
     Vector3R v = velocity;
@@ -427,6 +429,44 @@ __global__ void deposit_second_moments(ParticleView particles, int count, Reside
         const int index = node.dot(grid.strides) / components;
         for (int c = 0; c < 6; ++c) atomicAdd(moments + std::size_t(index) * 6 + c, w * moment[c]);
     }
+}
+
+// ParticlesArray::calculate_energy_spectrum: kinetic energies of the stored particles with their
+// pending correction, range first (non-negative doubles order as their bit patterns), then bins.
+__device__ double particle_energy(const ParticleView& particles, int i, int scaled, double scale,
+                                  double kinetic_scale) {
+    const double factor = i < scaled ? scale : 1.0;
+    return kinetic_scale * factor * factor * particles.velocity(i).squaredNorm();
+}
+
+__global__ void energy_range(ParticleView particles, int count, int scaled, double scale, double kinetic_scale,
+                             unsigned long long* range) {
+    const int i = thread_index();
+    if (i >= count || particles.removed(i))
+        return;
+    const double energy = particle_energy(particles, i, scaled, scale, kinetic_scale);
+    const unsigned long long bits = __double_as_longlong(energy);
+    atomicMin(range, bits);
+    atomicMax(range + 1, bits);
+}
+
+constexpr int spectrum_bins = 1000;
+
+__global__ void energy_histogram(ParticleView particles, int count, int scaled, double scale, double kinetic_scale,
+                                 double minimum, double width, int* counts) {
+    __shared__ int bins[spectrum_bins];
+    for (int b = threadIdx.x; b < spectrum_bins; b += blockDim.x) bins[b] = 0;
+    __syncthreads();
+    const int i = thread_index();
+    if (i < count && !particles.removed(i)) {
+        const double energy = particle_energy(particles, i, scaled, scale, kinetic_scale);
+        const int index = min(max(static_cast<int>((energy - minimum) / width), 0), spectrum_bins - 1);
+        atomicAdd(bins + index, 1);
+    }
+    __syncthreads();
+    for (int b = threadIdx.x; b < spectrum_bins; b += blockDim.x)
+        if (bins[b] != 0)
+            atomicAdd(counts + b, bins[b]);
 }
 
 // The CPU diagnostic includes periodic aliases and all halo rows.
@@ -3189,11 +3229,42 @@ void ResidentState::download_second_moments(int species, const std::vector<int>&
     s.diagnostic.reserve(entries);
     s.diagnostic.clear();
     if (sp.charge_to_mass != 0.0 && sp.stored != 0)
-        deposit_second_moments<<<blocks(sp.stored), threads>>>(sp.view(), sp.stored, s.grid,
+        deposit_second_moments<<<blocks(sp.stored), threads>>>(sp.view(), sp.stored, sp.scaled, sp.scale, s.grid,
                                                                sp.macro_charge / sp.charge_to_mass, center, planes,
                                                                s.diagnostic.data());
     check(cudaGetLastError(), "deposit resident CUDA second moments");
     s.diagnostic.download(moments, entries);
+}
+
+void ResidentState::download_spectrum(int species, std::vector<int>& counts, double& minimum, double& maximum) {
+    Storage& s = *state_;
+    const DeviceSpecies& sp = *s.species.at(species);
+    counts.assign(spectrum_bins, 0);
+    minimum = std::numeric_limits<double>::max();
+    maximum = std::numeric_limits<double>::lowest();
+    if (sp.stored == 0)
+        return;
+    DeviceBuffer<unsigned long long> range(2);
+    const unsigned long long initial[2] = {~0ull, 0ull};
+    range.upload(initial);
+    energy_range<<<blocks(sp.stored), threads>>>(sp.view(), sp.stored, sp.scaled, sp.scale, sp.kinetic_scale,
+                                                 range.data());
+    unsigned long long bits[2];
+    range.download(bits);
+    if (bits[0] == ~0ull)
+        return;
+    minimum = __builtin_bit_cast(double, bits[0]);
+    maximum = __builtin_bit_cast(double, bits[1]);
+    if (minimum == maximum) {
+        minimum -= 0.1;
+        maximum += 0.1;
+    }
+    DeviceBuffer<int> device_counts(spectrum_bins);
+    device_counts.clear();
+    energy_histogram<<<blocks(sp.stored), threads>>>(sp.view(), sp.stored, sp.scaled, sp.scale, sp.kinetic_scale,
+                                                     minimum, (maximum - minimum) / spectrum_bins, device_counts.data());
+    check(cudaGetLastError(), "resident CUDA energy spectrum");
+    device_counts.download(counts.data());
 }
 
 Vector3R ResidentState::kinetic_components(int species) const {
