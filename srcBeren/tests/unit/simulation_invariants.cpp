@@ -445,7 +445,7 @@ void corr_acceleration_matches_trajectory_current() {
     }
 }
 
-void absorbed_work_stays_at_wall(int passes, bool first_half, bool local, bool survivor = true) {
+void absorbed_work_stays_at_wall(int passes, bool first_half, bool local) {
     constexpr double dt = 1e-4, speed = 0.2, mpw = 1e-7;
     nlohmann::json config = settings("ecsim_corr");
     config["Dt"] = dt;
@@ -462,15 +462,14 @@ void absorbed_work_stays_at_wall(int passes, bool first_half, bool local, bool s
     sim.init();
     ParticlesArray& beam = *sim.species.at("Beam");
     beam.add_particle(Particle({10.3 - (first_half ? 0.25 : 0.75) * speed * dt, 6, 2}, {speed, 0, 0}));
-    if (survivor)
-        beam.add_particle(Particle({5, 6, 2}, {0, speed, 0}));
+    beam.add_particle(Particle({5, 6, 2}, {0, speed, 0}));
     for (int i = GHOST_CELLS + 8; i < sim.domain.size().x(); ++i)
         for (int j = 0; j < sim.domain.size().y(); ++j)
             for (int k = 0; k < sim.domain.size().z(); ++k) sim.fieldEn(i, j, k, 0) = 0.01;
     sim.bc_handler.apply_to_fields(sim.fieldEn, FieldType::ELECTRIC, sim.domain);
     sim.prepare_step(1);
     sim.make_step(1);
-    check::equal(beam.get_total_num_of_particles(), survivor ? 1 : 0, "the particle crossing the cylinder is removed");
+    check::equal(beam.get_total_num_of_particles(), 1, "the particle crossing the cylinder is removed");
     check::equal(beam.step_state.boundary.at(Face::CYLINDER).lost_count, 1, "one absorbed marker");
     for (int cell = 0; cell < beam.size(); ++cell)
         for (const Particle& p : beam(cell))

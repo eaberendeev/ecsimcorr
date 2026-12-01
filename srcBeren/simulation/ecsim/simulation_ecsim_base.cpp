@@ -78,7 +78,8 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
 bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[maybe_unused]] int corrector_passes,
                                         [[maybe_unused]] ChargeContinuityResidual* continuity,
                                         [[maybe_unused]] double response_tolerance,
-                                        [[maybe_unused]] double* wall_work) {
+                                        [[maybe_unused]] double* wall_work,
+                                        [[maybe_unused]] bool quadratic_predictor) {
     if (!uses_resident_cuda())
         return false;
 #ifdef BEREN_ENABLE_CUDA
@@ -255,7 +256,8 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
         dampingEnergy_ = resident_state_->apply_damping(fieldE.data().data(), fieldB.data().data());
     ecsim_cuda::ResidentContinuity norms;
     filtered_current_power_ =
-        resident_state_->step(correction, corrector_passes, continuity != nullptr ? &norms : nullptr);
+        resident_state_->step(correction, corrector_passes, continuity != nullptr ? &norms : nullptr,
+                              quadratic_predictor);
     if (continuity != nullptr)
         *continuity = {norms.l2, norms.linf};
     if (wall_work != nullptr)

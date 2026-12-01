@@ -61,6 +61,9 @@ void SimulationEcsimCorr::init_fields() {
         throw std::invalid_argument("ECSIM-Corr corrector passes need CPU particles or resident CUDA");
     if (local_correction_ && (resident || staged))
         throw std::invalid_argument("ECSIM-Corr local energy correction requires CPU particles");
+    quadratic_point_predictor_ = system_config.value("QuadraticPointPredictor", false);
+    if (quadratic_point_predictor_ && staged && !resident)
+        throw std::invalid_argument("ECSIM-Corr QuadraticPointPredictor needs CPU particles or resident CUDA");
     if (bc_handler.path_policy().active()) {
         current_mask_.resize(domain.size(), 3);
         current_mask_.data().setOnes();
@@ -131,6 +134,93 @@ void SimulationEcsimCorr::deposit_trial_current() {
         trial_current_ *= 0.5;
         bc_handler.apply_to_fields(trial_current_, FieldType::CURRENT, domain);
         fieldJe += trial_current_;
+    }
+}
+
+namespace {
+void deposit_compatible_point_current(const ParticlesArray& species,
+                                      const Field3d& electric, const Field3d& magnetic,
+                                      double dt, Field3d& current) {
+    const Domain& domain = species.get_domain();
+    const GridNodeView<const Field3d> e(electric);
+    const GridNodeView<const Field3d> magnetic_view(magnetic);
+    const Array3D<std::vector<Particle>>& midpoint = species.cells();
+    const double weight = species.charge() * species.mpw();
+    const double qm = species.charge() / species.mass();
+#pragma omp parallel for schedule(dynamic, 64)
+    for (int bin = 0; bin < midpoint.capacity(); ++bin) {
+        const std::vector<Particle>& particles = midpoint(bin);
+        if (particles.empty())
+            continue;
+        const Vector3I cell = checked_floor_index(domain.to_cell_coordinates(particles.front().coord));
+        const Vector3I origin = deposition_origin(cell);
+        CurrentBuffer<4> buffer;
+        buffer.zero();
+        for (const Particle& first : particles) {
+            const Vector3R coord = domain.to_cell_coordinates(first.coord);
+            const Stencil3D<2> no = make_linear_stencil_at(coord, cell);
+            const Stencil3D<2> sh = make_linear_stencil_at(
+                coord, linear_half_shifted_origin(coord, cell), Vector3R::Constant(0.5));
+            const Stencil3D<3> quadratic = make_point_stencil<ShapeType::Quadratic>(coord);
+            Particle last = first;
+            borisPusher::update_vEB(last, qm, gather_quadratic_electric(e, quadratic, sh),
+                                    interpolateB(magnetic_view, no, sh), dt);
+            const Vector3R value = (0.5 * weight) * (first.velocity + last.velocity);
+            for (int d = 0; d < 3; ++d) {
+                const Axis along = static_cast<Axis>(d);
+                const Axis a = static_cast<Axis>((d + 1) % 3);
+                const Axis b = static_cast<Axis>((d + 2) % 3);
+                Vector3I index;
+                for (int i = 0; i < 2; ++i) {
+                    index[along] = sh.node(i, along) - origin[along];
+                    for (int j = 0; j < 3; ++j) {
+                        index[a] = quadratic.node(j, a) - origin[a];
+                        for (int k = 0; k < 3; ++k) {
+                            index[b] = quadratic.node(k, b) - origin[b];
+                            buffer(index.x(), index.y(), index.z(), d) +=
+                                value[d] * sh(i, along) * quadratic(j, a) * quadratic(k, b);
+                        }
+                    }
+                }
+            }
+        }
+        flush_current_buffer(current, buffer, to_storage_index(origin));
+    }
+}
+}
+
+// The quadratic response is evaluated as a current on the midpoint particles.
+// The predictor matrix containing the linear response is reused as the
+// preconditioner for a single correction. The trajectory current is untouched.
+void SimulationEcsimCorr::refine_quadratic_point_predictor(const Operator& matrix, bool check) {
+    RECORD_TIMER;
+    const double dt = dt_;
+    const std::function<Field3d()> residual_at_predictor = [&]() -> Field3d {
+        const Field3d electric = fieldEp + fieldE_external;
+        Field3d current = Field3d::Zero(domain.size(), 3);
+        for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+            deposit_compatible_point_current(entry.second.get(), electric, fieldBFull, dt, current);
+        bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+        return 0.5 * dt * field_system.restrict(fieldJp - current) +
+               field_system.L * field_system.restrict(electric);
+    };
+    const Field3d rhs = residual_at_predictor();
+    const double before = rhs.norm();
+    if (before == 0)
+        return;
+    Field3d zero = rhs;
+    zero.setZero();
+    Field3d update = zero;
+    const double error = solve_linear_system<BicgstabSolver<Field3d>>(matrix, rhs, update, zero);
+    Field3d correction(domain.size(), 3);
+    field_system.prolong(update, correction);
+    fieldEp += correction;
+    bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
+    LOG_STEP("  quadratic predictor: initial residual=" << before << " solver error=" << error << "\n");
+    if (check) {
+        const Field3d after = residual_at_predictor() - matrix * update;
+        LOG_STEP("  quadratic predictor check: |new residual|=" << after.norm()
+                 << " relative=" << after.norm() / before << "\n");
     }
 }
 
@@ -340,7 +430,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     const bool check_continuity = charge_continuity_requested(timestep);
     ChargeContinuityResidual resident_norms{};
     if (resident_step(true, corrector_passes_, check_continuity ? &resident_norms : nullptr, response_tolerance_,
-                      &wall_transfer_)) {
+                      &wall_transfer_, quadratic_point_predictor_)) {
         collect_current(fieldJe);
         if (check_continuity)
             continuity_ = resident_norms;
@@ -358,6 +448,8 @@ void SimulationEcsimCorr::make_step(const int timestep) {
         const Operator& A =
             predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp, response_tolerance_);
         bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
+        if (quadratic_point_predictor_)
+            refine_quadratic_point_predictor(A, timestep == system_config.value("StartTimeStep", 0) + 1);
         for (int pass = 0; pass < corrector_passes_; ++pass) {
             deposit_trial_current();
             refine_predicted_field(A);

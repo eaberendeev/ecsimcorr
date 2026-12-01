@@ -123,7 +123,9 @@ class ResidentState {
     ResidentState& operator=(const ResidentState&) = delete;
 
     // `corrector_passes` applies to ECSIM-Corr (`correction`) only.
-    double step(bool correction, int corrector_passes, ResidentContinuity* continuity);
+    // `quadratic_predictor` refines E' as SimulationEcsimCorr::refine_quadratic_point_predictor.
+    double step(bool correction, int corrector_passes, ResidentContinuity* continuity,
+                bool quadratic_predictor = false);
     void append_particles(int species, const std::vector<ResidentParticle>& particles);
     double apply_damping(double* damped_electric, double* damped_magnetic);
     // Predictor snapshots are optional when diagnostics only use corrected fields.

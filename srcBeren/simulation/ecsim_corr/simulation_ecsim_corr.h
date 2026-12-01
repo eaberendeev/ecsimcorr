@@ -52,6 +52,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     std::map<std::string, std::vector<AbsorbedPath>> absorbed_first_half_;
     Field3d current_mask_;
     bool local_correction_ = false;
+    bool quadratic_point_predictor_ = false;
     double wall_transfer_ = 0;
     double local_work_residual_ = 0;
 
@@ -76,6 +77,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
     void refine_predicted_field(const Operator& A);
+    void refine_quadratic_point_predictor(const Operator& matrix, bool check);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
 };

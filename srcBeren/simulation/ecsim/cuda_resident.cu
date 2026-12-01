@@ -1145,6 +1145,43 @@ __global__ void push_point_current(ParticleView particles, const int* stored, Re
     add_push_sums<threads>(contribution, sums);
 }
 
+// SimulationEcsimCorr::deposit_compatible_point_current: the particles at x^{n+1/2}, v^n are
+// pushed by E' with the compatible force (not stored) and deposit q mpw (v^n + v')/2 with the
+// weights of that force, half-shifted linear along each component and quadratic across it.
+// The current condition masks the deposit before the periodic owner fold, as on the host.
+__global__ void deposit_quadratic_point_current(ParticleView particles, const int* stored, ResidentGrid grid,
+                                                double dt_qm, double macro_charge, const double* electric,
+                                                const double* magnetic, const int* storage_owner,
+                                                const double* current_scale, double* current) {
+    const int i = thread_index();
+    if (i >= *stored)
+        return;
+    const Vector3R coord = normalized(particles.position(i), grid);
+    const Vector3I origin = cell_origin(coord);
+    const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
+    const QuadraticAcross across = quadratic_across(coord, origin);
+    const Vector3R velocity = particles.velocity(i);
+    const Vector3R next = borisPusher::updated_velocity(velocity, dt_qm,
+                                                        gather_compatible_electric(electric, stencil, across, grid.strides),
+                                                        gather<true>(magnetic, stencil, grid.strides));
+    const Vector3R value = (0.5 * macro_charge) * (velocity + next);
+    for (int component = 0; component < 3; ++component) {
+        const int a = (component + 1) % 3;
+        const int b = (component + 2) % 3;
+        const int first = stencil.base + component + stencil.shifted_origin_offset[component] * grid.strides[component] +
+                          across.origin_offset[a] * grid.strides[a] + across.origin_offset[b] * grid.strides[b];
+        for (int along = 0; along < 2; ++along)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k) {
+                    const int index = first + along * grid.strides[component] + j * grid.strides[a] + k * grid.strides[b];
+                    const double weight = stencil.weights[1][component][along] * across.weights[a][j] * across.weights[b][k];
+                    const double scaled = current_scale[index] * weight * value[component];
+                    if (scaled != 0.0)
+                        atomicAdd(current + storage_owner[index], scaled);
+                }
+    }
+}
+
 constexpr int max_response_species = 4;
 
 struct ResponseSpecies {
@@ -2316,6 +2353,39 @@ struct ResidentState::Storage {
         check(cudaGetLastError(), "resident CUDA corrector pass");
     }
 
+    // SimulationEcsimCorr::refine_quadratic_point_predictor: the residual of the predictor at E'
+    // with the compatible point current, dt/2 (Jp - Jc) + L E', is solved with the predictor
+    // matrix (zero initial guess) and added to E'.
+    void quadratic_point_predictor(std::size_t* iterations) {
+        const unsigned storage_blocks = blocks(field_count), field_blocks = blocks(unknown_count);
+        trial_total.reserve(field_count);
+        pass_rhs.reserve(unknown_count);
+        pass_delta.reserve(unknown_count);
+        trial_total.clear();
+        for (const std::unique_ptr<DeviceSpecies>& entry : species) {
+            DeviceSpecies& sp = *entry;
+            if (sp.charge_to_mass == 0.0 || sp.macro_charge == 0.0 || sp.stored == 0)
+                continue;
+            deposit_quadratic_point_current<<<blocks(sp.stored), threads>>>(
+                sp.view(), &sp.totals.data()->stored, grid, dt * sp.charge_to_mass, sp.macro_charge,
+                combined_e.data(), combined_b.data(), storage_owner.data(), current_scale.data(), trial_total.data());
+        }
+        restrict_field<<<field_blocks, threads>>>(unknown_count, owner.data(), combined_e.data(), guess.data());
+        response_operator->multiply_device(guess.data(), pass_rhs.data());
+        restrict_combination<<<field_blocks, threads>>>(unknown_count, owner.data(), 0.5 * dt,
+                                                        current_predicted.data(), -0.5 * dt, trial_total.data(),
+                                                        pass_delta.data());
+        combine<<<field_blocks, threads>>>(unknown_count, 1.0, pass_rhs.data(), 1.0, pass_delta.data(),
+                                           pass_rhs.data());
+        pass_delta.clear();
+        predictor->solve_device(pass_rhs.data(), pass_delta.data(), SLE_SOLVER_MAX_ITERATIONS, SLE_SOLVER_TOLERANCE,
+                                iterations);
+        add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), pass_delta.data(),
+                                                   electric_scale.data(), ep.data());
+        combine<<<storage_blocks, threads>>>(field_count, 1.0, ep.data(), 1.0, external_e.data(), combined_e.data());
+        check(cudaGetLastError(), "resident CUDA quadratic point predictor");
+    }
+
     void assemble_response(ResponseOutput output) {
         ResponseSpeciesList list{};
         bool sparse = false;
@@ -2528,7 +2598,8 @@ double ResidentState::apply_damping(double* damped_electric, double* damped_magn
     return loss;
 }
 
-double ResidentState::step(bool correction, int corrector_passes, ResidentContinuity* continuity) {
+double ResidentState::step(bool correction, int corrector_passes, ResidentContinuity* continuity,
+                           bool quadratic_predictor) {
     Storage& s = *state_;
     const unsigned storage_blocks = blocks(s.field_count), field_blocks = blocks(s.unknown_count);
     std::size_t predictor_iterations = 0, pass_iterations = 0, corrector_iterations = 0, particles = 0;
@@ -2620,6 +2691,11 @@ double ResidentState::step(bool correction, int corrector_passes, ResidentContin
                                                     s.dynamic_term.data());
         }
         s.profile.end();
+        if (quadratic_predictor) {
+            s.profile.begin(ResidentStage::passes);
+            s.quadratic_point_predictor(&pass_iterations);
+            s.profile.end();
+        }
         if (corrector_passes != 0) {
             s.profile.begin(ResidentStage::passes);
             for (int pass = 0; pass < corrector_passes; ++pass) {
