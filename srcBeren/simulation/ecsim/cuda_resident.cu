@@ -261,6 +261,9 @@ struct ResponseOutput {
     int response_rows;
     double* current;
     int* error;
+    // Active response rows: the boundary mask by unknown row (slot * mask_rows + row).
+    const char* row_mask = nullptr;
+    int mask_rows = 0;
 
     __device__ void add(std::size_t entry, double value) const {
         if (response_fp32 != nullptr) {
@@ -273,8 +276,11 @@ struct ResponseOutput {
 
     __device__ void add_stencil(int row, int slot, double value) const {
         const int index = response_row_index == nullptr ? row : response_row_index[row];
-        if (index >= 0)
-            add(std::size_t(slot) * response_rows + index, value);
+        if (index < 0)
+            return;
+        if (row_mask != nullptr && row_mask[std::size_t(slot) * mask_rows + row] == 0)
+            return;
+        add(std::size_t(slot) * response_rows + index, value);
     }
 };
 
@@ -302,6 +308,45 @@ __device__ int period_index(int logical, int period) {
         return logical + GHOST_CELLS;
     const int value = logical % period;
     return (value < 0 ? value + period : value) + GHOST_CELLS;
+}
+
+// Unknown rows that the response of the particles in occupied cells can reach: every component of
+// the nodes cell-1..cell+2 (the half-shifted linear support of the electric components).
+__global__ void mark_response_rows(int cell_count, const int* const* offsets, int species_count, ResidentGrid grid,
+                                   const int* unknown, int* flags) {
+    const int cell = thread_index();
+    if (cell >= cell_count)
+        return;
+    int population = 0;
+    for (int s = 0; s < species_count; ++s)
+        population += offsets[s][(cell + 1) * support_groups] - offsets[s][cell * support_groups];
+    if (population == 0)
+        return;
+    int base[components];
+    for (int axis = 0; axis < components; ++axis)
+        base[axis] = (cell * components / grid.strides[axis]) % grid.size[axis];
+    for (int x = -1; x <= 2; ++x)
+        for (int y = -1; y <= 2; ++y)
+            for (int z = -1; z <= 2; ++z) {
+                const int node[components] = {base[0] + x, base[1] + y, base[2] + z};
+                bool inside = true;
+                for (int axis = 0; axis < components; ++axis)
+                    inside &= node[axis] >= 0 && node[axis] < grid.size[axis];
+                if (!inside)
+                    continue;
+                const int point = node[0] * grid.strides[0] + node[1] * grid.strides[1] + node[2] * grid.strides[2];
+                for (int component = 0; component < components; ++component) {
+                    const int row = unknown[point + component];
+                    if (row >= 0)
+                        flags[row] = 1;
+                }
+            }
+}
+
+__global__ void index_response_rows(int rows, const int* flags, const int* positions, int* index) {
+    const int row = thread_index();
+    if (row < rows)
+        index[row] = flags[row] != 0 ? positions[row] : -1;
 }
 
 __global__ void deposit_charge(ParticleView particles, int count, ResidentGrid grid, Vector3I periods,
@@ -2040,6 +2085,7 @@ struct ResidentState::Storage {
           mask_compact_response(compact_predictor &&
                                 std::find(input.boundary.response_mask, input.boundary.response_mask + nonzeros, 0) !=
                                     input.boundary.response_mask + nonzeros),
+          active_response(compact_predictor && envOptions::getenvParsed<bool>("BEREN_CUDA_ACTIVE_RESPONSE", false)),
           cache_magnetic(envOptions::getenvParsed<bool>("BEREN_CUDA_RESPONSE_SHARED_B", false)),
           reorder_interval(envOptions::getenvParsed<int>("BEREN_CUDA_REORDER_INTERVAL", 1)),
           sparse_direct_current(envOptions::getenvParsed<bool>("BEREN_CUDA_SPARSE_DIRECT_CURRENT", false)),
@@ -2188,7 +2234,14 @@ struct ResidentState::Storage {
         packed_response_rows = unknown_count;
         std::vector<int> response_index;
         std::vector<char> packed_mask;
-        if (mask_compact_response) {
+        if (active_response) {
+            // Rows of the response follow the occupied cells each step; the stride stays one row each.
+            response_row_index.reserve(unknown_count);
+            response_row_flags.reserve(unknown_count);
+            response_row_positions.reserve(unknown_count);
+            if (mask_compact_response)
+                packed_mask.assign(std::size_t(unknown_count) * response_stencil_slots, 0);
+        } else if (mask_compact_response) {
             response_index.assign(unknown_count, -1);
             packed_response_rows = 0;
             for (int row = 0; row < unknown_count; ++row) {
@@ -2228,6 +2281,9 @@ struct ResidentState::Storage {
                     ++mapped;
                     if (!compact_predictor) {
                         entries[begin + position] = slot * unknown_count + row;
+                    } else if (active_response && mask_compact_response) {
+                        packed_mask[std::size_t(slot) * unknown_count + row] =
+                            input.boundary.response_mask[begin + position];
                     } else if (mask_compact_response && response_index[row] >= 0) {
                         const std::size_t entry = std::size_t(slot) * packed_response_rows + response_index[row];
                         packed_mask[entry] = input.boundary.response_mask[begin + position];
@@ -2287,7 +2343,7 @@ struct ResidentState::Storage {
             species.push_back(std::make_unique<DeviceSpecies>(input_species, field_count, key_count));
         std::size_t bytes = 0;
         check(cub::DeviceScan::ExclusiveSum(nullptr, bytes, heads.data(), heads.data(),
-                                            std::max(key_count, bins.count) + 1),
+                                            std::max({key_count, bins.count, unknown_count}) + 1),
               "size resident CUDA particle sort scan");
         scan_scratch.reserve(bytes);
     }
@@ -2550,6 +2606,30 @@ struct ResidentState::Storage {
         profile.end();
     }
 
+    // Index of the response rows reached by the occupied cells of the sorted charged species.
+    void index_active_response_rows() {
+        if (species_offsets.capacity() == 0) {
+            std::vector<const int*> pointers;
+            for (const std::unique_ptr<DeviceSpecies>& entry : species)
+                if (entry->macro_charge != 0.0)
+                    pointers.push_back(entry->offsets.data());
+            species_offsets.reserve(std::max<std::size_t>(1, pointers.size()));
+            species_offsets.upload(pointers.data(), pointers.size());
+            charged_species_count = static_cast<int>(pointers.size());
+        }
+        response_row_flags.clear();
+        mark_response_rows<<<blocks(cell_count), threads>>>(cell_count, species_offsets.data(), charged_species_count,
+                                                            grid, unknown.data(), response_row_flags.data());
+        std::size_t bytes = scan_scratch.capacity();
+        check(cub::DeviceScan::ExclusiveSum(scan_scratch.data(), bytes, response_row_flags.data(),
+                                            response_row_positions.data(), unknown_count),
+              "scan resident CUDA response rows");
+        index_response_rows<<<blocks(unknown_count), threads>>>(unknown_count, response_row_flags.data(),
+                                                               response_row_positions.data(),
+                                                               response_row_index.data());
+        check(cudaGetLastError(), "index resident CUDA response rows");
+    }
+
     void assemble_response(ResponseOutput output) {
         ResponseSpeciesList list{};
         bool sparse = false;
@@ -2681,15 +2761,18 @@ struct ResidentState::Storage {
     const int wall_count, dirichlet_count, divergence_nonzeros;
     unsigned wall_mask = 0;
     int wall_faces = 0;
-    const bool stencil, compact_predictor, mask_compact_response, cache_magnetic;
+    const bool stencil, compact_predictor, mask_compact_response, active_response, cache_magnetic;
     const int reorder_interval;
     const bool sparse_direct_current;
     std::size_t steps = 0;
     const std::size_t matrix_entries;
     int packed_response_rows = 0;
+    int charged_species_count = 0;
     DeviceBuffer<int> owner, unknown, response_offsets, response_columns, stencil_layout, stencil_columns;
     DeviceBuffer<StencilColumnOffsets> stencil_offsets;
     DeviceBuffer<int> response_slot_offsets, irregular_response_slots, response_row_index;
+    DeviceBuffer<int> response_row_flags, response_row_positions;
+    DeviceBuffer<const int*> species_offsets;
     DeviceBuffer<ecsim_response::cuda::RegularPositions> regular_positions;
     DeviceBuffer<int> storage_owner, fixed_offsets, fixed_indices, dirichlet_rows;
     DeviceBuffer<double> fixed_coefficients, dirichlet_values;
@@ -2777,7 +2860,7 @@ double ResidentState::step(bool correction, int corrector_passes, ResidentContin
     s.raw_predicted.clear();
     s.current_predicted.clear();
     s.port_power.clear();
-    const ResponseOutput response_output{s.stencil ? s.unknown_count : 0,
+    ResponseOutput response_output{s.stencil ? s.unknown_count : 0,
                                          s.response_offsets.data(),
                                          s.response_slot_offsets.data(),
                                          s.irregular_response_slots.data(),
@@ -2789,6 +2872,11 @@ double ResidentState::step(bool correction, int corrector_passes, ResidentContin
                                          s.packed_response_rows,
                                          s.raw_predicted.data(),
                                          s.error.data()};
+    if (s.active_response) {
+        response_output.row_mask = s.mask_compact_response ? s.response_mask.data() : nullptr;
+        response_output.mask_rows = s.unknown_count;
+        response_output.response_mask = nullptr;
+    }
     if (s.rhs_stream) {
         const cudaStream_t stream = s.rhs_stream->stream;
         apply_curl<<<storage_blocks, threads, 0, stream>>>(s.field_count, s.curl_b, s.b.data(), 1.0, s.curl.data());
@@ -2817,6 +2905,8 @@ double ResidentState::step(bool correction, int corrector_passes, ResidentContin
         }
     }
     s.profile.begin(ResidentStage::response);
+    if (s.active_response)
+        s.index_active_response_rows();
     s.assemble_response(response_output);
     s.profile.end();
     s.profile.begin(ResidentStage::predictor_setup);
