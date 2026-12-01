@@ -1163,22 +1163,23 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
     const bool active = i < *stored;
     Vector3R coord;
     Vector3I origin;
+    PointStencil stencil{};
     if (active) {
         coord = normalized(particles.position(i), grid);
         origin = cell_origin(coord);
+        stencil = linear_stencil(coord, origin, grid.strides);
     }
     if (threadIdx.x == 0)
-        reference_base = active ? origin.dot(grid.strides) : -1;
+        reference_base = active ? stencil.base : -1;
     __syncthreads();
     if (active) {
-        const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
         const QuadraticAcross across = quadratic_across(coord, origin);
         const Vector3R velocity = particles.velocity(i);
         const Vector3R next = borisPusher::updated_velocity(
             velocity, dt_qm, gather_compatible_electric(electric, stencil, across, grid.strides),
             gather<true>(magnetic, stencil, grid.strides));
         const Vector3R value = (0.5 * macro_charge) * (velocity + next);
-        const bool shared = origin.dot(grid.strides) == reference_base;
+        const bool shared = stencil.base == reference_base;
         for (int component = 0; component < 3; ++component) {
             const int a = (component + 1) % 3;
             const int b = (component + 2) % 3;
