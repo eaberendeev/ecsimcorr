@@ -1153,75 +1153,58 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
                                                 double dt_qm, double macro_charge, const double* electric,
                                                 const double* magnetic, const int* storage_owner,
                                                 const double* current_scale, double* current) {
-    // Particles are sorted by cell: the nodes of a block share the 4^3 neighbourhood of the
-    // cell of its first particle and are summed in shared memory; others go straight to global.
-    constexpr int side = 4, block_nodes = side * side * side * 3;
-    __shared__ double block_current[block_nodes];
-    __shared__ int reference_base;
-    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) block_current[n] = 0.0;
+    // Particles are sorted by cell and support octant, so a warp nearly always shares the
+    // nodes of its first particle: the warp then sums each node before one atomic.
+    constexpr unsigned full = 0xffffffffu;
     const int i = thread_index();
     const bool active = i < *stored;
-    Vector3R coord;
-    Vector3I origin;
     PointStencil stencil{};
+    QuadraticAcross across{};
+    Vector3R value(0.0, 0.0, 0.0);
+    long long key = -1;
     if (active) {
-        coord = normalized(particles.position(i), grid);
-        origin = cell_origin(coord);
+        const Vector3R coord = normalized(particles.position(i), grid);
+        const Vector3I origin = cell_origin(coord);
         stencil = linear_stencil(coord, origin, grid.strides);
-    }
-    if (threadIdx.x == 0)
-        reference_base = active ? stencil.base : -1;
-    __syncthreads();
-    if (active) {
-        const QuadraticAcross across = quadratic_across(coord, origin);
+        across = quadratic_across(coord, origin);
         const Vector3R velocity = particles.velocity(i);
         const Vector3R next = borisPusher::updated_velocity(
             velocity, dt_qm, gather_compatible_electric(electric, stencil, across, grid.strides),
             gather<true>(magnetic, stencil, grid.strides));
-        const Vector3R value = (0.5 * macro_charge) * (velocity + next);
-        const bool shared = stencil.base == reference_base;
-        for (int component = 0; component < 3; ++component) {
-            const int a = (component + 1) % 3;
-            const int b = (component + 2) % 3;
-            Vector3I first;
-            first[component] = stencil.shifted_origin_offset[component];
-            first[a] = across.origin_offset[a];
-            first[b] = across.origin_offset[b];
-            for (int along = 0; along < 2; ++along)
-                for (int j = 0; j < 3; ++j)
-                    for (int k = 0; k < 3; ++k) {
-                        Vector3I node = first;
-                        node[component] += along;
-                        node[a] += j;
-                        node[b] += k;
-                        const double contribution = stencil.weights[1][component][along] * across.weights[a][j] *
-                                                    across.weights[b][k] * value[component];
-                        if (shared) {
-                            atomicAdd(&block_current[(((node[0] + 1) * side + node[1] + 1) * side + node[2] + 1) * 3 +
-                                                     component],
-                                      contribution);
-                        } else {
-                            const int index = stencil.base + component + node.dot(grid.strides);
-                            const double scaled = current_scale[index] * contribution;
-                            if (scaled != 0.0)
-                                atomicAdd(current + storage_owner[index], scaled);
-                        }
-                    }
-        }
+        value = (0.5 * macro_charge) * (velocity + next);
+        key = 64LL * stencil.base;
+        for (int axis = 0; axis < 3; ++axis)
+            key += (stencil.shifted_origin_offset[axis] + 1) << axis | (across.origin_offset[axis] + 1) << (axis + 3);
     }
-    __syncthreads();
-    if (reference_base < 0)
+    const long long leader = __shfl_sync(full, key, 0);
+    const bool uniform = __all_sync(full, !active || key == leader);
+    const bool lane_zero = (threadIdx.x % warp_size) == 0;
+    if (uniform && leader < 0)
         return;
-    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) {
-        const double sum = block_current[n];
-        if (sum == 0.0)
-            continue;
-        const int component = n % 3, cell = n / 3;
-        const Vector3I node((cell / (side * side)) - 1, (cell / side) % side - 1, cell % side - 1);
-        const int index = reference_base + component + node.dot(grid.strides);
-        const double scaled = current_scale[index] * sum;
-        if (scaled != 0.0)
-            atomicAdd(current + storage_owner[index], scaled);
+    for (int component = 0; component < 3; ++component) {
+        const int a = (component + 1) % 3;
+        const int b = (component + 2) % 3;
+        const int first = stencil.base + component +
+                          stencil.shifted_origin_offset[component] * grid.strides[component] +
+                          across.origin_offset[a] * grid.strides[a] + across.origin_offset[b] * grid.strides[b];
+        for (int along = 0; along < 2; ++along)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k) {
+                    double contribution = stencil.weights[1][component][along] * across.weights[a][j] *
+                                          across.weights[b][k] * value[component];
+                    const int index = first + along * grid.strides[component] + j * grid.strides[a] + k * grid.strides[b];
+                    if (uniform) {
+                        for (int offset = warp_size / 2; offset > 0; offset /= 2)
+                            contribution += __shfl_xor_sync(full, contribution, offset);
+                        if (!lane_zero)
+                            continue;
+                    } else if (!active) {
+                        continue;
+                    }
+                    const double scaled = current_scale[index] * contribution;
+                    if (scaled != 0.0)
+                        atomicAdd(current + storage_owner[index], scaled);
+                }
     }
 }
 
@@ -2423,14 +2406,10 @@ struct ResidentState::Storage {
                                            pass_rhs.data());
         profile.end();
         profile.begin(ResidentStage::quadratic_solve);
-        // The correction changes slowly between steps: start from the previous one.
-        if (quadratic_guess.capacity() == 0) {
-            quadratic_guess.reserve(unknown_count);
-            quadratic_guess.clear();
-        }
-        predictor->solve_device(pass_rhs.data(), quadratic_guess.data(), SLE_SOLVER_MAX_ITERATIONS,
-                                SLE_SOLVER_TOLERANCE, iterations);
-        add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), quadratic_guess.data(),
+        pass_delta.clear();
+        predictor->solve_device(pass_rhs.data(), pass_delta.data(), SLE_SOLVER_MAX_ITERATIONS, SLE_SOLVER_TOLERANCE,
+                                iterations);
+        add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), pass_delta.data(),
                                                    electric_scale.data(), ep.data());
         combine<<<storage_blocks, threads>>>(field_count, 1.0, ep.data(), 1.0, external_e.data(), combined_e.data());
         check(cudaGetLastError(), "resident CUDA quadratic point predictor");
@@ -2596,8 +2575,6 @@ struct ResidentState::Storage {
     PinnedValue<int> downloaded_error;
     PinnedValue<double> downloaded_port;
     DeviceBuffer<double> raw_predicted, current_predicted, current_total;
-    // Last correction of the quadratic point predictor, the initial guess of the next one.
-    DeviceBuffer<double> quadratic_guess;
     // Scratch of corrector_pass(), allocated on the first pass.
     DeviceBuffer<double> trial_total, pass_rhs, pass_delta;
     DeviceBuffer<int> divergence_offsets, divergence_columns;
