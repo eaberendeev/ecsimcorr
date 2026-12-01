@@ -107,7 +107,7 @@ class ElectronReflectionCondition : public OpenBoundaryCondition {
 //   Step   — постоянное поле dPhi/L в кольце [inner_radius, inner_radius + L];
 //   Cosine — Er = dPhi/L * (1 + cos(2*pi*(r - r0)/L)) на [r0 - L/2, r0 + L/2].
 // Оба профиля дают одинаковый перепад потенциала dPhi.
-enum class Er0Profile { Step, Cosine };
+enum class Er0Profile { Step, Cosine, Plateau };
 enum class Er0Mode { Overwrite, Solve };
 
 // Условие Er0: задаёт радиальное электрическое поле в кольцевой области

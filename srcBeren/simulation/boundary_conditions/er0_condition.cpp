@@ -8,6 +8,18 @@
 double Er0Condition::radial_field(double radius) const {
     if (profile_ == Er0Profile::Step)
         return radius >= inner_radius_ && radius <= inner_radius_ + width_ ? -potential_drop_ / width_ : 0.0;
+    if (profile_ == Er0Profile::Plateau) {
+        // Flat Er = -drop/r0 on [width, r0] with cosine ramps of length width at r = 0 and r = r0;
+        // the ramps integrate to width/2 each, so the full drop is kept.
+        if (radius <= 0.0 || radius >= r0_ + width_)
+            return 0.0;
+        const double plateau = -potential_drop_ / r0_;
+        if (radius < width_)
+            return 0.5 * plateau * (1.0 + std::cos(std::numbers::pi * (radius - width_) / width_));
+        if (radius <= r0_)
+            return plateau;
+        return 0.5 * plateau * (1.0 + std::cos(std::numbers::pi * (radius - r0_) / width_));
+    }
     const double offset = radius - r0_;
     if (std::abs(offset) >= 0.5 * width_)
         return 0.0;
