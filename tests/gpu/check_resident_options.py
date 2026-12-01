@@ -205,9 +205,9 @@ def boundary_rows(directory):
     return table
 
 
-def compare_open_cylinder(binary, output, mixed, passes, long_drift=False):
+def compare_open_cylinder(binary, output, mixed, passes, long_drift=False, quadratic=False):
     system, particles = configuration("ecsim_corr", "smoke", "magnetized")
-    system.update(LastTimestep=5, Dt=0.16, CorrectorPasses=passes,
+    system.update(LastTimestep=5, Dt=0.16, CorrectorPasses=passes, QuadraticPointPredictor=quadratic,
                   CylinderDomain={"center": [1.2, 0.9], "radius": 0.8},
                   Boundary_conditions=[{"open": [{"face": face} for face in
                                                   ("CYLINDER", "XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX")]}])
@@ -253,7 +253,52 @@ def compare_open_cylinder(binary, output, mixed, passes, long_drift=False):
     if not any(row["energyWallTransfer"] != 0.0 for row in rows):
         raise ValueError("Open cylinder fixture did not exercise wall transfer")
     case = "open-cylinder-long-drift" if long_drift else "open-cylinder"
+    case += "-quadratic" if quadratic else ""
     print(f"ecsim_corr/{case}-passes{passes}/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
+
+
+def canon_configuration():
+    """A small Canon trap: open cylinder, two coils, injected plasma, er0 plateau on both ends,
+    the quadratic point predictor and the global energy correction of the production runs."""
+    system, particles = configuration("ecsim_corr", "smoke", "magnetized")
+    cells, radius, centre_z = (24, 24, 40), 12.0, 20.0
+    plateau = {"profile": "plateau", "mode": "solv", "r0": 4.0, "width": 1.5, "potential_drop": 5.0}
+    system.update(Dx=1.0, Dy=1.0, Dz=1.0, Dt=2.0, LastTimestep=16, RecoveryInterval=16, NumPartPerCell=27,
+                  Tau=40, CorrectorPasses=0, QuadraticPointPredictor=True, EnergyCorrection="global",
+                  CylinderDomain={"center": [radius, radius], "radius": radius},
+                  ExternalFieldB=[{"uniform_field": {"value": [0.0, 0.0, 0.0]}},
+                                  {"coils": [{"z": centre_z - 13.0, "R": 11, "I": 2},
+                                             {"z": centre_z + 13.0, "R": 11, "I": 2}]}],
+                  Boundary_conditions=[{"open": [{"face": "CYLINDER"}]},
+                                       {"er0": dict(plateau, face="ZMIN")}, {"er0": dict(plateau, face="ZMAX")}])
+    for axis, count in zip("XYZ", cells):
+        system["NumCells" + axis] = count
+    system["diagnostics"]["outputs"].extend([
+        {"type": "boundary_stats", "interval": 1},
+        {"type": "recovery", "interval": system["LastTimestep"]},
+    ])
+    space = {"type": "cylinder_z", "center": [radius, radius, centre_z], "radius": 5, "half_length": 6}
+    pulse = {"type": "gaussian", "mean": [0, 0, 0], "sigma": [1.0, 1.0, 1.0]}
+    particles = {"particles": [
+        {"Name": name, "Charge": charge, "Density": 1.0, "Mass": mass, "NumPartPerCell": 27,
+         "distribution": [{"type": "injection", "dist_space": space, "dist_pulse": pulse,
+                           "density": system["Dt"] / system["Tau"]}]}
+        for name, charge, mass in (("Electrons", -1.0, 1.0), ("Ions", 1.0, 100.0))]}
+    return system, particles
+
+
+def compare_canon(binary, output, mixed):
+    system, particles = canon_configuration()
+    rows = compare_runs(binary, output, system, particles, mixed)
+    cpu_boundary = boundary_rows(output / "cpu")
+    cuda_boundary = boundary_rows(output / "cuda")
+    for cpu_step, cuda_step in zip(cpu_boundary, cuda_boundary):
+        for key, value in cpu_step.items():
+            if not math.isclose(value, cuda_step[key], rel_tol=1e-8, abs_tol=1e-10):
+                raise ValueError(f"{key}: CPU {value}, GPU {cuda_step[key]}")
+    if not any(row.get("energyWallTransfer", 0.0) != 0.0 for row in rows):
+        print("ecsim_corr/canon: note, no wall transfer in this window", flush=True)
+    print(f"ecsim_corr/canon-quadratic-er0-plateau/{'mixed' if mixed else 'fp64'}: resident options PASS", flush=True)
 
 
 if __name__ == "__main__":
@@ -263,7 +308,14 @@ if __name__ == "__main__":
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--periodic-only", action="store_true", help="run periodic response cases")
     scope.add_argument("--open-only", action="store_true", help="run open-wall cases")
+    scope.add_argument("--canon-only", action="store_true", help="run the cylinder cases of the Canon scheme")
     args = parser.parse_args()
+    if args.canon_only:
+        for mixed in (False, True):
+            compare_open_cylinder(args.binary.resolve(), args.output / f"cylinder-quadratic-{mixed}", mixed, 0,
+                                  quadratic=True)
+            compare_canon(args.binary.resolve(), args.output / f"canon-{mixed}", mixed)
+        sys.exit(0)
     if not args.periodic_only:
         for mixed in (False, True):
             for passes in (0, 1):
