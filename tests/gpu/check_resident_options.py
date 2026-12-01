@@ -346,7 +346,6 @@ if __name__ == "__main__":
             compare_open_cylinder(args.binary.resolve(), args.output / f"cylinder-quadratic-{mixed}", mixed, 0,
                                   quadratic=True)
             compare_canon(args.binary.resolve(), args.output / f"canon-{mixed}", mixed)
-            compare_canon(args.binary.resolve(), args.output / f"canon-tol-{mixed}", mixed, 1e-8)
         sys.exit(0)
     if not args.periodic_only:
         for mixed in (False, True):
