@@ -1269,11 +1269,10 @@ __global__ void __launch_bounds__(quadratic_cell_threads)
         if (sum == 0.0)
             continue;
         const int node = n / components;
-        Vector3I coordinate;
+        const int shift[components] = {node / (side * side) - 1, (node / side) % side - 1, node % side - 1};
+        int index = n % components;
         for (int axis = 0; axis < components; ++axis)
-            coordinate[axis] = (cell * components / grid.strides[axis]) % grid.size[axis];
-        coordinate += Vector3I(node / (side * side) - 1, (node / side) % side - 1, node % side - 1);
-        const int index = coordinate.dot(grid.strides) + n % components;
+            index += ((cell * components / grid.strides[axis]) % grid.size[axis] + shift[axis]) * grid.strides[axis];
         const double scaled = current_scale[index] * sum;
         if (scaled != 0.0)
             atomicAdd(current + storage_owner[index], scaled);
