@@ -2195,8 +2195,8 @@ struct ResidentState::Storage {
                                                stencil_columns.data(), stencil_offsets.data(),
                                                response_row_index.data(), packed_response_rows};
             if (compact_predictor) {
-                if (has_imposed_e)
-                    response_operator = std::make_unique<FieldSolver>(pattern, response_fp32.data(), false);
+                // L alone: the imposed field term and the quadratic point predictor residual.
+                response_operator = std::make_unique<FieldSolver>(pattern, response_fp32.data(), false);
                 predictor = std::make_unique<FieldSolver>(pattern, response_fp32.data(), input.mixed_precision,
                                                           &compact_yee);
             } else {
