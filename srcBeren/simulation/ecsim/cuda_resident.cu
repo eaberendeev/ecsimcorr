@@ -1213,6 +1213,73 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
     }
 }
 
+// The same current, one block per cell: the particles of a cell are contiguous after the sort
+// (offsets by cell and support octant), so the block sums their nodes in a 4^3 neighbourhood of
+// the cell in shared memory and adds each node to the global current once.
+constexpr int quadratic_cell_threads = 64;
+__global__ void __launch_bounds__(quadratic_cell_threads)
+    deposit_quadratic_cells(ParticleView particles, const int* offsets, ResidentGrid grid, double dt_qm,
+                            double macro_charge, const double* electric, const double* magnetic,
+                            const int* storage_owner, const double* current_scale, double* current) {
+    constexpr int side = 4, block_nodes = side * side * side * components;
+    const int cell = blockIdx.x;
+    const int begin = offsets[cell * support_groups], end = offsets[(cell + 1) * support_groups];
+    if (begin == end)
+        return;
+    __shared__ double block_current[block_nodes];
+    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) block_current[n] = 0.0;
+    __syncthreads();
+    for (int p = begin + threadIdx.x; p < end; p += blockDim.x) {
+        const Vector3R coord = normalized(particles.position(p), grid);
+        const Vector3I origin = cell_origin(coord);
+        const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
+        const QuadraticAcross across = quadratic_across(coord, origin);
+        const Vector3R velocity = particles.velocity(p);
+        const Vector3R next = borisPusher::updated_velocity(
+            velocity, dt_qm, gather_compatible_electric(electric, stencil, across, grid.strides),
+            gather<true>(magnetic, stencil, grid.strides));
+        const Vector3R value = (0.5 * macro_charge) * (velocity + next);
+#pragma unroll
+        for (int component = 0; component < 3; ++component) {
+            const int a = (component + 1) % 3;
+            const int b = (component + 2) % 3;
+            Vector3I first;
+            first[component] = stencil.shifted_origin_offset[component] + 1;
+            first[a] = across.origin_offset[a] + 1;
+            first[b] = across.origin_offset[b] + 1;
+#pragma unroll
+            for (int along = 0; along < 2; ++along)
+#pragma unroll
+                for (int j = 0; j < 3; ++j)
+#pragma unroll
+                    for (int k = 0; k < 3; ++k) {
+                        Vector3I node = first;
+                        node[component] += along;
+                        node[a] += j;
+                        node[b] += k;
+                        atomicAdd(&block_current[((node[0] * side + node[1]) * side + node[2]) * components + component],
+                                  stencil.weights[1][component][along] * across.weights[a][j] * across.weights[b][k] *
+                                      value[component]);
+                    }
+        }
+    }
+    __syncthreads();
+    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) {
+        const double sum = block_current[n];
+        if (sum == 0.0)
+            continue;
+        const int node = n / components;
+        Vector3I coordinate;
+        for (int axis = 0; axis < components; ++axis)
+            coordinate[axis] = (cell * components / grid.strides[axis]) % grid.size[axis];
+        coordinate += Vector3I(node / (side * side) - 1, (node / side) % side - 1, node % side - 1);
+        const int index = coordinate.dot(grid.strides) + n % components;
+        const double scaled = current_scale[index] * sum;
+        if (scaled != 0.0)
+            atomicAdd(current + storage_owner[index], scaled);
+    }
+}
+
 constexpr int max_response_species = 4;
 
 struct ResponseSpecies {
@@ -2398,9 +2465,15 @@ struct ResidentState::Storage {
             DeviceSpecies& sp = *entry;
             if (sp.charge_to_mass == 0.0 || sp.macro_charge == 0.0 || sp.stored == 0)
                 continue;
-            deposit_quadratic_point_current<<<blocks(sp.stored), threads>>>(
-                sp.view(), &sp.totals.data()->stored, grid, dt * sp.charge_to_mass, sp.macro_charge,
-                combined_e.data(), combined_b.data(), storage_owner.data(), current_scale.data(), trial_total.data());
+            if (sp.indexed_response)
+                deposit_quadratic_point_current<<<blocks(sp.stored), threads>>>(
+                    sp.view(), &sp.totals.data()->stored, grid, dt * sp.charge_to_mass, sp.macro_charge,
+                    combined_e.data(), combined_b.data(), storage_owner.data(), current_scale.data(),
+                    trial_total.data());
+            else
+                deposit_quadratic_cells<<<cell_count, quadratic_cell_threads>>>(
+                    sp.view(), sp.offsets.data(), grid, dt * sp.charge_to_mass, sp.macro_charge, combined_e.data(),
+                    combined_b.data(), storage_owner.data(), current_scale.data(), trial_total.data());
         }
         restrict_field<<<field_blocks, threads>>>(unknown_count, owner.data(), combined_e.data(), guess.data());
         response_operator->multiply_device(guess.data(), pass_rhs.data());
