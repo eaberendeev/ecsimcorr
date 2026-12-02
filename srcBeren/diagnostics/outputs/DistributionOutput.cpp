@@ -47,7 +47,8 @@ void DistributionOutput::output(int timestep, const Diagnostics&, const Diagnost
             << request_.region_min.z() << " region_max " << request_.region_max.x() << " " << request_.region_max.y()
             << " " << request_.region_max.z() << "\n";
         out << "# a_center b_center f (sum of weights per bin / (da db))\n";
-        const double da = (x.max - x.min) / x.bins, db = (y.max - y.min) / y.bins;
+        const double da = (x.max - x.min) / x.bins;
+        const double db = (y.max - y.min) / y.bins;
         for (int i = 0; i < x.bins; ++i)
             for (int j = 0; j < y.bins; ++j)
                 out << x.min + (i + 0.5) * da << " " << y.min + (j + 0.5) * db << " "

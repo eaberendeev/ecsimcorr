@@ -9,6 +9,7 @@
 #include <amgcl/make_solver.hpp>
 #include <amgcl/relaxation/spai0.hpp>
 #include <amgcl/solver/cg.hpp>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -51,7 +52,15 @@ class SimulationEccapfim : public Simulation {
     // Nodal charge density of the charged species, as deposited by the scheme.
     void collect_charge_density(Field3d& field) const;
 
-    Field3d fieldE, fieldEn, fieldEp, fieldB, fieldBn, fieldBHalf, fieldBInit, fieldE_external, fieldJ;
+    Field3d fieldE;
+    Field3d fieldEn;
+    Field3d fieldEp;
+    Field3d fieldB;
+    Field3d fieldBn;
+    Field3d fieldBHalf;
+    Field3d fieldBInit;
+    Field3d fieldE_external;
+    Field3d fieldJ;
     double nonlinear_residual = 0;
     int nonlinear_iterations = 0;
 
@@ -108,8 +117,8 @@ class SimulationEccapfim : public Simulation {
     }
 
     struct ParticleIteration {
-        ParticlesArray* species;
-        Array3D<std::vector<Particle>> initial, trial;
+        ParticlesArray* species;   // x^n, v^n: unchanged until accept_particles
+        Array3D<std::vector<Particle>> trial;
         Array3D<std::vector<algorithmsECCAPFIM::OrbitBoundaryEvents>> events;
         Field3d current;
         bool warm = false;   // `trial` holds orbits of a previous field iterate
@@ -154,12 +163,19 @@ class SimulationEccapfim : public Simulation {
     using BlockJacobiSolver = Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper,
                                                        eccapfim::BlockJacobi<Eigen::SparseMatrix<double>>>;
     BlockJacobiSolver maxwell_block_solver_;
-    bool use_ic_ = false, use_amgcl_ = false, use_block_jacobi_ = false, use_ngmres_ = false;
+    bool use_ic_ = false;
+    bool use_amgcl_ = false;
+    bool use_block_jacobi_ = false;
+    bool use_ngmres_ = false;
     size_t amgcl_iterations_ = 0;
     double amgcl_error_ = 0;
-    double absolute_tolerance_ = 1e-10, relative_tolerance_ = 1e-10, particle_tolerance_ = 1e-12;
+    double absolute_tolerance_ = 1e-10;
+    double relative_tolerance_ = 1e-10;
+    double particle_tolerance_ = 1e-12;
     double mixing_ = 0.5;
-    int max_iterations_ = 200, history_ = 6, particle_iterations_ = 100;
+    int max_iterations_ = 200;
+    int history_ = 6;
+    int particle_iterations_ = 100;
 
     // ---- Coupled E_h, B_h solve (eccapfim_coupled_fields.cpp) ---------------
     // Anderson and NGMRES use the mass matrix as nonlinear preconditioner.
@@ -184,8 +200,11 @@ class SimulationEccapfim : public Simulation {
     void check_mass_matrix(const Vector& state, const Vector& residual);
     bool coupled_fields_ = false;
     CoupledSolver coupled_solver_ = CoupledSolver::NewtonKrylov;
-    double coupled_atol_ = 1e-10, coupled_rtol_ = 1e-10;
-    int coupled_max_outer_ = 100, coupled_gmres_restart_ = 20, coupled_gmres_max_ = 60;
+    double coupled_atol_ = 1e-10;
+    double coupled_rtol_ = 1e-10;
+    int coupled_max_outer_ = 100;
+    int coupled_gmres_restart_ = 20;
+    int coupled_gmres_max_ = 60;
     // Eccapfim.accept_rtol: an unconverged step with |F| <= atol + accept_rtol |F_0|
     // is accepted instead of stopping the run (0: never).
     double accept_rtol_ = 0.0;
@@ -209,20 +228,30 @@ class SimulationEccapfim : public Simulation {
     // Frozen-response (dt/2) dJ/dE of Angus et al. (2023), with particles at
     // their latest trial orbits and `magnetic` the full field of the iterate.
     virtual void assemble_mass_matrix(const Field3d& magnetic);
-    // Adds W T W^T for a particle at `position`: W_c are the point weights of
-    // E_c on the Yee grid (S1 along c, S2 across c), as in the orbit kernels.
-    // Registers a particle for the current rebuild; thread-safe. The values
-    // are added by deposit_mass_points() in coloured, race-free passes.
-    void add_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response);
-    void deposit_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response);
-    void deposit_mass_points();
 
-    struct MassPoint {
-        Vector3R position;
-        Eigen::Matrix3d response;
+    // Response points of one population of markers: `points(cell)` of them in
+    // a storage cell of the markers, `point(cell, index)` the wrapped position
+    // of one, `response(cell, index, position)` its (dt/2) dJ/dE.
+    struct MassSource {
+        int cells = 0;
+        std::function<int(int)> points;
+        std::function<Vector3R(int, int)> point;
+        std::function<Eigen::Matrix3d(int, int, const Vector3R&)> response;
     };
 
-    std::vector<std::vector<MassPoint>> mass_points_;   // per thread, one rebuild
+    // Adds the points of `source`: they are counted per grid cell (prefix sum)
+    // and deposited cell by cell in colored, race-free passes; the response
+    // is computed at deposition and not stored.
+    void deposit_mass_source(const MassSource& source);
+    // Adds W T W^T for a particle at `position`: W_c are the point weights of
+    // E_c on the Yee grid (S1 along c, S2 across c), as in the orbit kernels.
+    void deposit_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response);
+    // Physical cell of a response point, x-major.
+    int mass_cell(const Vector3R& position) const;
+    // Physical cells grouped by color: cells of one color are at least four
+    // apart on every axis, also across periodic faces.
+    std::vector<std::vector<int>> mass_color_groups() const;
+
     // Point at which a particle enters the mass matrix for the orbit start -> end.
     // Sample `sample` of mass_matrix_samples_ evenly spaced chord points (unwrapped).
     Vector3R mass_matrix_point(const Vector3R& start, const Vector3R& end, int sample) const;
@@ -254,7 +283,8 @@ class SimulationEccapfim : public Simulation {
     // ---- Diagnostics and run control ----------------------------------------
     std::unique_ptr<Diagnostics> diagnostic_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
-    bool failure_dump_ = false, iteration_log_ = false;
+    bool failure_dump_ = false;
+    bool iteration_log_ = false;
     DampingParameters damping_parameters_;
     double damping_energy_ = 0;   // field energy removed by the layers before this step
     int current_timestep_ = 0;

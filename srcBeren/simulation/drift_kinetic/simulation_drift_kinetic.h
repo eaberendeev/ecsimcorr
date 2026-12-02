@@ -77,8 +77,9 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     void switch_models(int timestep);
 
     struct SwitchStatistics {
-        long to_guiding_center = 0, to_kinetic = 0;   // markers moved by the last call
-        double energy_defect = 0.0;                   // energy after - before the last call (rounding)
+        long to_guiding_center = 0;
+        long to_kinetic = 0;          // markers moved by the last call
+        double energy_defect = 0.0;   // energy after - before the last call (rounding)
     };
 
     // Statistics of the last switch for the guiding-centre part `<name>_gc`.
@@ -114,9 +115,11 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     };
 
     std::map<std::string, SwitchingSpecies> switching_;
-    double switch_omega_to_guiding_ = 1.0, switch_omega_to_kinetic_ = 0.5;     // thresholds of omega_c dt
-    double switch_radius_to_guiding_ = 1.0, switch_radius_to_kinetic_ = 1.5;   // thresholds of rho / h
-    int switch_interval_ = 1;                                                  // steps between model changes
+    double switch_omega_to_guiding_ = 1.0;
+    double switch_omega_to_kinetic_ = 0.5;   // thresholds of omega_c dt
+    double switch_radius_to_guiding_ = 1.0;
+    double switch_radius_to_kinetic_ = 1.5;   // thresholds of rho / h
+    int switch_interval_ = 1;                 // steps between model changes
 
     // Guiding centres absorbed by the walls in the last evaluation: energy at
     // the wall hit (< 0: kept) and the face, per cell and marker.
@@ -138,17 +141,24 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     int recovery_interval_ = 0;   // of the `recovery` output; 0: none
 
     std::unique_ptr<driftKinetic::YeeCoupling> coupling_;   // created in init(), after the boundaries
-    Species particles_, initial_particles_, trial_particles_;
+    // particles_ hold R^n, v_par^n until accept_nonlinear_step; trial_particles_ the iterate.
+    Species particles_;
+    Species trial_particles_;
     std::map<std::string, driftKinetic::PushStatistics> push_stats_;
     driftKinetic::GuidingCenterPush push_;
-    double push_atol_ = 1e-16, push_rtol_ = 1e-13;   // configured; scaled by inexact orbits
+    double push_atol_ = 1e-16;
+    double push_rtol_ = 1e-13;   // configured; scaled by inexact orbits
     int push_iterations_ = 100;
     driftKinetic::AdaptiveSubstepping adaptive_;
-    Field3d magnetic_begin_, magnetic_end_;                        // full B^n and B^{n+1} of the current iterate
-    std::vector<Field3d> thread_current_, thread_magnetization_;   // per-thread deposits of one evaluation
+    Field3d magnetic_begin_;
+    Field3d magnetic_end_;   // full B^n and B^{n+1} of the current iterate
+    std::vector<Field3d> thread_current_;
+    std::vector<Field3d> thread_magnetization_;   // per-thread deposits of one evaluation
     // Per-species sources of the last field evaluation; the current
     // J_gc + curl_B M of the accepted step feeds the diagnostics.
-    std::map<std::string, Field3d> species_free_current_, species_magnetization_, species_current_;
+    std::map<std::string, Field3d> species_free_current_;
+    std::map<std::string, Field3d> species_magnetization_;
+    std::map<std::string, Field3d> species_current_;
     std::map<std::string, std::unique_ptr<driftKinetic::GuidingCenterMoments>> moment_adapters_;
     MomentSources moment_sources_;
     double previous_energy_ = 0.0;
@@ -156,6 +166,6 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     bool coord_is_gc_ = false;
     bool evolve_fields_ = true;
     bool fail_on_terminal_nonconvergence_ = false;
-    bool fail_on_final_nonconvergence_ = false;
+    bool fail_on_final_nonconvergence_ = true;
     bool warned_this_step_ = false;
 };

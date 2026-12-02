@@ -31,7 +31,10 @@ namespace driftKinetic {
 // Straight piece of an orbit in grid units, inside the cell centred on the
 // node `cell` (pieces are split at half-integer planes).
 struct TrackSegment {
-    Vector3R r0, r1, rh, dr;
+    Vector3R r0;
+    Vector3R r1;
+    Vector3R rh;
+    Vector3R dr;
     double length = 0.0;
     Vector3I cell;
 };
@@ -105,6 +108,7 @@ class YeeCoupling {
             const int r = p % n;
             return (r < 0 ? r + n : r) + GHOST_CELLS;
         }
+
         const int stored = p + GHOST_CELLS;
         if (stored < 0 || stored >= storage_[axis])
             throw std::runtime_error("drift_kinetic: orbit stencil outside nonperiodic storage");
@@ -114,7 +118,8 @@ class YeeCoupling {
     const Domain& domain_;
     const BoundaryConditionHandler* bc_;
     bool periodic_[3];
-    int cells_[3], storage_[3];
+    int cells_[3];
+    int storage_[3];
     Field3d differences_[3];   // d_a B_c of B^n, B^{n+1/2}, B^{n+1}
     MagneticLevels prepared_;
 };

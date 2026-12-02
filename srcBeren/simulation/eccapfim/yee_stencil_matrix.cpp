@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -24,7 +25,8 @@ void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vect
         offset_[a] = 0;
         cells_[a] = nodes[a];
         if (wall_[a]) {
-            int lo = nodes[a], hi = -1;
+            int lo = nodes[a];
+            int hi = -1;
             for (int node = 0; node < nodes.prod(); ++node) {
                 const int index[3] = {node / (nodes.y() * nodes.z()), (node / nodes.z()) % nodes.y(), node % nodes.z()};
                 if (free_rows[3 * node + a] != 0) {
@@ -32,9 +34,11 @@ void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vect
                     hi = std::max(hi, index[a]);
                 }
             }
+
             offset_[a] = lo;
             cells_[a] = hi - lo + 1;
         }
+
         period_[a] = wall_[a] ? 2 * cells_[a] : nodes[a];
     }
     // The circulant preconditioner needs free rows on periodic axes, and on a
@@ -53,6 +57,7 @@ void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vect
             circulant_ok_ = circulant_ok_ && ((free_rows[3 * node + c] != 0) == expected);
         }
     }
+
     for (int a = 0; a < 3; ++a) circulant_ok_ = circulant_ok_ && (!wall_[a] || cells_[a] >= 2);
     for (int c1 = 0; c1 < 3; ++c1) {
         int base = 0;
@@ -65,8 +70,10 @@ void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vect
                 box.lo[a] = lo;
                 box.width[a] = hi - lo + 1;
             }
+
             base += box.width[0] * box.width[1] * box.width[2];
         }
+
         if (base != kSlots)
             throw std::logic_error("YeeStencilMatrix: unexpected slot count");
     }
@@ -78,7 +85,9 @@ void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vect
     enabled_.assign(columns_.size(), 0);
 #pragma omp parallel for schedule(static)
     for (int node = 0; node < nodes.prod(); ++node) {
-        const int ix = node / (nodes.y() * nodes.z()), iy = (node / nodes.z()) % nodes.y(), iz = node % nodes.z();
+        const int ix = node / (nodes.y() * nodes.z());
+        const int iy = (node / nodes.z()) % nodes.y();
+        const int iz = node % nodes.z();
         const Eigen::Vector3i storage = first_node + Eigen::Vector3i(ix, iy, iz);
         for (int c1 = 0; c1 < 3; ++c1) {
             const int row = 3 * node + c1;
@@ -117,6 +126,7 @@ void YeeStencilMatrix::init(const Eigen::Vector3i& first_node, const Eigen::Vect
                     placed = true;
                 }
             }
+
             if (!placed && it.value() != 0.0)
                 throw std::logic_error("YeeStencilMatrix: Maxwell operator outside the particle pattern");
         }
@@ -206,7 +216,9 @@ void YeeStencilMatrix::apply_preconditioner(const Vector& x, Vector& y) const {
             return;
         case Preconditioner::CirculantBlockJacobi: {
             // y = BJ x; y += C (x - A y); y += BJ (x - A y).
-            Vector r(rows_), z(rows_), ay(rows_);
+            Vector r(rows_);
+            Vector z(rows_);
+            Vector ay(rows_);
             apply_block_jacobi(x, y);
             multiply(y, ay);
             r = x - ay;
@@ -226,7 +238,8 @@ void YeeStencilMatrix::apply_preconditioner(const Vector& x, Vector& y) const {
 std::pair<int, double> YeeStencilMatrix::image(int m, int axis, int c) const {
     if (!wall_[axis])
         return {m, 1.0};
-    const int n = cells_[axis], o = offset_[axis];
+    const int n = cells_[axis];
+    const int o = offset_[axis];
     if (c == axis)   // normal component on the cells: even about both walls
         return {o + (m < n ? m : 2 * n - 1 - m), 1.0};
     return {o + (m <= n ? m : 2 * n - m), m <= n ? 1.0 : -1.0};   // tangential: odd
@@ -238,7 +251,10 @@ std::pair<int, double> YeeStencilMatrix::image(int m, int axis, int c) const {
 // walls the modes are those of the doubled (image) period.
 void YeeStencilMatrix::factor_circulant() {
     RECORD_TIMER;
-    const int px = period_[0], py = period_[1], pz = period_[2], modes = px * py * pz;
+    const int px = period_[0];
+    const int py = period_[1];
+    const int pz = period_[2];
+    const int modes = px * py * pz;
     // Rows next to a wall miss the columns beyond it: average only rows whose
     // whole stencil is enabled, so that the mean is the interior stencil (all
     // free rows if a thin box has none).
@@ -257,6 +273,7 @@ void YeeStencilMatrix::factor_circulant() {
             count[r % 3] += 1;
             for (int s = 0; s < kSlots; ++s) mean[(r % 3) * kSlots + s] += values_[static_cast<size_t>(r) * kSlots + s];
         }
+
         if (count[0] > 0 && count[1] > 0 && count[2] > 0) {
             for (int c = 0; c < 3; ++c)
                 for (int s = 0; s < kSlots; ++s) mean[c * kSlots + s] /= count[c];
@@ -264,17 +281,21 @@ void YeeStencilMatrix::factor_circulant() {
         }
     }
 
-    const auto phase = [](int n) {
+    const std::function<std::vector<std::complex<double>>(int)> phase = [](int n) {
         std::vector<std::complex<double>> e(n * 5);   // exp(2 pi i k o / n) for o = -2..2
         for (int k = 0; k < n; ++k)
             for (int o = -2; o <= 2; ++o) e[k * 5 + o + 2] = std::polar(1.0, 2.0 * M_PI * k * o / n);
         return e;
     };
-    const std::vector<std::complex<double>> ex = phase(px), ey = phase(py), ez = phase(pz);
+    const std::vector<std::complex<double>> ex = phase(px);
+    const std::vector<std::complex<double>> ey = phase(py);
+    const std::vector<std::complex<double>> ez = phase(pz);
     symbol_inverse_.resize(modes);
 #pragma omp parallel for schedule(static)
     for (int mode = 0; mode < modes; ++mode) {
-        const int kx = mode / (py * pz), ky = (mode / pz) % py, kz = mode % pz;
+        const int kx = mode / (py * pz);
+        const int ky = (mode / pz) % py;
+        const int kz = mode % pz;
         Eigen::Matrix3cd symbol = Eigen::Matrix3cd::Zero();
         for (int c1 = 0; c1 < 3; ++c1)
             for (int c2 = 0; c2 < 3; ++c2) {
@@ -306,17 +327,20 @@ void fft3(std::vector<std::complex<double>>& data, int nx, int ny, int nz, bool 
 #pragma omp parallel
         {
             Eigen::FFT<double> fft;
-            std::vector<std::complex<double>> in(n[axis]), out(n[axis]);
+            std::vector<std::complex<double>> in(n[axis]);
+            std::vector<std::complex<double>> out(n[axis]);
 #pragma omp for schedule(static)
             for (int line = 0; line < lines; ++line) {
                 // Index of the line start with the transformed axis removed.
-                int start = 0, rest = line;
+                int start = 0;
+                int rest = line;
                 for (int a = 2; a >= 0; --a) {
                     if (a == axis)
                         continue;
                     start += (rest % n[a]) * stride[a];
                     rest /= n[a];
                 }
+
                 for (int i = 0; i < n[axis]; ++i) in[i] = data[start + i * stride[axis]];
                 if (inverse)
                     fft.inv(out, in);
@@ -331,8 +355,12 @@ void fft3(std::vector<std::complex<double>>& data, int nx, int ny, int nz, bool 
 
 void YeeStencilMatrix::apply_circulant(const Vector& x, Vector& y) const {
     RECORD_TIMER;
-    const int px = period_[0], py = period_[1], pz = period_[2], modes = px * py * pz;
-    const int ny = nodes_[1], nz = nodes_[2];
+    const int px = period_[0];
+    const int py = period_[1];
+    const int pz = period_[2];
+    const int modes = px * py * pz;
+    const int ny = nodes_[1];
+    const int nz = nodes_[2];
     // Image extension of each component to the Fourier grid; fixed rows are zero.
     std::vector<std::complex<double>> v[3];
     for (int c = 0; c < 3; ++c) {
@@ -347,9 +375,11 @@ void YeeStencilMatrix::apply_circulant(const Vector& x, Vector& y) const {
                 node = node * (a == 0 ? 1 : (a == 1 ? ny : nz)) + image_node.first;
                 sign *= image_node.second;
             }
+
             const int row = 3 * node + c;
             v[c][mode] = free_[row] ? sign * x[row] : 0.0;
         }
+
         fft3(v[c], px, py, pz, false);
     }
 #pragma omp parallel for schedule(static)
@@ -357,6 +387,7 @@ void YeeStencilMatrix::apply_circulant(const Vector& x, Vector& y) const {
         const Eigen::Vector3cd u = symbol_inverse_[mode] * Eigen::Vector3cd(v[0][mode], v[1][mode], v[2][mode]);
         for (int c = 0; c < 3; ++c) v[c][mode] = u[c];
     }
+
     y = x;   // fixed rows keep the identity
     for (int c = 0; c < 3; ++c) {
         fft3(v[c], px, py, pz, true);
@@ -366,8 +397,9 @@ void YeeStencilMatrix::apply_circulant(const Vector& x, Vector& y) const {
             const int row = 3 * node + c;
             if (!free_[row])
                 continue;
-            const int ix = node / (ny * nz) - offset_[0], iy = (node / nz) % ny - offset_[1],
-                      iz = node % nz - offset_[2];
+            const int ix = node / (ny * nz) - offset_[0];
+            const int iy = (node / nz) % ny - offset_[1];
+            const int iz = node % nz - offset_[2];
             y[row] = v[c][(static_cast<size_t>(ix) * py + iy) * pz + iz].real();
         }
     }
@@ -403,13 +435,17 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
     const double target = tolerance * std::sqrt(blas::squaredNorm(rhs));
     if (target == 0.0)
         return true;
-    Vector r = rhs, w(rows_), z(rows_);
+    Vector r = rhs;
+    Vector w(rows_);
+    Vector z(rows_);
     // Basis vectors are allocated as the Krylov space grows: most solves stop
     // long before the restart length.
     std::vector<Vector> basis;
     basis.reserve(restart + 1);
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(restart + 1, restart);
-    Eigen::VectorXd cs(restart), sn(restart), g(restart + 1);
+    Eigen::VectorXd cs(restart);
+    Eigen::VectorXd sn(restart);
+    Eigen::VectorXd g(restart + 1);
     double beta = std::sqrt(blas::squaredNorm(r));
     while (iterations < max_iterations) {
         if (beta <= target)
@@ -427,6 +463,7 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
                 h(i, k) = blas::dot(w, basis[i]);
                 blas::axpby(-h(i, k), basis[i], 1.0, w);
             }
+
             h(k + 1, k) = std::sqrt(blas::squaredNorm(w));
             if (static_cast<int>(basis.size()) < k + 2)
                 basis.emplace_back(rows_);
@@ -437,6 +474,7 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
                 h(i + 1, k) = -sn[i] * h(i, k) + cs[i] * h(i + 1, k);
                 h(i, k) = t;
             }
+
             const double d = std::hypot(h(k, k), h(k + 1, k));
             cs[k] = h(k, k) / d;
             sn[k] = h(k + 1, k) / d;
@@ -450,6 +488,7 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
                 break;
             }
         }
+
         const Eigen::VectorXd y = h.topLeftCorner(k, k).triangularView<Eigen::Upper>().solve(g.head(k));
         blas::fill(w, 0.0);
         for (int i = 0; i < k; ++i) blas::axpby(y[i], basis[i], 1.0, w);
@@ -461,6 +500,7 @@ bool YeeStencilMatrix::solve_gmres(const Vector& rhs, Vector& x, double toleranc
         if (!std::isfinite(beta))
             return false;
     }
+
     return beta <= target;
 }
 

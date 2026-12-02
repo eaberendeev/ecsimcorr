@@ -92,11 +92,13 @@ class YeeStencilMatrix {
     Box boxes_[3][3];
     int rows_ = 0;
     std::vector<int> columns_;
-    std::vector<double> values_, constant_values_;
+    std::vector<double> values_;
+    std::vector<double> constant_values_;
     // Per row: (slot, c2) inside the node block; slots exceed int beyond ~9M rows.
     std::vector<std::vector<std::pair<size_t, int>>> block_slots_;
     std::vector<Eigen::Matrix3d> block_inverse_;
-    std::vector<char> free_, enabled_;
+    std::vector<char> free_;
+    std::vector<char> enabled_;
     std::vector<size_t> disabled_slots_;
     // Nonzero slots of the current values in CSR form: rows without plasma
     // keep only the Maxwell couplings, a small part of the 235 slots.

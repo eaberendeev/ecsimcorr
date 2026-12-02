@@ -35,7 +35,8 @@ inline constexpr std::array<const char*, 6> second_moment_names{"Prr", "Ppp", "P
 
 // Velocity distribution of one species in a spatial box.
 struct HistogramAxis {
-    double min = 0.0, max = 0.0;
+    double min = 0.0;
+    double max = 0.0;
     int bins = 0;
 };
 
@@ -44,7 +45,9 @@ struct DistributionRequest {
     // axis of the moments); guiding centres: vpar_mu (v_par, mu = m v_perp^2 / 2|B|).
     std::string projection;
     std::array<HistogramAxis, 2> axes;
-    Vector3R region_min, region_max;   // markers with region_min <= r < region_max
+    // Markers with region_min <= r < region_max.
+    Vector3R region_min;
+    Vector3R region_max;
 };
 
 // f(a, b) = (sum of marker weights in the bin) / (da db), row-major in (a, b);

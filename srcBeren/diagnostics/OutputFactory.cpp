@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -156,7 +157,7 @@ std::unique_ptr<IDiagnosticOutput> make_distribution_output(const nlohmann::json
             if (!(request.region_min[d] < request.region_max[d]))
                 invalid_setting("region", "needs min < max on every axis");
     }
-    const auto is_guiding = [&](const std::string& name) {
+    const std::function<bool(const std::string&)> is_guiding = [&](const std::string& name) {
         return std::find(guiding_centers.begin(), guiding_centers.end(), name) != guiding_centers.end();
     };
     std::vector<std::string> names;

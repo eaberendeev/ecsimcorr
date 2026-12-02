@@ -49,8 +49,10 @@ struct PushStatistics {
 
 // One accepted piece [begin, end] (fractions of dt) of a guiding-centre step.
 struct Leaf {
-    double begin = 0.0, end = 1.0;
-    GuidingCenter start, finish;
+    double begin = 0.0;
+    double end = 1.0;
+    GuidingCenter start;
+    GuidingCenter finish;
 };
 
 // Energy-consistent adaptive substepping (xpic
@@ -91,6 +93,7 @@ class AdaptiveSubstepping {
             step.failed_particles = step.leaf_failures > 0;
             level = std::max(level, step.depth);
         }
+
         stats.merge(step);
         return valid;
     }
@@ -107,6 +110,7 @@ class AdaptiveSubstepping {
                 ++step.root_failures;
             return false;
         }
+
         const int limit = enabled_ ? max_depth_ : 0;
         // Intervals above the kept level are split without a solve.
         if (depth >= std::min(level, limit)) {
@@ -129,11 +133,14 @@ class AdaptiveSubstepping {
                     step.max_leaf_residue_r = std::max(step.max_leaf_residue_r, result.position_residual);
                     step.max_leaf_residue_v = std::max(step.max_leaf_residue_v, result.velocity_residual);
                 }
+
                 leaves.push_back({begin, end, start, finish});
                 return true;
             }
+
             ++step.retries;
         }
+
         const double half = begin + 0.5 * (end - begin);
         if (!(begin < half && half < end))
             return false;

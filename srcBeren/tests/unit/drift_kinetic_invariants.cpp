@@ -39,7 +39,9 @@ GuidingCenter particle(const Vector3R& position, double v_parallel, double mu, d
 
 void uniform_parallel_motion() {
     const Vector3R magnetic(0, 0, 1);
-    const auto fields = [&](const Vector3R&, const Vector3R&) { return uniform_fields(Vector3R(0, 0, 0), magnetic); };
+    const std::function<Fields(const Vector3R&, const Vector3R&)> fields = [&](const Vector3R&, const Vector3R&) {
+        return uniform_fields(Vector3R(0, 0, 0), magnetic);
+    };
     GuidingCenterPush push;
     push.set_tolerances(1e-14, 1e-13, 100);
     const GuidingCenter initial = particle(Vector3R(0.1, 0.2, 0.3), 0.4, 0.2);
@@ -53,8 +55,11 @@ void uniform_parallel_motion() {
 }
 
 void parallel_electric_acceleration() {
-    const Vector3R magnetic(0, 0, 1), electric(0, 0, 0.5);
-    const auto fields = [&](const Vector3R&, const Vector3R&) { return uniform_fields(electric, magnetic); };
+    const Vector3R magnetic(0, 0, 1);
+    const Vector3R electric(0, 0, 0.5);
+    const std::function<Fields(const Vector3R&, const Vector3R&)> fields = [&](const Vector3R&, const Vector3R&) {
+        return uniform_fields(electric, magnetic);
+    };
     GuidingCenterPush push;
     push.set_tolerances(1e-14, 1e-13, 100);
     const GuidingCenter initial = particle(Vector3R(0, 0, 0), 0.0, 0.1);
@@ -69,13 +74,17 @@ void parallel_electric_acceleration() {
 // midpoint solution (z1 (1 + ab) = z0 (1 - ab) + 2 a v0, a = dt/2, b = k dt/2),
 // which keeps v^2 + k z^2.
 void stiff_parallel_well() {
-    const double k = 4.0, dt = 2.0;
+    const double k = 4.0;
+    const double dt = 2.0;
     const std::function<Fields(const Vector3R&, const Vector3R&)> fields = [&](const Vector3R& start,
                                                                                const Vector3R& end) {
         const double z = 0.5 * (start.z() + end.z());
         return uniform_fields(Vector3R(0, 0, -k * z), Vector3R(0, 0, 1));
     };
-    const double a = 0.5 * dt, b = 0.5 * k * dt, z0 = 1.0, v0 = 0.3;
+    const double a = 0.5 * dt;
+    const double b = 0.5 * k * dt;
+    const double z0 = 1.0;
+    const double v0 = 0.3;
     const double z1 = (z0 * (1 - a * b) + 2 * a * v0) / (1 + a * b);
     const double v1 = v0 - b * (z0 + z1);
     for (const bool aitken : {true, false}) {
@@ -90,8 +99,11 @@ void stiff_parallel_well() {
 }
 
 void electric_cross_magnetic_drift() {
-    const Vector3R magnetic(0, 0, 2), electric(0.5, 0, 0);
-    const auto fields = [&](const Vector3R&, const Vector3R&) { return uniform_fields(electric, magnetic); };
+    const Vector3R magnetic(0, 0, 2);
+    const Vector3R electric(0.5, 0, 0);
+    const std::function<Fields(const Vector3R&, const Vector3R&)> fields = [&](const Vector3R&, const Vector3R&) {
+        return uniform_fields(electric, magnetic);
+    };
     GuidingCenterPush push;
     push.set_tolerances(1e-14, 1e-13, 100);
     const GuidingCenter initial = particle(Vector3R(0, 0, 0), 0.0, 0.0);
@@ -104,7 +116,8 @@ void electric_cross_magnetic_drift() {
 }
 
 void mirror_energy_invariant() {
-    const auto mirror = [&](const Vector3R& start, const Vector3R& end) {
+    const std::function<Fields(const Vector3R&, const Vector3R&)> mirror = [&](const Vector3R& start,
+                                                                               const Vector3R& end) {
         const double z = 0.5 * (start.z() + end.z());
         const double length = 1.0 + 0.2 * z;
         return Fields{Vector3R(0, 0, 0), length, Vector3R(0, 0, 1), Vector3R(0, 0, 0.2), Vector3R(0, 0, 0)};
@@ -112,7 +125,7 @@ void mirror_energy_invariant() {
     GuidingCenterPush push;
     push.set_tolerances(1e-14, 1e-13, 100);
     GuidingCenter state = particle(Vector3R(0, 0, 0), 1.0, 0.5);
-    const auto energy = [&](const GuidingCenter& p) {
+    const std::function<double(const GuidingCenter&)> energy = [&](const GuidingCenter& p) {
         const double length = 1.0 + 0.2 * p.position.z();
         return 0.5 * p.mass * p.v_parallel * p.v_parallel + p.mu * length;
     };
@@ -123,16 +136,18 @@ void mirror_energy_invariant() {
         state = result.state;
         check::near(energy(state), initial_energy, 1e-8, "mirror motion conserves parallel-plus-mu-B energy");
     }
+
     check::near(state.mu, 0.5, 0.0, "mirror magnetic moment is constant");
 }
 
 void adaptive_substep_mirror() {
     // A mirror field whose |B| depends on the interval: the leaves must use
     // their own time levels and together cover the whole step.
-    const auto mirror = [&](const Vector3R& start, const Vector3R& end, double, double) {
-        const double z = 0.5 * (start.z() + end.z());
-        return Fields{Vector3R(0, 0, 0), 1.0 + 0.2 * z, Vector3R(0, 0, 1), Vector3R(0, 0, 0.2), Vector3R(0, 0, 0)};
-    };
+    const std::function<Fields(const Vector3R&, const Vector3R&, double, double)> mirror =
+        [&](const Vector3R& start, const Vector3R& end, double, double) {
+            const double z = 0.5 * (start.z() + end.z());
+            return Fields{Vector3R(0, 0, 0), 1.0 + 0.2 * z, Vector3R(0, 0, 1), Vector3R(0, 0, 0.2), Vector3R(0, 0, 0)};
+        };
     GuidingCenterPush push;
     push.set_tolerances(1e-14, 1e-13, 1);   // too few iterations: forces bisection
     driftKinetic::AdaptiveSubstepping adaptive;
@@ -152,6 +167,7 @@ void adaptive_substep_mirror() {
             check::vector(leaves[i].start.position, leaves[i - 1].finish.position, 0.0, "leaves are chained");
         }
     }
+
     check::near(covered, 1.0, 1e-15, "leaves cover the step");
     // The kept level reproduces the split without retries: the next field
     // evaluation of the step deposits on the same leaves.
@@ -170,6 +186,7 @@ void adaptive_substep_mirror() {
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
+
     check::require(rejected, "adaptive substep depth is validated");
 }
 
@@ -224,11 +241,13 @@ double physical_dot(const Field3d& a, const Field3d& b, const Domain& domain) {
 
 void uniform_field_interpolation() {
     const Domain domain = box({6, 6, 6}, {0.7, 1.1, 0.9});
-    Field3d E = zero_field(domain, 3), B = zero_field(domain, 3);
+    Field3d E = zero_field(domain, 3);
+    Field3d B = zero_field(domain, 3);
     for (int c = 0; c < 3; ++c) {
         fill_magnetic(E, domain, c, [&](const Vector3R&) { return 1.0 + c; });
         fill_magnetic(B, domain, c, [&](const Vector3R&) { return c == 2 ? 2.0 : 0.0; });
     }
+
     const YeeCoupling coupling(domain, nullptr);
     const MagneticLevels levels{&B, &B, &B};
     const Fields fields = coupling.interpolate(E, levels, {1.3, 2.9, 1.7}, {2.6, 1.4, 2.2}, {0, 1});
@@ -242,7 +261,8 @@ void uniform_field_interpolation() {
 void linear_magnetic_derivatives() {
     const Domain domain = box({12, 12, 12}, {0.7, 1.1, 0.9});
     const YeeCoupling coupling(domain, nullptr);
-    const Vector3R start(3.9, 5.3, 4.6), end(4.8, 6.9, 5.7);   // away from the periodic seam
+    const Vector3R start(3.9, 5.3, 4.6);
+    const Vector3R end(4.8, 6.9, 5.7);   // away from the periodic seam
     {
         // B = (0, 0, 1 + 0.2 z): grad|B| = (0, 0, 0.2) and |B| linear along the orbit.
         Field3d B = zero_field(domain, 3);
@@ -253,6 +273,7 @@ void linear_magnetic_derivatives() {
         check::vector(fields.gradB, Vector3R(0, 0, 0.2), 1e-13, "linear grad|B| is exact");
         check::near(fields.lenB, 1.0 + 0.1 * (start.z() + end.z()), 1e-13, "|B| at the orbit ends");
     }
+
     {
         // B = (0.4 z, 0.3 x, 1): curl B = (0, 0.4, 0.3).
         Field3d B = zero_field(domain, 3);
@@ -274,7 +295,7 @@ GuidingCenter advance_on_grid(YeeCoupling& coupling, const Field3d& electric, co
     GuidingCenterPush push;
     push.set_tolerances(1e-16, 1e-14, 200);
     const Vector3R start_magnetic = coupling.start_magnetic(levels, start.position, {0, 1});
-    const auto fields = [&](const Vector3R& a, const Vector3R& b) {
+    const std::function<Fields(const Vector3R&, const Vector3R&)> fields = [&](const Vector3R& a, const Vector3R& b) {
         return coupling.interpolate(electric, levels, a, b, {0, 1}, &start_magnetic);
     };
     const PushResult result = push.push(start, dt, fields, true);
@@ -286,8 +307,12 @@ GuidingCenter advance_on_grid(YeeCoupling& coupling, const Field3d& electric, co
 // exact, so the drift V = mu B0 / (q B L) y is reproduced exactly.
 void grad_b_drift_on_grid() {
     const Domain domain = box({12, 40, 4}, {1, 1, 1});
-    const double B0 = 1.0, L = 10.0, x0 = 6.0, dt = 10.0;
-    Field3d B = zero_field(domain, 3), E = zero_field(domain, 3);
+    const double B0 = 1.0;
+    const double L = 10.0;
+    const double x0 = 6.0;
+    const double dt = 10.0;
+    Field3d B = zero_field(domain, 3);
+    Field3d E = zero_field(domain, 3);
     fill_magnetic(B, domain, 2, [&](const Vector3R& r) { return B0 * (1 + (r.x() - x0) / L); });
     const MagneticLevels levels{&B, &B, &B};
     YeeCoupling coupling(domain, nullptr);
@@ -308,8 +333,15 @@ void grad_b_drift_on_grid() {
 // theta, tan(theta / 2) = omega dt / 2, so z'_{n+1} + z'_{n-1} = 2 cos(theta) z'_n.
 void mirror_bounce_on_grid() {
     const Domain domain = box({8, 8, 48}, {1, 1, 1});
-    const double B0 = 1.0, L = 8.0, xa = 4.0, ya = 4.0, zc = 24.0, mu = 0.5, dt = 12.0;
-    Field3d B = zero_field(domain, 3), E = zero_field(domain, 3);
+    const double B0 = 1.0;
+    const double L = 8.0;
+    const double xa = 4.0;
+    const double ya = 4.0;
+    const double zc = 24.0;
+    const double mu = 0.5;
+    const double dt = 12.0;
+    Field3d B = zero_field(domain, 3);
+    Field3d E = zero_field(domain, 3);
     fill_magnetic(B, domain, 0, [&](const Vector3R& r) { return -B0 * (r.x() - xa) * (r.z() - zc) / (L * L); });
     fill_magnetic(B, domain, 1, [&](const Vector3R& r) { return -B0 * (r.y() - ya) * (r.z() - zc) / (L * L); });
     fill_magnetic(B, domain, 2, [&](const Vector3R& r) { return B0 * (1 + std::pow((r.z() - zc) / L, 2)); });
@@ -326,6 +358,7 @@ void mirror_bounce_on_grid() {
         check::near(p.position.x(), xa, 1e-12, "bounce stays on the axis (x)");
         check::near(p.position.y(), ya, 1e-12, "bounce stays on the axis (y)");
     }
+
     double worst = 0;
     for (size_t n = 1; n + 1 < z.size(); ++n)
         if (std::abs(z[n]) > 0.5)
@@ -343,9 +376,18 @@ void mirror_bounce_on_grid() {
 double toroidal_drift_error(double h) {
     const int n = static_cast<int>(std::lround(32 / h));
     const Domain domain = box({n, n, static_cast<int>(std::lround(8 / h))}, {h, h, h});
-    const double B0 = 1.0, R0 = 20.0, xa = 16.0 - R0, ya = 16.0, v = 0.04, mu = 0.01, dt = 10.0;
-    const auto radius2 = [&](const Vector3R& r) { return std::pow(r.x() - xa, 2) + std::pow(r.y() - ya, 2); };
-    Field3d B = zero_field(domain, 3), E = zero_field(domain, 3);
+    const double B0 = 1.0;
+    const double R0 = 20.0;
+    const double xa = 16.0 - R0;
+    const double ya = 16.0;
+    const double v = 0.04;
+    const double mu = 0.01;
+    const double dt = 10.0;
+    const std::function<double(const Vector3R&)> radius2 = [&](const Vector3R& r) {
+        return std::pow(r.x() - xa, 2) + std::pow(r.y() - ya, 2);
+    };
+    Field3d B = zero_field(domain, 3);
+    Field3d E = zero_field(domain, 3);
     fill_magnetic(B, domain, 0, [&](const Vector3R& r) { return -B0 * R0 * (r.y() - ya) / radius2(r); });
     fill_magnetic(B, domain, 1, [&](const Vector3R& r) { return B0 * R0 * (r.x() - xa) / radius2(r); });
     const MagneticLevels levels{&B, &B, &B};
@@ -359,7 +401,8 @@ double toroidal_drift_error(double h) {
 }
 
 void toroidal_drift_on_grid() {
-    const double coarse = toroidal_drift_error(1.0), fine = toroidal_drift_error(0.5);
+    const double coarse = toroidal_drift_error(1.0);
+    const double fine = toroidal_drift_error(0.5);
     std::printf("toroidal drift relative error: h=1 %.3e, h=0.5 %.3e\n", coarse, fine);
     check::require(fine < 1e-4, "toroidal drift within 1e-4 at h = 0.5");
     check::require(coarse / fine > 3.0, "toroidal drift converges at second order");
@@ -375,7 +418,8 @@ void work_identity() {
     // sum_g E_g . J_g = q V . E_p: the current does exactly the work of the
     // field interpolated for the push.
     const Domain domain = box({5, 6, 7}, {0.7, 1.1, 0.9});
-    Field3d E = zero_field(domain, 3), B = zero_field(domain, 3);
+    Field3d E = zero_field(domain, 3);
+    Field3d B = zero_field(domain, 3);
     random_field(E, domain, 0, 1);
     random_field(B, domain, 4, 2);
     const YeeCoupling coupling(domain, nullptr);
@@ -383,7 +427,8 @@ void work_identity() {
     for (const std::pair<Vector3R, Vector3R>& orbit : orbits) {
         const Vector3R& start = orbit.first;
         const Vector3R& end = orbit.second;
-        Field3d J = zero_field(domain, 3), M = zero_field(domain, 3);
+        Field3d J = zero_field(domain, 3);
+        Field3d M = zero_field(domain, 3);
         const Vector3R velocity(0.3, -0.7, 1.1);
         coupling.deposit(J, M, levels, start, end, velocity, 1.7, 0.0, {0, 1});
         const Fields fields = coupling.interpolate(E, levels, start, end, {0, 1});
@@ -396,8 +441,10 @@ void prepared_differences_match_reference() {
     // The optimized kernel reads precomputed d_a B_c; it must reproduce the
     // on-the-fly differences, including the blended level of a substep.
     const Domain domain = box({5, 6, 7}, {0.7, 1.1, 0.9});
-    Field3d E = zero_field(domain, 3), B0 = zero_field(domain, 3), Bh = zero_field(domain, 3),
-            B1 = zero_field(domain, 3);
+    Field3d E = zero_field(domain, 3);
+    Field3d B0 = zero_field(domain, 3);
+    Field3d Bh = zero_field(domain, 3);
+    Field3d B1 = zero_field(domain, 3);
     random_field(E, domain, 0, 5);
     random_field(B0, domain, 3, 6);
     random_field(B1, domain, 3, 7);
@@ -427,13 +474,16 @@ void charge_continuity() {
     random_field(B, domain, 4, 3);
     const YeeCoupling coupling(domain, nullptr);
     const MagneticLevels levels{&B, &B, &B};
-    const double dt = 0.35, q = -1.3;
+    const double dt = 0.35;
+    const double q = -1.3;
     const int g = GHOST_CELLS;
     for (const std::pair<Vector3R, Vector3R>& orbit : orbits) {
         const Vector3R& start = orbit.first;
         const Vector3R& end = orbit.second;
-        Field3d J = zero_field(domain, 3), M = zero_field(domain, 3), before = zero_field(domain, 1),
-                after = zero_field(domain, 1);
+        Field3d J = zero_field(domain, 3);
+        Field3d M = zero_field(domain, 3);
+        Field3d before = zero_field(domain, 1);
+        Field3d after = zero_field(domain, 1);
         coupling.deposit(J, M, levels, start, end, (end - start) / dt, q, 0.0, {0, 1});
         algorithmsECCAPFIM::deposit_charge(before, start, q, domain);
         algorithmsECCAPFIM::deposit_charge(after, end, q, domain);
@@ -449,6 +499,7 @@ void charge_continuity() {
                         divergence += (J(node.x(), node.y(), node.z(), d) - J(prev.x(), prev.y(), prev.z(), d)) /
                                       domain.cell_size(d);
                     }
+
                     check::near(after(node.x(), node.y(), node.z(), 0) - before(node.x(), node.y(), node.z(), 0) +
                                     dt * divergence,
                                 0, 1e-13, "guiding-centre charge continuity");
@@ -466,9 +517,11 @@ void magnetization_identity() {
     for (const std::pair<Vector3R, Vector3R>& orbit : orbits) {
         const Vector3R& start = orbit.first;
         const Vector3R& end = orbit.second;
-        Field3d J = zero_field(domain, 3), M = zero_field(domain, 3);
+        Field3d J = zero_field(domain, 3);
+        Field3d M = zero_field(domain, 3);
         coupling.deposit(J, M, levels, start, end, Vector3R(0, 0, 0), 0.0, 0.6, {0, 1});
-        const Vector3R B0 = coupling.magnetic_at(B, start), B1 = coupling.magnetic_at(B, end);
+        const Vector3R B0 = coupling.magnetic_at(B, start);
+        const Vector3R B1 = coupling.magnetic_at(B, end);
         const Vector3R b = 0.5 * (B0.normalized() + B1.normalized());
         const Vector3R hat_b = b / b.squaredNorm();
         check::near(physical_dot(M, B, domain), -0.6 * 0.5 * hat_b.dot(B0 + B1), 1e-13,
@@ -576,6 +629,7 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
         // Exact orbits in every evaluation: the six Picard iterations then fail and split the step.
         config["Eccapfim"]["inexact_orbits"] = 0.0;
     }
+
     std::unique_ptr<SimulationDriftKinetic> sim = simulation(config);
     perturb_fields(*sim);
     add_guiding_centers(*sim);
@@ -586,7 +640,8 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
     const IndexRange range = sim->bc_handler.active_range(sim->domain.grid);
     int split_steps = 0;
     for (int step = 1; step <= 6; ++step) {
-        Field3d before, after;
+        Field3d before;
+        Field3d after;
         guiding_charge(*sim, before);
         const double energy_before = sim->guiding_center_energy(sim->fieldBn + sim->fieldBInit);
         sim->prepare_step(step);
@@ -608,6 +663,7 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
                                        sim->fieldJ_guiding(prev.x(), prev.y(), prev.z(), d)) /
                                       sim->domain.cell_size(d);
                     }
+
                     worst = std::max(worst, std::abs(after(node.x(), node.y(), node.z(), 0) -
                                                      before(node.x(), node.y(), node.z(), 0) + sim->dt_ * divergence));
                 }
@@ -623,6 +679,7 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
         split_steps += sim->push_statistics("Electrons").depth > 0;
         sim->make_diagnostic(step);
     }
+
     if (substepping)
         check::require(split_steps > 0, "substepping was exercised");
     check::require(sim->guiding_centers("Electrons").get_total_num_of_particles() == 4, "guiding centres kept");
@@ -642,6 +699,7 @@ void guiding_center_moments() {
         sim->prepare_step(step);
         sim->make_step(step);
     }
+
     const MomentSources* sources = sim->extra_moment_sources();
     check::require(sources && sources->size() == 1 && sources->contains("Electrons"), "guiding-centre moment source");
     const SpeciesMomentSource& electrons = *sources->at("Electrons");
@@ -670,7 +728,8 @@ void guiding_center_moments() {
                                      sim->fieldBInit, sim->bc_handler, ShapeType::Linear, sources});
     measured.request_density("Electrons");
     measured.calculate();
-    double worst = 0, scale = 0;
+    double worst = 0;
+    double scale = 0;
     for (int i = 0; i < n.x(); ++i)
         for (int j = 0; j < n.y(); ++j)
             for (int k = 0; k < n.z(); ++k)
@@ -690,6 +749,7 @@ void guiding_center_moments() {
         electrons.deposit_second_moment(moment, a, a);
         for (int p = 0; p < moment.capacity(); ++p) trace += moment(p);
     }
+
     const double energy = sim->guiding_center_energy(sim->fieldBn + sim->fieldBInit);
     check::near(0.5 * trace, energy, 1e-13 * energy, "half the second-moment trace is the guiding-centre energy");
 
@@ -702,6 +762,7 @@ void guiding_center_moments() {
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
+
     check::require(rejected, "energy spectrum is rejected for guiding centres");
     sim->finalize();
 }
@@ -738,6 +799,7 @@ void guiding_center_restart() {
         sim->prepare_step(2);
         sim->make_step(2);
     }
+
     check::near((resumed->fieldEn - original->fieldEn).norm(), 0, 1e-12, "restart next electric field");
     check::near((resumed->fieldBn - original->fieldBn).norm(), 0, 1e-12, "restart next magnetic field");
     check::near(total_energy(*resumed), total_energy(*original), 1e-12, "restart total energy");
@@ -751,6 +813,7 @@ void guiding_center_restart() {
             check::near(actual(cell)[n].mu, expected(cell)[n].mu, 0, "restart magnetic moment");
         }
     }
+
     original->finalize();
     resumed->finalize();
 }
@@ -760,7 +823,9 @@ void guiding_center_restart() {
 // and the way back restores v_par and |v_perp| (the gyrophase is new).
 void model_switch_formulas() {
     const Vector3R B(0.3, -0.4, 1.2);
-    const double q = -1.0, m = 0.7, w = 2.5;
+    const double q = -1.0;
+    const double m = 0.7;
+    const double w = 2.5;
     const Particle marker(Vector3R(1.1, 2.2, 0.3), Vector3R(0.21, -0.37, 0.52));
     const GuidingCenter centre = driftKinetic::to_guiding_center(marker, B, q, m, w);
     check::vector(centre.position, marker.coord, 0, "the marker keeps its position");
@@ -777,9 +842,13 @@ void model_switch_formulas() {
                    "no field: unmagnetized");
     // In crossed fields the radius is that of the gyration around the E x B drift:
     // the same at every gyrophase, although the speed across B is not.
-    const Vector3R E(0.05, 0.02, -0.01), b = B.normalized(), drift = E.cross(b) / B.length();
-    const Vector3R e1 = b.cross(Vector3R(1, 0, 0)).normalized(), e2 = b.cross(e1);
-    double slowest = 1e9, fastest = 0;
+    const Vector3R E(0.05, 0.02, -0.01);
+    const Vector3R b = B.normalized();
+    const Vector3R drift = E.cross(b) / B.length();
+    const Vector3R e1 = b.cross(Vector3R(1, 0, 0)).normalized();
+    const Vector3R e2 = b.cross(e1);
+    double slowest = 1e9;
+    double fastest = 0;
     for (int n = 0; n < 12; ++n) {
         const double phase = 2 * M_PI * n / 12;
         const Vector3R v = 0.3 * b + drift + 0.2 * (std::cos(phase) * e1 + std::sin(phase) * e2);
@@ -789,6 +858,7 @@ void model_switch_formulas() {
         slowest = std::min(slowest, speed);
         fastest = std::max(fastest, speed);
     }
+
     check::require(fastest - slowest > 0.05, "the speed across B does depend on the gyrophase");
 
     // Field directions along every axis exercise each choice of the perpendicular pair.
@@ -806,8 +876,15 @@ void model_switch_formulas() {
     const Vector3R v1 = driftKinetic::to_kinetic(centre, B, 0.5 * M_PI).velocity;
     check::near((v0 - centre.v_parallel * b).dot(v1 - centre.v_parallel * b), 0, 1e-14, "quarter turn of v_perp");
 
+    // At a magnetic null the marker is finite and keeps the energy m v_par^2 / 2 (mu |B| = 0).
+    const Particle at_null = driftKinetic::to_kinetic(centre, no_field, 1.0);
+    check::require(std::isfinite(at_null.velocity.length()), "finite velocity at a magnetic null");
+    check::near(at_null.velocity.squaredNorm(), centre.v_parallel * centre.v_parallel, 1e-15,
+                "energy at a magnetic null");
+
     // Hashed gyrophase: in range, repeatable, and uniform enough over many markers.
-    double mean_cos = 0, mean_sin = 0;
+    double mean_cos = 0;
+    double mean_sin = 0;
     const int samples = 4000;
     for (int n = 0; n < samples; ++n) {
         GuidingCenter g = centre;
@@ -866,7 +943,8 @@ void model_switch_in_coupled_step() {
     sim->species.at("Ions")->add_particle(Particle({2.79, 5.49, 2.69}, {-0.1, 0.2, 0.05}));
     const int total = static_cast<int>(markers.size());
 
-    Field3d before, after;
+    Field3d before;
+    Field3d after;
     adaptive_charge(*sim, before);
     const double energy_before = total_energy(*sim);
     sim->switch_models(0);
@@ -909,7 +987,8 @@ void model_switch_in_coupled_step() {
     heated->mu = 0.5 * 0.4 * 0.4 * lenB;
     const double v_parallel = heated->v_parallel;
     const int centres_before = centres.get_total_num_of_particles();
-    Field3d charge_before, charge_after;
+    Field3d charge_before;
+    Field3d charge_after;
     adaptive_charge(*sim, charge_before);
     const double heated_energy = total_energy(*sim);
     sim->prepare_step(5);
@@ -961,7 +1040,8 @@ void model_switch_by_gyration_step() {
     sim->switch_models(0);
     const Field3d magnetic = sim->fieldBn + sim->fieldBInit;
     YeeCoupling coupling(sim->domain, &sim->bc_handler);
-    int centres = 0, fast_centres = 0;
+    int centres = 0;
+    int fast_centres = 0;
     const DriftKineticParticles& guiding = sim->guiding_centers("Electrons_gc");
     for (int cell = 0; cell < guiding.size(); ++cell)
         for (const GuidingCenter& p : guiding(cell)) {
@@ -999,12 +1079,18 @@ double mirror_bounce_with_model_change(double v_perp0, double dt, double periods
     config["NumCellsX"] = 8;
     config["NumCellsY"] = 8;
     config["NumCellsZ"] = 48;
-    config["Dx"] = config["Dy"] = config["Dz"] = 1.0;
+    config["Dx"] = 1.0;
+    config["Dy"] = 1.0;
+    config["Dz"] = 1.0;
     config["Dt"] = dt;
     config["DriftKinetic"] = {{"magnetic", {0, 0, 1}}, {"evolve_fields", false}};
     config["ModelSwitch"] = {{"omega_dt_to_guiding_center", 2.0 * dt}, {"omega_dt_to_kinetic", 1.5 * dt}};
     std::unique_ptr<SimulationDriftKinetic> sim = simulation(config, "adaptive");
-    const double B0 = 1.0, L = 8.0, xa = 4.0, ya = 4.0, zc = 24.0;
+    const double B0 = 1.0;
+    const double L = 8.0;
+    const double xa = 4.0;
+    const double ya = 4.0;
+    const double zc = 24.0;
     fill_magnetic(sim->fieldBInit, sim->domain, 0,
                   [&](const Vector3R& r) { return -B0 * (r.x() - xa) * (r.z() - zc) / (L * L); });
     fill_magnetic(sim->fieldBInit, sim->domain, 1,
@@ -1012,13 +1098,18 @@ double mirror_bounce_with_model_change(double v_perp0, double dt, double periods
     fill_magnetic(sim->fieldBInit, sim->domain, 2,
                   [&](const Vector3R& r) { return B0 * (1 + std::pow((r.z() - zc) / L, 2)); });
     // The electron (q = -1, m = 1) starts at the centre on a Larmor circle around the axis.
-    const double v_par0 = std::sqrt(2.0) * v_perp0, mu0 = 0.5 * v_perp0 * v_perp0 / B0;
+    const double v_par0 = std::sqrt(2.0) * v_perp0;
+    const double mu0 = 0.5 * v_perp0 * v_perp0 / B0;
     sim->species.at("Electrons")->add_particle(Particle({xa + v_perp0 / B0, ya, zc}, {0, v_perp0, v_par0}));
     const double energy = total_energy(*sim);
     const double period = 2 * M_PI * L / v_perp0;   // harmonic bounce, omega_b = sqrt(2 mu B0 / m) / L
     const int steps = static_cast<int>(periods * period / sim->dt_);
-    long to_guiding = 0, to_kinetic = 0;
-    double z_max = 0, mu_error = 0, energy_error = 0, radius = 0;
+    long to_guiding = 0;
+    long to_kinetic = 0;
+    double z_max = 0;
+    double mu_error = 0;
+    double energy_error = 0;
+    double radius = 0;
     for (int step = 1; step <= steps; ++step) {
         sim->prepare_step(step);
         const SimulationDriftKinetic::SwitchStatistics& statistics = sim->switch_statistics("Electrons_gc");
@@ -1034,6 +1125,7 @@ double mirror_bounce_with_model_change(double v_perp0, double dt, double periods
                 radius = std::max(radius, std::hypot(p.position.x() - xa, p.position.y() - ya));
             }
     }
+
     check::require(sim->guiding_centers("Electrons_gc").get_total_num_of_particles() +
                            sim->species.at("Electrons")->get_total_num_of_particles() ==
                        1,
@@ -1134,7 +1226,7 @@ void distribution_functions() {
     measured.request_distribution("Electrons", "corner", corner);
     measured.request_distribution("Ions", "all", kinetic);
     measured.calculate();
-    const auto integral = [](const Distribution& f) {
+    const std::function<double(const Distribution&)> integral = [](const Distribution& f) {
         const HistogramAxis& x = f.request.axes[0];
         const HistogramAxis& y = f.request.axes[1];
         double sum = 0;
@@ -1160,6 +1252,7 @@ void distribution_functions() {
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
+
     check::require(rejected, "kinetic projection is rejected for guiding centres");
     sim->finalize();
 }
@@ -1169,7 +1262,8 @@ void distribution_functions() {
 void momentum_diagnostics() {
     std::unique_ptr<SimulationDriftKinetic> sim = simulation(settings("hybrid_kinetic"));
     add_guiding_centers(*sim);
-    Field3d electric(sim->domain.size(), 3), magnetic(sim->domain.size(), 3);
+    Field3d electric(sim->domain.size(), 3);
+    Field3d magnetic(sim->domain.size(), 3);
     electric.setZero();
     magnetic.setZero();
     for (int p = 0; p < electric.capacity(); p += 3) {
@@ -1177,6 +1271,7 @@ void momentum_diagnostics() {
         magnetic[p + 2] = -0.7;   // B_z
         magnetic[p] = 0.2;        // B_x
     }
+
     const Vector3R expected = 60.0 * Vector3R(0, 0.3, 0).cross(Vector3R(0.2, 0, -0.7));   // 4 x 5 x 3 cells
     check::vector(sim->field_momentum(electric, magnetic), expected, 1e-13, "uniform field momentum");
     Vector3R parallel(0, 0, 0);
@@ -1202,6 +1297,7 @@ void guiding_center_walls() {
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
+
         check::require(rejected, "walls need two ghost layers");
         return;
     } else {
@@ -1224,6 +1320,7 @@ void guiding_center_walls() {
             p.weight = electrons.weight();
             electrons.add(p);
         }
+
         const double initial = total_energy(*sim);
         double lost = 0;
         const IndexRange range = sim->bc_handler.active_range(sim->domain.grid);
@@ -1244,6 +1341,7 @@ void guiding_center_walls() {
                     check::require(p.position.z() >= 0 && p.position.z() <= top, "guiding centres stay in the box");
                 }
         }
+
         check::require(sim->guiding_centers("Electrons").get_total_num_of_particles() == 2, "one centre absorbed");
         // Energy at the wall: m v^2 / 2 (v_par changes little in the weak fields) plus mu |B|.
         check::require(lost > 0.5 * 9.0 * weight * 0.9, "absorbed energy is the streaming energy");

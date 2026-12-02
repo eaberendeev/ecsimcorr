@@ -39,7 +39,8 @@ step, with its allocations, out of the profile.
 The fully implicit schemes run without collisions and neutrals, with the
 solver settings of the production mirror runs (`docs/eccapfim.md`): coupled
 E, B solve, mass-matrix preconditioner, Anderson, `inexact_orbits` 0.1,
-`coupled_rtol` 1e-6, `accept_rtol` 1e-2. `eccapfim` takes every type;
+`coupled_rtol` 1e-6; an unconverged step stops the run (no `accept_rtol`),
+so timings compare solves of the same accuracy. `eccapfim` takes every type;
 `drift_kinetic` (all species guiding centres) and `hybrid_kinetic`
 (guiding-centre electrons, kinetic ions) need the field of `mirror`.
 

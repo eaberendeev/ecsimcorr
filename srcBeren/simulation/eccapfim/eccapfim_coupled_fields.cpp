@@ -92,7 +92,8 @@ SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const 
         return vector;
     // fieldBHalf holds the last evaluated iterate: B^n at the first call.
     ensure_mass_matrix(fieldBHalf + fieldBInit);
-    Field3d field_e(domain.size(), 3), field_b(domain.size(), 3);
+    Field3d field_e(domain.size(), 3);
+    Field3d field_b(domain.size(), 3);
     unpack6(vector, field_e, field_b);
     // A correction is zero on the masked and prescribed E DOFs: the identity
     // rows of the mass system get a zero right-hand side, so curl_E of the
@@ -144,6 +145,7 @@ SimulationEccapfim::Vector SimulationEccapfim::gmres(const Vector& state, const 
             hessenberg(i, j) += correction;
             w -= correction * basis[i];
         }
+
         hessenberg(j + 1, j) = w.norm();
         if (hessenberg(j + 1, j) > 1e-15)
             basis[j + 1] = w / hessenberg(j + 1, j);
@@ -160,11 +162,13 @@ SimulationEccapfim::Vector SimulationEccapfim::gmres(const Vector& state, const 
             ok = false;
             break;
         }
+
         if (linear_residual <= 1e-10 * beta)
             break;
         if (hessenberg(j + 1, j) <= 1e-15)
             break;
     }
+
     ok = ok && solution.allFinite();
     return apply_right_preconditioner(solution);
 }
@@ -187,6 +191,7 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
             converged = true;
             break;
         }
+
         if (outer == coupled_max_outer_)
             break;
 
@@ -202,7 +207,8 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
                       << " iterations=" << linear_iterations << std::endl;
 
         double alpha = 1.0;
-        Vector trial_state, trial_residual;
+        Vector trial_state;
+        Vector trial_residual;
         bool accepted = false;
         for (int line_search = 0; line_search < 10; ++line_search) {
             trial_state = state + alpha * direction;
@@ -211,13 +217,16 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
                 accepted = true;
                 break;
             }
+
             alpha *= 0.5;
         }
+
         if (!accepted)
             throw std::runtime_error("ECCAPFIM: coupled Newton line search failed");
         state = trial_state;
         residual = trial_residual;
     }
+
     if (!converged)
         throw_unconverged("coupled field solve", coupled_atol_ + coupled_rtol_ * initial_norm);
 }
@@ -230,12 +239,16 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
 // by the full nonlinear residual, i.e. by a complete particle push.
 bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm) {
     RECORD_TIMER;
-    constexpr double gamma_a = 2.0, epsilon_b = 0.1, delta_b = 0.9, gamma_c = 2.0;
+    constexpr double gamma_a = 2.0;
+    constexpr double epsilon_b = 0.1;
+    constexpr double delta_b = 0.9;
+    constexpr double gamma_c = 2.0;
     constexpr int restart_after = 2;
     const double target = coupled_atol_ + coupled_rtol_ * initial_norm;
     double previous_norm = initial_norm;
     Vector last_evaluated = state;
-    std::vector<Vector> history_x, history_f;
+    std::vector<Vector> history_x;
+    std::vector<Vector> history_f;
     std::vector<double> history_norm;
     int restart_count = 0;
     for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
@@ -244,6 +257,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
             residual = coupled_residual(state);
             last_evaluated = state;
         }
+
         nonlinear_residual = residual.norm();
         if (orbit_tolerance_ > 0.0 &&
             (nonlinear_residual <= target || outer == coupled_max_outer_ || restart_count >= restart_after)) {
@@ -253,12 +267,14 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
             nonlinear_residual = residual.norm();
             restart_count = restart_after;
         }
+
         if (restart_count >= restart_after) {
             history_x.clear();
             history_f.clear();
             history_norm.clear();
             restart_count = 0;
         }
+
         if (iteration_log_)
             std::cout << "ECCAPFIM_NGMRES step=" << current_timestep_ << " iteration=" << outer
                       << " residual=" << std::setprecision(17) << nonlinear_residual << std::endl;
@@ -314,6 +330,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
                 select_a = epsilon_b * (state_a - state_m).norm() < min_distance ||
                            std::sqrt(norm_a) < delta_b * std::sqrt(min_norm);
             }
+
             select_a = select_a && std::isfinite(norm_a) && norm_a <= norm_m * 10;
         }
         // Restart the history after repeated growth of the accelerated residual.
@@ -331,6 +348,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
         residual = coupled_residual(state);
         nonlinear_residual = residual.norm();
     }
+
     return nonlinear_residual <= target;
 }
 
@@ -353,7 +371,8 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
                     v[i] = u(rng);
         // P v with P = [[maxwell + mass - dt^2/4 curl_B curl_E, -dt/2 curl_B], [dt/2 curl_E, I]].
         ensure_mass_matrix(fieldBHalf + fieldBInit);
-        Field3d ve(domain.size(), 3), vb(domain.size(), 3);
+        Field3d ve(domain.size(), 3);
+        Field3d vb(domain.size(), 3);
         ve.setZero();
         vb.setZero();
         unpack6(v, ve, vb);
@@ -384,6 +403,7 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
                   << " |Mv - dt/2 dJ|/|dt/2 dJ|=" << (mv - response).norm() / std::max(response.norm(), 1e-300)
                   << std::endl;
     }
+
     coupled_residual(state);   // restore particles and sources of `state`
 }
 
@@ -403,10 +423,13 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
     constexpr double restart_growth = 10.0;
     constexpr int restart_stall = 2;
     int stalled = 0;
-    std::vector<Vector> delta_x, delta_g;
+    std::vector<Vector> delta_x;
+    std::vector<Vector> delta_g;
     Eigen::MatrixXd gram(0, 0);
-    Vector previous_state, previous_g;
-    double best_norm = std::numeric_limits<double>::infinity(), previous_norm = initial_norm;
+    Vector previous_state;
+    Vector previous_g;
+    double best_norm = std::numeric_limits<double>::infinity();
+    double previous_norm = initial_norm;
     for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
         nonlinear_iterations = outer;
         nonlinear_residual = std::sqrt(blas::squaredNorm(residual));
@@ -419,6 +442,7 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
         } else {
             ++stalled;
         }
+
         const bool stalled_history = nonlinear_residual > restart_growth * best_norm || stalled >= restart_stall;
         // Confirm the residual and commit the orbits at the configured accuracy.
         // When the adaptive residual stalls, continue with that same accuracy
@@ -430,6 +454,7 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
             residual = coupled_residual(state);
             nonlinear_residual = std::sqrt(blas::squaredNorm(residual));
         }
+
         if (stalled_history || tighten_orbits) {
             stalled = 0;
             delta_x.clear();
@@ -439,6 +464,7 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
             best_norm = nonlinear_residual;
             previous_norm = nonlinear_residual;
         }
+
         if (iteration_log_)
             std::cout << "ECCAPFIM_ANDERSON step=" << current_timestep_ << " iteration=" << outer
                       << " residual=" << std::setprecision(17) << nonlinear_residual << std::endl;
@@ -461,6 +487,7 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
                 const int kept = static_cast<int>(delta_g.size());
                 gram = gram.bottomRightCorner(kept, kept).eval();
             }
+
             delta_x.emplace_back(state.size());
             delta_g.emplace_back(g.size());
             blas::sum(1.0, state, -1.0, previous_state, delta_x.back());
@@ -469,6 +496,7 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
             gram.conservativeResize(m, m);
             for (int j = 0; j < m; ++j) gram(m - 1, j) = gram(j, m - 1) = blas::dot(delta_g[j], delta_g.back());
         }
+
         previous_state = state;
         previous_g = g;
         blas::axpby(1.0, g, 1.0, state);
@@ -476,11 +504,13 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
         if (m > 0) {
             // The differences shrink with the residual over many orders: the
             // Gram matrix is scaled to a unit diagonal before the solve.
-            Eigen::VectorXd projection(m), scale(m);
+            Eigen::VectorXd projection(m);
+            Eigen::VectorXd scale(m);
             for (int j = 0; j < m; ++j) {
                 projection[j] = blas::dot(delta_g[j], g);
                 scale[j] = gram(j, j) > 0 ? 1.0 / std::sqrt(gram(j, j)) : 0.0;
             }
+
             const Eigen::MatrixXd scaled = scale.asDiagonal() * gram * scale.asDiagonal();
             const Eigen::VectorXd gamma =
                 scale.cwiseProduct(scaled.completeOrthogonalDecomposition().solve(scale.cwiseProduct(projection)));
@@ -490,11 +520,13 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
                     blas::axpby(-gamma[j], delta_g[j], 1.0, state);
                 }
         }
+
         if (orbit_tolerance_ > 0.0)
             set_orbit_tolerance(nonlinear_residual / initial_norm, nonlinear_residual / previous_norm);
         previous_norm = nonlinear_residual;
         residual = coupled_residual(state);
     }
+
     return false;
 }
 
@@ -536,6 +568,7 @@ void SimulationEccapfim::solve_fields_coupled() {
     } else {
         solve_fields_newton_krylov(state, residual);
     }
+
     orbit_tolerance_ = 0.0;
     // B_h is the midpoint field; promote both fields to integer time levels.
     unpack6(state, fieldEp, fieldBHalf);

@@ -1,3 +1,4 @@
+#include <functional>
 #include <limits>
 #include <type_traits>
 
@@ -415,7 +416,7 @@ void small_periodic_energy() {
         sim->species.at("Electrons")->add_particle(Particle(position, {0.4, 0.08, 0.2}));
         sim->species.at("Ions")->add_particle(Particle(position, {-0.04, -0.03, -0.02}));
         const IndexRange range = sim->bc_handler.active_range(sim->domain.grid);
-        auto energy = [&] {
+        const std::function<double()> energy = [&] {
             double total = 0.5 * dot_product_sum(fields.fieldEn, fields.fieldEn, range) +
                            0.5 * dot_product_sum(fields.fieldBn, fields.fieldBn, range);
             for (const Species::value_type& entry : sim->species) total += entry.second->get_kinetic_energy();

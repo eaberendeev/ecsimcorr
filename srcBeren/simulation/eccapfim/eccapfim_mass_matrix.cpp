@@ -1,19 +1,17 @@
 // Frozen-response mass matrix (dt/2) dJ/dE of the particles and its solve.
-#include <omp.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "algorithms_eccapfim.h"
+#include "coupling/shape.h"
 #include "runtime/profiler.h"
 #include "simulation_eccapfim.h"
-
-void SimulationEccapfim::add_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response) {
-    mass_points_[omp_get_thread_num()].push_back({position, response});
-}
 
 // Adds W T W^T of one particle. Rows lie on nodes cell-1 .. cell+2 of the
 // particle cell, so particles of cells four apart never share a row.
@@ -23,23 +21,20 @@ void SimulationEccapfim::deposit_particle_mass(const Vector3R& position, const E
     // weight of E_c is the product w[c][0][i] w[c][1][j] w[c][2][k] on the
     // nodes first[c] + (i, j, k).
     const Vector3R r = domain.to_cell_coordinates(position);
-    const auto spline1 = [](double x) { return std::max(0.0, 1.0 - std::abs(x)); };
-    const auto spline2 = [](double x) {
-        x = std::abs(x);
-        return x <= 0.5 ? 0.75 - x * x : (x < 1.5 ? 0.5 * (1.5 - x) * (1.5 - x) : 0.0);
-    };
-    int first[3][3], width[3][3];
+    int first[3][3];
+    int width[3][3];
     double w[3][3][3] = {};
+
     for (int c = 0; c < 3; ++c)
         for (int a = 0; a < 3; ++a) {
             if (a == c) {
                 first[c][a] = static_cast<int>(std::floor(r[a] - 0.5));
                 width[c][a] = 2;
-                for (int n = 0; n < 2; ++n) w[c][a][n] = spline1(r[a] - (first[c][a] + n + 0.5));
+                for (int n = 0; n < 2; ++n) w[c][a][n] = Shape(r[a] - (first[c][a] + n + 0.5));
             } else {
                 first[c][a] = static_cast<int>(std::floor(r[a] + 0.5)) - 1;
                 width[c][a] = 3;
-                for (int n = 0; n < 3; ++n) w[c][a][n] = spline2(r[a] - (first[c][a] + n));
+                for (int n = 0; n < 3; ++n) w[c][a][n] = Shape2(r[a] - (first[c][a] + n));
             }
         }
 
@@ -81,28 +76,36 @@ void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
         const ParticlesArray& sp = *state.species;
         if (sp.is_neutral())
             continue;
-        const double q = sp.charge(), m = sp.mass(), mpw = sp.mpw();
-#pragma omp parallel for schedule(dynamic, 16)
-        for (int cell = 0; cell < state.trial.capacity(); ++cell)
-            for (size_t p = 0; p < state.trial(cell).size(); ++p)
-                for (int sample = 0; sample < mass_matrix_samples_; ++sample) {
-                    // The orbit kernels average E along x^n -> x^{n+1}: the response is
-                    // spread over the chord, sampled at mass_matrix_samples points (1:
-                    // the midpoint). Orbits split by wall events are rare and use it too.
-                    const Vector3R point =
-                        mass_matrix_point(state.initial(cell)[p].coord, state.trial(cell)[p].coord, sample);
-                    const Vector3R B = algorithmsECCAPFIM::gather_magnetic_point(magnetic, point, domain, &bc_handler);
-                    const Vector3R beta = B * (0.5 * dt_ * q / m);
-                    const double denom = 1.0 + beta.squaredNorm();
-                    const double a = 0.25 * dt_ * dt_ * q * q * mpw / m / denom / mass_matrix_samples_;
-                    Eigen::Matrix3d T;
-                    T << a * (1 + beta.x() * beta.x()), a * (beta.z() + beta.x() * beta.y()),
-                        a * (-beta.y() + beta.x() * beta.z()), a * (-beta.z() + beta.y() * beta.x()),
-                        a * (1 + beta.y() * beta.y()), a * (beta.x() + beta.y() * beta.z()),
-                        a * (beta.y() + beta.z() * beta.x()), a * (-beta.x() + beta.z() * beta.y()),
-                        a * (1 + beta.z() * beta.z());
-                    add_particle_mass(algorithmsECCAPFIM::wrap_position(point, domain, &bc_handler), T);
-                }
+
+        const double q = sp.charge();
+        const double m = sp.mass();
+        const double mpw = sp.mpw();
+        MassSource source;
+        source.cells = state.trial.capacity();
+        source.points = [&](int cell) { return static_cast<int>(state.trial(cell).size()) * mass_matrix_samples_; };
+        // The orbit kernels average E along x^n -> x^{n+1}: the response is
+        // spread over the chord, sampled at mass_matrix_samples points (1: the
+        // midpoint). Orbits split by wall events are rare and use it too.
+        source.point = [&](int cell, int index) {
+            const int p = index / mass_matrix_samples_;
+            const Vector3R point =
+                mass_matrix_point(sp(cell)[p].coord, state.trial(cell)[p].coord, index % mass_matrix_samples_);
+            return algorithmsECCAPFIM::wrap_position(point, domain, &bc_handler);
+        };
+        source.response = [&](int, int, const Vector3R& position) {
+            const Vector3R B = algorithmsECCAPFIM::gather_magnetic_point(magnetic, position, domain, &bc_handler);
+            const Vector3R beta = B * (0.5 * dt_ * q / m);
+            const double denom = 1.0 + beta.squaredNorm();
+            const double a = 0.25 * dt_ * dt_ * q * q * mpw / m / denom / mass_matrix_samples_;
+            Eigen::Matrix3d T;
+            T << a * (1 + beta.x() * beta.x()), a * (beta.z() + beta.x() * beta.y()),
+                a * (-beta.y() + beta.x() * beta.z()), a * (-beta.z() + beta.y() * beta.x()),
+                a * (1 + beta.y() * beta.y()), a * (beta.x() + beta.y() * beta.z()),
+                a * (beta.y() + beta.z() * beta.x()), a * (-beta.x() + beta.z() * beta.y()),
+                a * (1 + beta.z() * beta.z());
+            return T;
+        };
+        deposit_mass_source(source);
     }
 }
 
@@ -119,57 +122,79 @@ Vector3R SimulationEccapfim::mass_matrix_point(const Vector3R& start, const Vect
     return start + ((sample + 0.5) / mass_matrix_samples_) * displacement;
 }
 
-// Deposits the collected particles without atomic updates: cells are
-// coloured so that cells of one colour are at least four apart on every axis
-// (also across periodic faces); a colour is processed in parallel.
-void SimulationEccapfim::deposit_mass_points() {
-    RECORD_TIMER;
+int SimulationEccapfim::mass_cell(const Vector3R& position) const {
     const Vector3I n = domain.num_cells();
-    int colours[3], colour_of_first_remainder[3];
+    const Vector3R r = domain.to_cell_coordinates(position);
+    int c[3];
+    for (int a = 0; a < 3; ++a) c[a] = std::clamp(static_cast<int>(std::floor(r[a])), 0, n[a] - 1);
+    return (c[0] * n.y() + c[1]) * n.z() + c[2];
+}
+
+// Along an axis of n cells: colors 0..3 repeat over the first 4 (n / 4) cells,
+// each of the remaining n % 4 cells has its own color, so two cells of one
+// color are at least four apart also across a periodic face.
+std::vector<std::vector<int>> SimulationEccapfim::mass_color_groups() const {
+    const Vector3I n = domain.num_cells();
+    int colors[3];
+    std::vector<int> color[3];
     for (int a = 0; a < 3; ++a) {
         const int full = n[a] >= 4 ? 4 * (n[a] / 4) : 0;
-        colour_of_first_remainder[a] = full > 0 ? 4 : 0;
-        colours[a] = colour_of_first_remainder[a] + (n[a] - full);
+        const int first_remainder = full > 0 ? 4 : 0;
+        colors[a] = first_remainder + (n[a] - full);
+        color[a].resize(n[a]);
+        for (int i = 0; i < n[a]; ++i) color[a][i] = i < full ? i % 4 : first_remainder + (i - full);
     }
-    const auto colour = [&](int c, int a) {
-        const int full = n[a] >= 4 ? 4 * (n[a] / 4) : 0;
-        return c < full ? c % 4 : colour_of_first_remainder[a] + (c - full);
-    };
+
+    std::vector<std::vector<int>> groups(colors[0] * colors[1] * colors[2]);
+    for (int i = 0; i < n.x(); ++i)
+        for (int j = 0; j < n.y(); ++j)
+            for (int k = 0; k < n.z(); ++k)
+                groups[(color[0][i] * colors[1] + color[1][j]) * colors[2] + color[2][k]].push_back(
+                    (i * n.y() + j) * n.z() + k);
+    return groups;
+}
+
+void SimulationEccapfim::deposit_mass_source(const MassSource& source) {
+    RECORD_TIMER;
+    const Vector3I n = domain.num_cells();
     const int cells = n.x() * n.y() * n.z();
-    const int total_colours = colours[0] * colours[1] * colours[2];
-    // Counting sort of the points by colour, then by cell.
-    std::vector<int> count(total_colours + 1, 0);
-    std::vector<std::pair<int, const MassPoint*>> keyed;
-    for (const std::vector<MassPoint>& points : mass_points_)
-        for (const MassPoint& point : points) {
-            const Vector3R r = domain.to_cell_coordinates(point.position);
-            int c[3];
-            for (int a = 0; a < 3; ++a) c[a] = std::clamp(static_cast<int>(std::floor(r[a])), 0, n[a] - 1);
-            const int key = ((colour(c[0], 0) * colours[1] + colour(c[1], 1)) * colours[2] + colour(c[2], 2)) * cells +
-                            (c[0] * n.y() + c[1]) * n.z() + c[2];
-            keyed.emplace_back(key, &point);
+
+    // Points per grid cell, then their (marker cell, index) grouped by grid cell.
+    std::vector<int64_t> begin(cells + 1, 0);
+#pragma omp parallel for schedule(dynamic, 16)
+    for (int cell = 0; cell < source.cells; ++cell)
+        for (int index = 0; index < source.points(cell); ++index) {
+            const int target = mass_cell(source.point(cell, index));
+#pragma omp atomic update
+            ++begin[target + 1];
         }
-    std::sort(keyed.begin(), keyed.end(),
-              [](const std::pair<int, const MassPoint*>& a, const std::pair<int, const MassPoint*>& b) {
-                  return a.first < b.first;
-              });
-    size_t begin = 0;
-    while (begin < keyed.size()) {
-        const int group = keyed[begin].first / cells;
-        size_t end = begin;
-        while (end < keyed.size() && keyed[end].first / cells == group) ++end;
-        // Cell boundaries inside the colour group; each cell is one task.
-        std::vector<size_t> starts{begin};
-        for (size_t i = begin + 1; i < end; ++i)
-            if (keyed[i].first != keyed[i - 1].first)
-                starts.push_back(i);
-        starts.push_back(end);
-        const long tasks = static_cast<long>(starts.size()) - 1;
+    std::partial_sum(begin.begin(), begin.end(), begin.begin());
+
+    std::vector<int64_t> next(begin.begin(), begin.end() - 1);
+    std::vector<std::pair<int, int>> entries(begin.back());
+#pragma omp parallel for schedule(dynamic, 16)
+    for (int cell = 0; cell < source.cells; ++cell)
+        for (int index = 0; index < source.points(cell); ++index) {
+            const int target = mass_cell(source.point(cell, index));
+            int64_t slot;
+#pragma omp atomic capture
+            slot = next[target]++;
+            entries[slot] = {cell, index};
+        }
+
+    // Each grid cell is one task; its points are sorted for a reproducible sum.
+    for (const std::vector<int>& group : mass_color_groups()) {
 #pragma omp parallel for schedule(dynamic, 1)
-        for (long task = 0; task < tasks; ++task)
-            for (size_t i = starts[task]; i < starts[task + 1]; ++i)
-                deposit_particle_mass(keyed[i].second->position, keyed[i].second->response);
-        begin = end;
+        for (size_t g = 0; g < group.size(); ++g) {
+            const int target = group[g];
+            const std::vector<std::pair<int, int>>::iterator first = entries.begin() + begin[target];
+            const std::vector<std::pair<int, int>>::iterator last = entries.begin() + begin[target + 1];
+            std::sort(first, last);
+            for (std::vector<std::pair<int, int>>::iterator e = first; e != last; ++e) {
+                const Vector3R position = source.point(e->first, e->second);
+                deposit_particle_mass(position, source.response(e->first, e->second, position));
+            }
+        }
     }
 }
 
@@ -180,12 +205,10 @@ void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     {
         RECORD_TIMER_NAMED("mass matrix assembly");
         stencil_operator_.reset();
-        mass_points_.resize(omp_get_max_threads());
-        for (std::vector<MassPoint>& points : mass_points_) points.clear();
         assemble_mass_matrix(magnetic);
-        deposit_mass_points();
         stencil_operator_.clear_disabled();
     }
+
     timer::TreeTimer factorization_timer("mass matrix factorization");
     if (mass_matrix_lu_) {
         mass_preconditioner_ = stencil_operator_.to_sparse();
@@ -196,6 +219,7 @@ void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     } else {
         stencil_operator_.factor(mass_preconditioner_kind_);
     }
+
     mass_matrix_ready_ = true;
 }
 
@@ -223,6 +247,7 @@ SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& r
             throw std::runtime_error("ECCAPFIM: mass-matrix GMRES did not converge");
         mass_solve_iterations_ += iterations;
     }
+
     if (!solution.allFinite())
         throw std::runtime_error("ECCAPFIM: nonfinite mass-matrix solution");
     return solution;

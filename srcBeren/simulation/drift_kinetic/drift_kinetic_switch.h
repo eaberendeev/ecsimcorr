@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -88,6 +89,7 @@ inline double larmor_radius(const GuidingCenter& centre, const Vector3R& magneti
 inline GuidingCenter to_guiding_center(const Particle& particle, const Vector3R& magnetic, double charge, double mass,
                                        double weight) {
     const double lenB = magnetic.length();
+    assert(lenB > 0.0);
     const Vector3R b = magnetic / lenB;
     GuidingCenter centre;
     centre.position = particle.coord;
@@ -101,7 +103,7 @@ inline GuidingCenter to_guiding_center(const Particle& particle, const Vector3R&
     return centre;
 }
 
-// Guiding centre -> kinetic marker in the field `magnetic` = B(R), |B| > 0.
+// Guiding centre -> kinetic marker in the field `magnetic` = B(R).
 // `gyrophase` (radians) fixes the direction of v_perp in the plane across b;
 // the guiding centre does not know it. The marker gets no E x B drift
 // velocity: its whole perpendicular energy is gyration, as mu holds it. In a
@@ -110,9 +112,11 @@ inline GuidingCenter to_guiding_center(const Particle& particle, const Vector3R&
 // rest. The drift is not added because the field at one time level is mostly
 // particle noise at frequencies above omega_c, for which E x B / B^2 is not
 // the velocity of the plasma.
+// At a magnetic null b is undefined and mu |B| = 0: the marker keeps the
+// energy m v_par^2 / 2 along z.
 inline Particle to_kinetic(const GuidingCenter& centre, const Vector3R& magnetic, double gyrophase) {
     const double lenB = magnetic.length();
-    const Vector3R b = magnetic / lenB;
+    const Vector3R b = lenB > 0.0 ? magnetic / lenB : Vector3R(0, 0, 1);
     // Orthonormal pair across b, built from the axis least aligned with b.
     Vector3R axis(1, 0, 0);
     if (std::abs(b.y()) <= std::abs(b.x()) && std::abs(b.y()) <= std::abs(b.z()))
@@ -128,22 +132,25 @@ inline Particle to_kinetic(const GuidingCenter& centre, const Vector3R& magnetic
     return particle;
 }
 
+// splitmix64 finalizer.
+inline uint64_t mix(uint64_t z) {
+    z += 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
 // Gyrophase in [0, 2 pi) as a hash of the marker state and the time step.
 // It does not depend on the thread count or on the order of the markers, and
 // a restarted run repeats it.
 inline double hashed_gyrophase(const GuidingCenter& centre, int timestep) {
-    const auto mix = [](uint64_t z) {   // splitmix64 finalizer
-        z += 0x9e3779b97f4a7c15ULL;
-        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-        return z ^ (z >> 31);
-    };
     uint64_t state = mix(static_cast<uint64_t>(timestep));
     for (const double value : {centre.position.x(), centre.position.y(), centre.position.z(), centre.v_parallel}) {
         uint64_t bits;
         std::memcpy(&bits, &value, sizeof(bits));
         state = mix(state ^ bits);
     }
+
     return 2.0 * M_PI * static_cast<double>(state >> 11) / 9007199254740992.0;   // 53 random bits
 }
 

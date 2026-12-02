@@ -44,6 +44,10 @@ struct PushResult {
     double velocity_residual = 0.0;
 };
 
+inline bool is_finite(const Vector3R& value) {
+    return std::isfinite(value.x()) && std::isfinite(value.y()) && std::isfinite(value.z());
+}
+
 // Fully implicit guiding-center pusher, ported from xpic DriftKineticPush.
 // Unknowns: r^{n+1} and v_par^{n+1}; the equations use V_par = (v_par^n + v_par^{n+1}) / 2
 // and the fields of the orbit r^n -> r^{n+1} returned by `fields`.
@@ -95,15 +99,16 @@ class GuidingCenterPush {
         const GuidingCenter p0 = initial;
 
         Fields f;
-        Vector3R B_eff, b_eff, F_eff, V_dgc;
-        double lenB_eff = 0.0, V_par = initial.v_parallel, a_par = 0.0;
+        Vector3R B_eff;
+        Vector3R b_eff;
+        Vector3R F_eff;
+        Vector3R V_dgc;
+        double lenB_eff = 0.0;
+        double V_par = initial.v_parallel;
+        double a_par = 0.0;
         Vector3R V_dgc_prev;
         double a_par_prev = 0.0;
         bool has_prev = false;
-
-        const auto finite = [](const Vector3R& value) {
-            return std::isfinite(value.x()) && std::isfinite(value.y()) && std::isfinite(value.z());
-        };
 
         const auto update_drift = [&]() {
             B_eff = f.lenB * f.b + (V_par / qm) * f.rotB;
@@ -119,14 +124,14 @@ class GuidingCenterPush {
             f = fields(p0.position, state.position);
             if (!(f.lenB > 0.0) || !std::isfinite(f.lenB))
                 throw std::runtime_error("drift-kinetic requires a finite positive magnetic field");
-            if (!finite(f.b) || !finite(f.gradB) || !finite(f.rotB) || !finite(f.electric))
+            if (!is_finite(f.b) || !is_finite(f.gradB) || !is_finite(f.rotB) || !is_finite(f.electric))
                 throw std::runtime_error("drift-kinetic field callback returned non-finite data");
             f.b = f.b.normalized();
             f.rotB = (f.b.cross(f.gradB) + f.rotB) / f.lenB;
             F_eff = initial.charge * f.electric - mu_p * f.gradB;
             update_drift();
             a_par = F_eff.dot(b_eff) / mp;
-            if (!finite(V_dgc) || !std::isfinite(a_par))
+            if (!is_finite(V_dgc) || !std::isfinite(a_par))
                 throw std::runtime_error("drift-kinetic RHS is non-finite");
         };
 
@@ -150,7 +155,8 @@ class GuidingCenterPush {
         result.state = pn;
         int iterations = 0;
         bool converged = false;
-        double FRk = 0.0, FVk = 0.0;
+        double FRk = 0.0;
+        double FVk = 0.0;
 
         if (!use_aitken) {
             for (iterations = 0; iterations < max_iterations_; ++iterations) {
@@ -160,6 +166,7 @@ class GuidingCenterPush {
                     converged = true;
                     break;
                 }
+
                 FRk = has_prev ? dt * (V_dgc_prev - V_dgc).length() : position_residual();
                 FVk = has_prev ? dt * std::abs(a_par_prev - a_par) : velocity_residual();
                 pn.position = p0.position + dt * V_dgc;
@@ -168,6 +175,7 @@ class GuidingCenterPush {
                 a_par_prev = a_par;
                 has_prev = true;
             }
+
             if (!converged) {
                 evaluate(pn);
                 FRk = position_residual();
@@ -203,13 +211,16 @@ class GuidingCenterPush {
                 const std::array<double, 4> f_increment{next.x(), next.y(), next.z(), dt * (dv_next - dv)};
 
                 if (has_history) {
-                    double numerator = 0.0, denominator = 0.0, scale = 0.0;
+                    double numerator = 0.0;
+                    double denominator = 0.0;
+                    double scale = 0.0;
                     for (int i = 0; i < 4; ++i) {
                         const double difference = f_increment[i] - previous[i];
                         numerator += previous[i] * difference;
                         denominator += difference * difference;
                         scale += f_increment[i] * f_increment[i] + previous[i] * previous[i];
                     }
+
                     if (denominator > std::numeric_limits<double>::epsilon() * scale) {
                         const double candidate = -omega * numerator / denominator;
                         if (std::isfinite(candidate))
@@ -226,7 +237,7 @@ class GuidingCenterPush {
                     ++iterations;
 
                     double trial_norm2 = std::numeric_limits<double>::max();
-                    if (finite(pn.position) && std::isfinite(pn.v_parallel)) {
+                    if (is_finite(pn.position) && std::isfinite(pn.v_parallel)) {
                         evaluate(pn);
                         const Vector3R trial_rr = dt * V_dgc - trial_dr;
                         const double trial_rv = dt * (dt * a_par - trial_dv);
@@ -243,6 +254,7 @@ class GuidingCenterPush {
                         has_history = true;
                         break;
                     }
+
                     if (omega <= 0.05 || iterations >= 4 * max_iterations_) {
                         pn = current;
                         evaluate(pn);
@@ -254,8 +266,10 @@ class GuidingCenterPush {
                         stalled = true;
                         break;
                     }
+
                     omega = std::max(0.05, 0.5 * omega);
                 }
+
                 if (stalled)
                     break;
             }
@@ -278,7 +292,8 @@ class GuidingCenterPush {
             // at cell planes, so near a plane the residual has kinks ~1e-4 apart and
             // the local slope may point away from the root; when backtracking finds
             // no decrease, a coarse secant over the kinks gives the direction.
-            constexpr double fine_step = 1e-7, coarse_step = 1e-3;
+            constexpr double fine_step = 1e-7;
+            constexpr double coarse_step = 1e-3;
             double relative_step = fine_step;
             for (int newton = 0; newton < max_iterations_ && !converged; ++newton) {
                 const double length = dt * (std::abs(V_par) + V_dgc.length()) + 1e-12;
@@ -290,6 +305,7 @@ class GuidingCenterPush {
                     shifted[c] += step;
                     jacobian.col(c) = (residual(shifted) - r) / step;
                 }
+
                 iterations += 4;
                 // The residual cannot be evaluated better than eps |J| |x|
                 // (absolute position, stiff Jacobian): below that the orbit is
@@ -300,6 +316,7 @@ class GuidingCenterPush {
                     converged = true;
                     break;
                 }
+
                 const Eigen::Vector4d delta = jacobian.partialPivLu().solve(-r);
                 if (!delta.allFinite())
                     break;
@@ -316,15 +333,18 @@ class GuidingCenterPush {
                         break;
                     }
                 }
+
                 if (!accepted && relative_step == fine_step) {
                     relative_step = coarse_step;
                     continue;
                 }
+
                 if (!accepted)
                     break;
                 relative_step = fine_step;
                 converged = increment_ok({r[0], r[1], r[2], r[3]});
             }
+
             r = residual(u);
             FRk = Vector3R(r[0], r[1], r[2]).length();
             FVk = std::abs(r[3]) / dt;

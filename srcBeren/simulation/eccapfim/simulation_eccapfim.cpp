@@ -8,6 +8,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -39,6 +40,7 @@ void SimulationEccapfim::init() {
         if (!std::isfinite(h) || h <= 0)
             throw std::invalid_argument("ECCAPFIM requires positive grid spacing");
     }
+
     for (const char* key : {"NumCellsX", "NumCellsY", "NumCellsZ"})
         if (system_config.at(key).get<int>() < 1)
             throw std::invalid_argument("ECCAPFIM requires positive grid sizes");
@@ -60,8 +62,9 @@ void SimulationEccapfim::init() {
                     throw std::invalid_argument("ECCAPFIM er0 requires mode \"solv\"");
             has_er0 = true;
         }
+
         if (entry.contains("electron_reflection")) {
-            const auto check_face = [](const nlohmann::json& params) {
+            const std::function<void(const nlohmann::json&)> check_face = [](const nlohmann::json& params) {
                 const std::string face = params.at("face").get<std::string>();
                 if (face != "ZMIN" && face != "ZMAX")
                     throw std::invalid_argument("ECCAPFIM electron_reflection requires a Z face");
@@ -218,10 +221,11 @@ void SimulationEccapfim::init_operators() {
             (bc_handler.path_policy().clips(low[d]) || bc_handler.path_policy().clips(high[d])))
             throw std::invalid_argument("ECCAPFIM cannot combine periodic and removing conditions on one axis");
     }
+
     unknown_range_ = bc_handler.active_range(domain.grid);
     const Vector3I n = unknown_range_.end - unknown_range_.start;
     const int g = GHOST_CELLS;
-    auto reduced_index = [&](int full) {
+    const std::function<int(int)> reduced_index = [&](int full) {
         int index[3];
         for (int d = 0; d < 3; ++d)
             index[d] = algorithmsECCAPFIM::node_owner(domain.pos_vind(full, d) - g, d, domain, &bc_handler) -
@@ -238,6 +242,7 @@ void SimulationEccapfim::init_operators() {
         const std::array<int, 4> index = domain.grid.pos_vind_range(entry.row);
         electric_mask_(index[0], index[1], index[2], index[3]) = 0.0;
     }
+
     has_dirichlet_ = !bc_handler.electric_dirichlet(domain).empty();
     electric_free_ = pack(electric_mask_);
     density_free_.resize(domain.size(), 1);
@@ -249,19 +254,21 @@ void SimulationEccapfim::init_operators() {
     // Restrict the Yee I - M, M = -dt^2/4 curlB curlE on storage, to independent
     // nodes. Zero Dirichlet DOFs have identity rows and no free-row columns.
     // Thus operator, RHS and nonlinear current impose the same E_b = 0.
-    auto physical = [&](int full) {
+    const std::function<bool(int)> physical = [&](int full) {
         bool inside = true;
         for (int d = 0; d < 3; ++d) {
             const int i = domain.pos_vind(full, d);
             inside = inside && i >= unknown_range_.start[d] && i < unknown_range_.end[d];
         }
+
         return inside;
     };
     for (int outer = 0; outer < field_system_.M.outerSize(); ++outer)
         for (Operator::InnerIterator it(field_system_.M, outer); it; ++it) {
             if (!physical(it.row()))
                 continue;
-            const int row = reduced_index(it.row()), col = reduced_index(it.col());
+            const int row = reduced_index(it.row());
+            const int col = reduced_index(it.col());
             if (electric_free_[row] != 0 && electric_free_[col] != 0)
                 entries.emplace_back(row, col, -it.value());
         }
@@ -298,6 +305,7 @@ void SimulationEccapfim::init_operators() {
             throw std::invalid_argument(
                 "Eccapfim.mass_matrix_preconditioner=fft needs periodic axes or conducting wall pairs");
     }
+
     maxwell_solver_.setTolerance(1e-13);
     maxwell_solver_.setMaxIterations(2000);
     maxwell_solver_.compute(maxwell_);
@@ -310,6 +318,7 @@ void SimulationEccapfim::init_operators() {
         if (maxwell_ic_solver_.info() != Eigen::Success)
             throw std::runtime_error("ECCAPFIM: incomplete Cholesky preconditioner failed");
     }
+
     if (use_amgcl_) {
         try {
             // The AMGCL Eigen adapter consumes rows; store a RowMajor copy.
@@ -322,6 +331,7 @@ void SimulationEccapfim::init_operators() {
             throw std::runtime_error(std::string("ECCAPFIM: AMGCL setup failed: ") + error.what());
         }
     }
+
     if (use_block_jacobi_) {
         maxwell_block_solver_.setTolerance(1e-13);
         maxwell_block_solver_.setMaxIterations(2000);
@@ -338,6 +348,7 @@ void SimulationEccapfim::init_fields() {
         field->resize(domain.size(), 3);
         field->setZero();
     }
+
     if (system_config.value("StartFromTime", 0) > 0)
         read_fields_from_recovery(fieldE, fieldB);
     else {
@@ -347,6 +358,7 @@ void SimulationEccapfim::init_fields() {
         if (std::unique_ptr<MagneticFieldConfig> config = create_magnetic_field_config(system_config, "InitialFieldB"))
             config->apply(fieldB, domain);
     }
+
     if (std::unique_ptr<ElectricFieldConfig> config = create_electric_field_config(system_config, "ExternalFieldE"))
         config->apply(fieldE_external, domain);
     if (std::unique_ptr<MagneticFieldConfig> config = create_magnetic_field_config(system_config, "ExternalFieldB"))
@@ -356,6 +368,7 @@ void SimulationEccapfim::init_fields() {
             throw std::invalid_argument("ECCAPFIM: nonfinite initial fields");
         algorithmsECCAPFIM::copy_periodic_nodes(*field, domain, &bc_handler);
     }
+
     bc_handler.apply_to_fields(fieldE, FieldType::ELECTRIC, domain);
     bc_handler.apply_to_fields(fieldB, FieldType::MAGNETIC, domain);
     fieldEn = fieldE;
@@ -377,6 +390,7 @@ void SimulationEccapfim::collect_charge_density(Field3d& field) const {
             for (const Particle& particle : sp(cell))
                 algorithmsECCAPFIM::deposit_charge(field, particle.coord, weight, domain, &bc_handler);
     }
+
     algorithmsECCAPFIM::copy_periodic_nodes(field, domain, &bc_handler);
     field.data().array() *= density_free_.data().array();
 }
@@ -405,14 +419,12 @@ SimulationEccapfim::ParticleIterations SimulationEccapfim::save_particles() {
         ParticleIteration& state = states[entry.first];
         state.species = entry.second.get();
         state.current.resize(domain.size(), 3);
-        state.initial.resize(domain.size());
         state.trial.resize(domain.size());
         state.events.resize(domain.size());
-        state.initial = entry.second->cells();
         state.trial = entry.second->cells();
-        for (int cell = 0; cell < state.initial.capacity(); ++cell)
-            state.events(cell).resize(state.initial(cell).size());
+        for (int cell = 0; cell < state.trial.capacity(); ++cell) state.events(cell).resize(state.trial(cell).size());
     }
+
     return states;
 }
 
@@ -437,12 +449,12 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
         size_t failed_particle = 0;
         {
             RECORD_TIMER_NAMED("eccapfim particle push");
-            const int chunk = algorithmsECCAPFIM::particle_cell_chunk(state.initial.capacity());
+            const int chunk = algorithmsECCAPFIM::particle_cell_chunk(state.trial.capacity());
 #pragma omp parallel for schedule(dynamic, chunk)
-            for (int cell = 0; cell < state.initial.capacity(); ++cell) {
+            for (int cell = 0; cell < state.trial.capacity(); ++cell) {
                 size_t particle_index = 0;
                 try {
-                    const std::vector<Particle>& initial = state.initial(cell);
+                    const std::vector<Particle>& initial = sp(cell);
                     std::vector<Particle>& trial = state.trial(cell);
                     for (size_t p = 0; p < initial.size(); ++p) {
                         particle_index = p;
@@ -465,6 +477,7 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
                 }
             }
         }
+
         if (failure) {
             // Only the simulation thread writes files, after all particle workers join.
             nlohmann::json report{{"step", current_timestep_},
@@ -476,7 +489,7 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
                                   {"system_config", system_config},
                                   {"particles_config", particles_config},
                                   {"field_format", "3 int32 dimensions followed by doubles; Field3d storage order"}};
-            const Particle& particle = state.initial(failed_cell)[failed_particle];
+            const Particle& particle = sp(failed_cell)[failed_particle];
             report["initial"] = {{"position", {particle.coord.x(), particle.coord.y(), particle.coord.z()}},
                                  {"velocity", {particle.velocity.x(), particle.velocity.y(), particle.velocity.z()}}};
             try {
@@ -487,6 +500,7 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
             } catch (const std::exception& error) {
                 report["error"] = error.what();
             }
+
             std::cerr << "ECCAPFIM_FAILURE " << report.dump() << std::endl;
             if (failure_dump_) {
                 try {
@@ -505,11 +519,16 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
                     std::cerr << "ECCAPFIM failure dump write failed: " << error.what() << std::endl;
                 }
             }
+
             std::rethrow_exception(failure);
         }
+
         state.warm = true;
         if (iteration_log_) {
-            long particles = 0, split = 0, halved = 0, iterations = 0;
+            long particles = 0;
+            long split = 0;
+            long halved = 0;
+            long iterations = 0;
             int most = 0;
 #pragma omp parallel for reduction(+ : particles, split, halved, iterations) reduction(max : most)
             for (int cell = 0; cell < state.events.capacity(); ++cell)
@@ -525,6 +544,7 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
                       << " mean_iterations=" << (particles > 0 ? double(iterations) / particles : 0.0)
                       << " max_iterations=" << most << std::endl;
         }
+
         {
             RECORD_TIMER_NAMED("eccapfim current fold");
 #pragma omp parallel for schedule(static)
@@ -533,6 +553,7 @@ void SimulationEccapfim::push_particles_and_deposit_current(ParticleIterations& 
                 for (int t = 0; t < threads; ++t) sum += kinetic_thread_current_[t](p);
                 state.current(p) = sum;
             }
+
             algorithmsECCAPFIM::copy_periodic_nodes(state.current, domain, &bc_handler);
             fieldJ += state.current;
         }
@@ -549,6 +570,7 @@ int SimulationEccapfim::reduced_dof(int i, int j, int k, int component) const {
         if (index[d] < unknown_range_.start[d] || index[d] >= unknown_range_.end[d])
             return -1;
     }
+
     const Vector3I n = unknown_range_.end - unknown_range_.start;
     return 3 * ((index[0] - unknown_range_.start.x()) * n.y() * n.z() + (index[1] - unknown_range_.start.y()) * n.z() +
                 (index[2] - unknown_range_.start.z())) +
@@ -571,7 +593,7 @@ void SimulationEccapfim::solve_electric_field() {
     RECORD_TIMER;
     const Field3d magnetic = fieldB + fieldBInit;   // Lorentz force uses B^n + B_external.
     const Vector rhs = pack(fieldE + (0.5 * dt_) * (maxwell.curlB * fieldB)).cwiseProduct(electric_free_);
-    auto residual = [&](const Vector& electric) -> Vector {
+    const std::function<Vector(const Vector&)> residual = [&](const Vector& electric) -> Vector {
         if (!electric.allFinite())
             throw std::runtime_error("ECCAPFIM: nonfinite field iterate");
         unpack(electric, fieldEp);
@@ -583,8 +605,10 @@ void SimulationEccapfim::solve_electric_field() {
     };
 
     Vector x = pack(fieldE);
-    std::vector<Vector> old_f, old_g;
-    std::vector<Vector> old_x, old_r;
+    std::vector<Vector> old_f;
+    std::vector<Vector> old_g;
+    std::vector<Vector> old_x;
+    std::vector<Vector> old_r;
     double initial_norm = 0;
     bool converged = false;
     for (int it = 0; it <= max_iterations_; ++it) {
@@ -594,6 +618,7 @@ void SimulationEccapfim::solve_electric_field() {
             RECORD_TIMER_NAMED("eccapfim residual");
             r = residual(x);
         }
+
         nonlinear_residual = r.norm();
         if (iteration_log_)
             std::cout << "ECCAPFIM_RESIDUAL step=" << current_timestep_ << " iteration=" << it
@@ -608,6 +633,7 @@ void SimulationEccapfim::solve_electric_field() {
             converged = true;
             break;
         }
+
         if (it == max_iterations_)
             break;
         Vector f;
@@ -642,6 +668,7 @@ void SimulationEccapfim::solve_electric_field() {
                 maxwell_ok = maxwell_solver_.info() == Eigen::Success;
             }
         }
+
         if (!maxwell_ok || !f.allFinite())
             throw std::runtime_error("ECCAPFIM: Maxwell preconditioner did not converge");
         if (iteration_log_)
@@ -655,11 +682,13 @@ void SimulationEccapfim::solve_electric_field() {
             // accepted iterates and residuals.
             const int m = static_cast<int>(old_x.size());
             if (m > 0) {
-                Eigen::MatrixXd dX(x.size(), m), dR(x.size(), m);
+                Eigen::MatrixXd dX(x.size(), m);
+                Eigen::MatrixXd dR(x.size(), m);
                 for (int j = 0; j < m; ++j) {
                     dX.col(j) = old_x[j] - x;
                     dR.col(j) = old_r[j] - r;
                 }
+
                 const Vector coefficients = dR.colPivHouseholderQr().solve(-r);
                 const Vector accelerated = g + dX * coefficients;
                 if (accelerated.allFinite() && (accelerated - g).norm() <= 10 * f.norm())
@@ -669,6 +698,7 @@ void SimulationEccapfim::solve_electric_field() {
                     old_r.clear();
                 }
             }
+
             if (history_ > 0) {
                 old_x.push_back(x);
                 old_r.push_back(r);
@@ -682,11 +712,13 @@ void SimulationEccapfim::solve_electric_field() {
             // QR handles dependent history columns without forming normal equations.
             const int m = static_cast<int>(old_f.size());
             if (m > 0) {
-                Eigen::MatrixXd df(x.size(), m), dg(x.size(), m);
+                Eigen::MatrixXd df(x.size(), m);
+                Eigen::MatrixXd dg(x.size(), m);
                 for (int j = 0; j < m; ++j) {
                     df.col(j) = old_f[j] - f;
                     dg.col(j) = old_g[j] - g;
                 }
+
                 const Vector coefficients = df.colPivHouseholderQr().solve(-f);
                 const Vector accelerated = g + dg * coefficients;
                 if (accelerated.allFinite() && (accelerated - x).norm() <= 10 * f.norm())
@@ -696,6 +728,7 @@ void SimulationEccapfim::solve_electric_field() {
                     old_g.clear();
                 }
             }
+
             if (history_ > 0) {
                 old_f.push_back(f);
                 old_g.push_back(g);
@@ -705,8 +738,10 @@ void SimulationEccapfim::solve_electric_field() {
                 }
             }
         }
+
         x = next;
     }
+
     if (!converged)
         throw_unconverged("nonlinear field solve", absolute_tolerance_ + relative_tolerance_ * initial_norm);
 }
@@ -761,6 +796,7 @@ void SimulationEccapfim::make_step(int timestep) {
                   << '\n';
         return;
     }
+
     solve_electric_field();
 
     // Eh = (E^{n+1} + E^n)/2; Faraday advances the self-consistent B field.
@@ -783,7 +819,9 @@ Vector3R SimulationEccapfim::field_momentum(const Field3d& electric, const Field
     // (i + 1/2, j, k) is averaged over the four edges, B_x at (i, j + 1/2, k + 1/2)
     // over the two faces, and cyclically for y and z.
     const Vector3I n = domain.num_cells();
-    double px = 0, py = 0, pz = 0;
+    double px = 0;
+    double py = 0;
+    double pz = 0;
 #pragma omp parallel for collapse(2) reduction(+ : px, py, pz)
     for (int i = 0; i < n.x(); ++i)
         for (int j = 0; j < n.y(); ++j)
@@ -793,9 +831,11 @@ Vector3R SimulationEccapfim::field_momentum(const Field3d& electric, const Field
                 for (int a = 0; a < 3; ++a)
                     for (int s = 0; s < 2; ++s)
                         index[a][s] = algorithmsECCAPFIM::node_owner(cell[a] + s, a, domain, &bc_handler);
-                Vector3R E(0, 0, 0), B(0, 0, 0);
+                Vector3R E(0, 0, 0);
+                Vector3R B(0, 0, 0);
                 for (int c = 0; c < 3; ++c) {
-                    const int b = (c + 1) % 3, d = (c + 2) % 3;
+                    const int b = (c + 1) % 3;
+                    const int d = (c + 2) % 3;
                     for (int s = 0; s < 2; ++s)
                         for (int t = 0; t < 2; ++t) {
                             int e[3];
@@ -812,6 +852,7 @@ Vector3R SimulationEccapfim::field_momentum(const Field3d& electric, const Field
                         B[c] += 0.5 * magnetic(m[0], m[1], m[2], c);
                     }
                 }
+
                 const Vector3R density = E.cross(B);
                 px += density.x();
                 py += density.y();
@@ -830,9 +871,14 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         outputs_ = OutputFactory::create(system_config.value("diagnostics", nlohmann::json::object()), domain, species,
                                          system_config, fieldEn, fieldBn, fieldE_external, fieldBInit, guiding_centers);
     }
+
     Diagnostics& diag = *diagnostic_;
     const IndexRange range = bc_handler.active_range(domain.grid);
-    double kinetic = 0, previous = 0, injected = 0, external_work = 0, lost = 0;
+    double kinetic = 0;
+    double previous = 0;
+    double injected = 0;
+    double external_work = 0;
+    double lost = 0;
     for (const Species::value_type& entry : species) {
         const std::string& name = entry.first;
         const ParticlesArray* ptr = entry.second.get();
@@ -858,6 +904,7 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
             diag.addBoundary(prefix + "EmitE", 0);
             diag.addBoundary(prefix + "EmitN", 0);
         }
+
         lost += ptr->step_state.total_lost_energy();
         kinetic += moments.energy();
         previous += ptr->step_state.kinetic_energy_before_step;
@@ -867,14 +914,15 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         if (timestep > 0)
             external_work += dt_ * dot_product_sum(fieldE_external, ptr->currentOnGrid, range);
     }
+
     kinetic += extra_kinetic_energy();
     previous += extra_previous_kinetic_energy();
     lost += extra_lost_energy();
     if (timestep > 0)
         external_work += extra_external_work();
     add_extra_diagnostics(diag);
-    const double e = (0.5 * dot_product_sum(fieldEn, fieldEn, range)),
-                 b = (0.5 * dot_product_sum(fieldBn, fieldBn, range));
+    const double e = 0.5 * dot_product_sum(fieldEn, fieldEn, range);
+    const double b = 0.5 * dot_product_sum(fieldBn, fieldBn, range);
     const double delta =
         e + b - (0.5 * dot_product_sum(fieldE, fieldE, range)) - (0.5 * dot_product_sum(fieldB, fieldB, range));
     // Magnetization enters through J = J_free + curl_B M, so its work M . dB is
@@ -888,7 +936,8 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
     // is folded into the other.
     double dirichlet_work = 0;
     if (has_dirichlet_ && timestep > 0) {
-        Field3d prescribed = fieldEp, free_electric = fieldEp;
+        Field3d prescribed = fieldEp;
+        Field3d free_electric = fieldEp;
         prescribed.data().array() *= 1.0 - electric_mask_.data().array();
         free_electric.data().array() *= electric_mask_.data().array();
         dirichlet_work = dt_ * (dot_product_sum(prescribed, fieldJ, range) +
@@ -896,6 +945,7 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
                                 dot_product_sum(fieldBHalf, maxwell.curlE * fieldEp, range)) +
                          extra_dirichlet_work();
     }
+
     diag.addValue("energyFieldE", e);
     diag.addValue("energyFieldB", b);
     diag.addValue("energyFieldBFull", (0.5 * dot_product_sum(fieldBn + fieldBInit, fieldBn + fieldBInit, range)));
@@ -933,6 +983,7 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         diag.addValue(std::string("momentumField") + axis_name[d], momentum_field[d]);
         diag.addValue(std::string("momentumTotal") + axis_name[d], particle_momentum[d] + momentum_field[d]);
     }
+
     write_diagnostics(timestep, diag,
                       {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler,
                        diagnostic_density_shape(), extra_moment_sources()},

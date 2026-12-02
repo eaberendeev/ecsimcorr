@@ -31,6 +31,7 @@ void write_guiding_centers(const DriftKineticParticles& particles, const std::st
             file.write(reinterpret_cast<const char*>(markers.data()),
                        static_cast<std::streamsize>(markers.size() * sizeof(GuidingCenter)));
     }
+
     file.close();
     if (!file)
         throw std::runtime_error("drift_kinetic: failed to write recovery file " + filename);
@@ -42,7 +43,8 @@ void read_guiding_centers(DriftKineticParticles& particles, const std::string& f
     if (!file)
         throw std::runtime_error("drift_kinetic: recovery file not found: " + filename);
     char tag[sizeof(kTag)];
-    int32_t version = 0, record = 0;
+    int32_t version = 0;
+    int32_t record = 0;
     int64_t count = -1;
     file.read(tag, sizeof(tag));
     file.read(reinterpret_cast<char*>(&version), sizeof(version));

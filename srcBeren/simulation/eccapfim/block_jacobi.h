@@ -46,7 +46,8 @@ class BlockJacobi {
         std::vector<Eigen::Matrix<Scalar, 3, 3>> local(blocks, Eigen::Matrix<Scalar, 3, 3>::Zero());
         for (int outer = 0; outer < mat.outerSize(); ++outer)
             for (typename MatType::InnerIterator it(mat, outer); it; ++it) {
-                const int row = static_cast<int>(it.row()), col = static_cast<int>(it.col());
+                const int row = static_cast<int>(it.row());
+                const int col = static_cast<int>(it.col());
                 if (row / 3 == col / 3)
                     local[row / 3](row % 3, col % 3) = it.value();
             }
@@ -62,6 +63,7 @@ class BlockJacobi {
                         m_inverse[b](i, i) = Scalar(1) / local[b](i, i);
             }
         }
+
         m_isInitialized = true;
         return *this;
     }

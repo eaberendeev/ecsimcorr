@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 
 #include "io/field_io.h"
@@ -13,6 +14,7 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: eccapfim_replay <EccapfimFailure/step_N>\n";
         return 2;
     }
+
     try {
         const std::filesystem::path directory = std::filesystem::absolute(argv[1]);
         std::ifstream file(directory / "failure.json");
@@ -34,12 +36,18 @@ int main(int argc, char** argv) {
         const Domain& domain = simulation->domain;
         const BoundaryConditionHandler& bc = simulation->bc_handler;
         const ParticlesArray& species = *simulation->species.at(report.at("species").get<std::string>());
-        Field3d electric(domain.size(), 3), magnetic(domain.size(), 3), current(domain.size(), 3);
+        Field3d electric(domain.size(), 3);
+        Field3d magnetic(domain.size(), 3);
+        Field3d current(domain.size(), 3);
         read_field_from_file((directory / "electric.backup").string(), electric);
         read_field_from_file((directory / "magnetic.backup").string(), magnetic);
         current.setZero();
-        const auto vector = [](const nlohmann::json& v) { return Vector3R(v.at(0), v.at(1), v.at(2)); };
-        const auto json_vector = [](const Vector3R& v) { return nlohmann::json::array({v.x(), v.y(), v.z()}); };
+        const std::function<Vector3R(const nlohmann::json&)> vector = [](const nlohmann::json& v) {
+            return Vector3R(v.at(0), v.at(1), v.at(2));
+        };
+        const std::function<nlohmann::json(const Vector3R&)> json_vector = [](const Vector3R& v) {
+            return nlohmann::json::array({v.x(), v.y(), v.z()});
+        };
         const nlohmann::json& solver = report.at("particle_solver");
         const Particle initial(vector(solver.at("initial").at("position")),
                                vector(solver.at("initial").at("velocity")));
@@ -54,6 +62,7 @@ int main(int argc, char** argv) {
             owners.start[d] = bc.is_periodic(d) ? GHOST_CELLS : 0;
             owners.end[d] = bc.is_periodic(d) ? owners.start[d] + domain.num_cells(d) : domain.size()[d];
         }
+
         const double work = dt * dot_product_sum(electric, current, owners);
         const double kinetic_change =
             0.5 * species.mass() * species.mpw() * (end.velocity.squaredNorm() - initial.velocity.squaredNorm());

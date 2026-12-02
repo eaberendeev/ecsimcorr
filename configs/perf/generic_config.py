@@ -16,7 +16,7 @@ SCHEMES = ("ecsim", "ecsim_corr", "symplectic", "eccapfim", "drift_kinetic", "hy
 # inexact orbits and the tolerances of the production mirror runs (docs/eccapfim.md).
 IMPLICIT = ("eccapfim", "drift_kinetic", "hybrid_kinetic")
 ECCAPFIM = {"coupled_fields": True, "preconditioner": "mass_matrix", "coupled_solver": "anderson",
-            "inexact_orbits": 0.1, "coupled_rtol": 1e-6, "accept_rtol": 1e-2}
+            "inexact_orbits": 0.1, "coupled_rtol": 1e-6}
 TYPES = ("dense", "sparse", "mixed", "cylinder", "cylinder-sparse", "mirror")
 # Strong mirror of the ECCAPFIM measurements: two coils, open faces, a plasma
 # column between the coils; dx = 1, dt = 10, ion mass 100.
