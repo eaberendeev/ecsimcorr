@@ -338,7 +338,7 @@ def main():
     parser.add_argument("--profile", choices=PROFILES, default="smoke")
     parser.add_argument("--case", choices=("all", "periodic", "magnetized", "two_species"), default="all")
     parser.add_argument("--threads", type=int, default=1)
-    parser.add_argument("--schemes", nargs="+", choices=("ecsim", "ecsim_corr", "symplectic"),
+    parser.add_argument("--schemes", nargs="+", choices=("ecsim", "ecsim_whitney", "ecsim_corr", "symplectic"),
                         default=["ecsim", "ecsim_corr", "symplectic"])
     parser.add_argument("--cells", nargs=3, type=int)
     parser.add_argument("--npc", type=int)

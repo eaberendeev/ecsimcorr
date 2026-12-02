@@ -207,14 +207,14 @@ std::vector<double> exercise(const std::string& scheme, bool with_outputs) {
 int main() {
     return check::run([] {
         const auto root = std::filesystem::current_path();
-        for (const std::string scheme : {"ecsim", "ecsim_corr"}) {
+        for (const std::string scheme : {"ecsim", "ecsim_whitney", "ecsim_corr"}) {
             std::vector<double> without_outputs;
             for (bool enabled : {false, true}) {
                 const auto directory = root / (scheme + (enabled ? "_outputs" : ""));
                 std::filesystem::create_directories(directory);
                 std::filesystem::current_path(directory);
-                const auto state = scheme == "ecsim" ? exercise<SimulationEcsim>(scheme, enabled)
-                                                     : exercise<SimulationEcsimCorr>(scheme, enabled);
+                const auto state = scheme != "ecsim_corr" ? exercise<SimulationEcsim>(scheme, enabled)
+                                                          : exercise<SimulationEcsimCorr>(scheme, enabled);
                 if (enabled) {
                     check::require(state.size() == without_outputs.size(), "output changed observed state size");
                     for (size_t i = 0; i < state.size(); ++i)

@@ -7,7 +7,6 @@ add_subdirectory(unit)
 add_subdirectory(particles_array)
 add_subdirectory(sparse)
 add_subdirectory(lmat2_assembly)
-add_subdirectory(weibel_whitney)
 
 set(UNIT_TESTS
     collision_configuration
@@ -22,6 +21,7 @@ set(UNIT_TESTS
     averaging
     diagnostic_outputs
     diagnostic_density
+    corrector_passes
     reflected_current
     lmat2_assembly
     solver_invariants
@@ -30,7 +30,7 @@ set(UNIT_TESTS
     wall_scenarios
     field_solve
     symplectic_invariants
-    ecsim_whitney
+    halton_loading
     coulomb_invariants
     kernel_invariants
     particle_motion
@@ -113,6 +113,7 @@ endforeach()
 
 set_tests_properties(stencil_gather density_stencil particle_motion kernel_invariants reflected_current simulation_scenarios
     simulation_invariants coulomb_invariants neutral_collision_invariants PROPERTIES LABELS "unit;physics")
+set_tests_properties(halton_loading PROPERTIES LABELS "unit;physics;sources")
 # Density regression explicitly compares one and four OpenMP threads.
 set_tests_properties(density_stencil PROPERTIES PROCESSORS 4)
 set_tests_properties(wall_scenarios PROPERTIES LABELS "unit;physics;geometry_boundary")
@@ -120,15 +121,11 @@ set_tests_properties(domain domain_config path_policy er0_dirichlet PROPERTIES L
 set_tests_properties(field_configuration operator_invariants solver_invariants lmat2_assembly field_solve PROPERTIES LABELS "unit;numerics")
 set_tests_properties(averaging diagnostic_outputs recovery_fields simulation_restart PROPERTIES LABELS "unit;io")
 set_tests_properties(diagnostic_density PROPERTIES LABELS "unit;physics;io")
+set_tests_properties(corrector_passes PROPERTIES LABELS "unit;physics")
 set_tests_properties(species_invariants PROPERTIES LABELS "unit;physics;geometry_boundary;sources")
 set_tests_properties(environment_options profiler_window PROPERTIES LABELS "unit;runtime")
 set_tests_properties(collision_configuration coulomb_invariants neutral_collision_invariants
     PROPERTIES LABELS "unit;physics;collisions")
-# Multi-scenario physics test (energy conservation, wall absorption, ECSIM
-# comparison) runs many multi-step simulations and legitimately exceeds the
-# default 60 s unit-test budget in a Debug build; keep it comfortably below
-# the validation budget.
-set_tests_properties(ecsim_whitney PROPERTIES LABELS "unit;physics;numerics" TIMEOUT 300)
 # Explicit physical names; the old targets remain for existing scripts.
 add_custom_target(run_coulomb_relaxation_experiment DEPENDS run_coulomb)
 

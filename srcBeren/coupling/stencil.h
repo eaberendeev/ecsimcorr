@@ -84,6 +84,31 @@ inline Stencil3D<2> make_linear_stencil_at(const Vector3R& coord, const Vector3I
     return stencil;
 }
 
+// Weight of the upper of the two half-shifted Linear nodes of a Yee-staggered
+// factor (E along its edge, B across its face), from the fraction of the point
+// past the lower node. Linear for ECSIM. NGP gives the lowest Whitney forms: the
+// factor is 1 on the edge whose cell contains the point (the right one on a cell
+// plane), so the force of a gradient field is the gradient of the CIC potential.
+template <ShapeType Staggered>
+inline double staggered_upper_weight(double fraction) {
+    static_assert(Staggered == ShapeType::Linear || Staggered == ShapeType::NGP);
+    if constexpr (Staggered == ShapeType::NGP)
+        return fraction >= 0.5 ? 1.0 : 0.0;
+    else
+        return fraction;
+}
+
+// A half-shifted Linear stencil with staggered weights on the same two nodes.
+template <ShapeType Staggered>
+inline Stencil3D<2> as_staggered(Stencil3D<2> half_shifted) {
+    if constexpr (Staggered != ShapeType::Linear)
+        for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
+            half_shifted(1, axis) = staggered_upper_weight<Staggered>(half_shifted(1, axis));
+            half_shifted(0, axis) = 1.0 - half_shifted(1, axis);
+        }
+    return half_shifted;
+}
+
 template <ShapeType ST>
 Stencil3D<ST == ShapeType::Linear ? 2 : 3> make_point_stencil(const Vector3R& coord,
                                                               const Vector3R& shift = Vector3R::Zero()) {
@@ -113,10 +138,16 @@ Stencil3D<N> make_deposition_stencil(const Vector3R& coord) {
     return make_stencil_at<ShapeFn, N>(coord, deposition_origin(coord));
 }
 
+// Half-width of the deposit shape in cells.
+template <ShapeFunction ShapeFn>
+constexpr double shape_support_radius() {
+    static_assert(ShapeFn == Shape || ShapeFn == Shape2);
+    return ShapeFn == Shape2 ? 1.5 : 1.0;
+}
+
 template <ShapeFunction ShapeFn, int N>
 bool stencil_support_fits(const Stencil3D<N>& stencil, const Vector3R& point) {
-    static_assert(ShapeFn == Shape || ShapeFn == Shape2);
-    constexpr double radius = ShapeFn == Shape2 ? 1.5 : 1.0;
+    constexpr double radius = shape_support_radius<ShapeFn>();
     for (int d = 0; d < 3; ++d) {
         const double lower = double(stencil.origin[d]) + radius - 1.0;
         const double upper = double(stencil.origin[d]) + N - radius;

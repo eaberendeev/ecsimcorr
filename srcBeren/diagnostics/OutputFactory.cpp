@@ -56,9 +56,10 @@ DiagnosticPlanes parse_planes(const nlohmann::json& config, const Domain& domain
             invalid_setting("planes." + name, "must be an array");
         for (const auto& entry : entries[name]) {
             const double coordinate = read_coordinate(entry, "planes." + name);
-            // Match the existing plane index coord/cell_size and keep its
-            // out-of-range skip behavior. Check representability before int_value().
-            const double index = coordinate / domain.cell_size(axis);
+            // Same storage index as slice_indices(); check representability before rounding.
+            Vector3R point(0, 0, 0);
+            point[axis] = coordinate;
+            const double index = domain.to_storage_cell_coordinates(point)[axis];
             if (!std::isfinite(index) || index <= std::numeric_limits<int>::min() + 1.0 ||
                 index >= std::numeric_limits<int>::max() - 1.0)
                 invalid_setting("planes." + name, "cannot be represented as a plane index");
@@ -222,9 +223,8 @@ std::vector<std::unique_ptr<IDiagnosticOutput>> OutputFactory::create_from_list(
         const std::string type = cfg["type"].get<std::string>();
 
         if (type == "charge_continuity") {
-            const std::string scheme = system_config.value("Scheme", std::string());
-            if (scheme != "ecsim_corr")
-                invalid_setting("charge_continuity", "requires a charge-conserving trajectory current");
+            if (system_config.value("Scheme", std::string()) != "ecsim_corr")
+                invalid_setting("charge_continuity", "requires the ECSIM-Corr trajectory current");
             result.push_back(
                 std::make_unique<ChargeContinuityOutput>(get_checked<double>(system_config, "Dt"), get_interval(cfg)));
         } else if (type == "energy_balance") {

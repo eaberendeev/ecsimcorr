@@ -1,7 +1,5 @@
 #pragma once
 
-#include <array>
-
 #include "grid/geometry.h"
 #include "grid/grid.h"
 
@@ -11,15 +9,6 @@ class Domain {
    public:
     Geometry geom;
     Grid grid;
-    // Whitney shape functions deposit edge/face DOFs on periodic owners when
-    // the axis is periodic. Non-periodic axes stay in their physical/ghost
-    // cells so a wall can terminate the orbit. Defaults preserve the original
-    // periodic-only behavior for callers that never set boundary conditions.
-    std::array<bool, 3> periodic{true, true, true};
-
-    bool is_periodic(int axis) const {
-        return periodic[axis];
-    }
 
     Vector3R cell_size() const {
         return grid.cell_size();
@@ -115,6 +104,11 @@ class Domain {
         geom.use_cylinder = true;
         geom.cyl_center = center;
         geom.cyl_radius = radius;
+    }
+
+    // Axis of cylindrical coordinates: the cylinder axis, else the box centre.
+    Vector3R cylindrical_axis() const {
+        return geom.use_cylinder ? geom.cyl_center : 0.5 * (geom.box_min + geom.box_max);
     }
 
     // Проверка принадлежности точки

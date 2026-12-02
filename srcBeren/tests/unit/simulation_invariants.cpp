@@ -402,7 +402,7 @@ int main() {
     return check::run([] {
         Simulation default_simulation;
         check::near(default_simulation.dt_, 0, 0, "default simulation starts with an unset timestep");
-        for (const std::string scheme : {"ecsim", "ecsim_corr"}) {
+        for (const std::string scheme : {"ecsim", "ecsim_whitney", "ecsim_corr"}) {
             for (int channels : {0, 1, 2})
                 check::scenario(scheme + ": one neutral drift per full step with " + std::to_string(channels) +
                                     " disabled reaction channels",
@@ -417,7 +417,7 @@ int main() {
             check::scenario(scheme + ": neutral transport, filtered-current work and step-event lifetime",
                             [&] { neutral_transport_and_step_bookkeeping(scheme); });
         }
-        for (const std::string scheme : {"ecsim", "ecsim_corr"}) {
+        for (const std::string scheme : {"ecsim", "ecsim_whitney", "ecsim_corr"}) {
             check::scenario(scheme + ": read-only energy measurement of charged state",
                             [&] { energy_measurements_preserve_charged_state(scheme); });
             check::scenario(scheme + ": initial density uses the same charge shape as the step",
