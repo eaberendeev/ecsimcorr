@@ -1,9 +1,16 @@
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "simulation/simulation.h"
 #include "whitney_pic.h"
+
+namespace symplectic_cuda {
+class State;
+}
 
 class SimulationSymplectic : public Simulation {
    public:
@@ -44,6 +51,11 @@ class SimulationSymplectic : public Simulation {
     void restore_kick_field();
     // Energies, Gauss defect and div B of the current state.
     void diagnostic_values(Diagnostics& values) const;
+    // BEREN_SYMPLECTIC_CUDA: moves the fields and the charged particles to the device.
+    void start_device();
+    // Copies the device fields and species currents, or the charged particles, to the host.
+    void download_device_fields();
+    void download_device_particles();
 
     // Dt of the step whose kick and last kinetic flows are pending; 0 when synchronous.
     double pending_dt_ = 0;
@@ -59,6 +71,10 @@ class SimulationSymplectic : public Simulation {
     double energy_initial_ = 0;
     // Energy injected minus energy lost at the walls since the start.
     double boundary_energy_ = 0;
+    // Device state of the charged species in device_species_; the host keeps the neutrals.
+    std::shared_ptr<symplectic_cuda::State> device_;
+    std::vector<ParticlesArray*> device_species_;
+    bool host_particles_current_ = true;
     std::unique_ptr<Diagnostics> diagnostic_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
 };

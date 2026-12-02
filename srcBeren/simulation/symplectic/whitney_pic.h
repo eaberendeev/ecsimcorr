@@ -33,6 +33,12 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                        double kick_dt, const std::vector<AxisFlow>& flows, const FieldBoundaryConditions& boundaries,
                        const PathPolicy& walls, Field3d& current);
 
+// Near open walls a bucket can reach a wall within one pass: its particles then leave
+// the pass at the first wall hit. A wall stays out of reach when the cells within one
+// of the bucket, where the flows keep the particles, lie inside the box and the cylinder.
+bool reaches_wall(const Domain& domain, const FieldBoundaryConditions& boundaries, const PathPolicy& walls,
+                  const Vector3I& bucket_cell);
+
 // Maximum of abs(div B) over the cells; with nonperiodic boundaries, over the cells
 // whose faces are all solved.
 double max_magnetic_divergence(const Domain& domain, const Field3d& B,

@@ -1,8 +1,11 @@
 #include "simulation_symplectic.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 
 #include "config/field_config.h"
@@ -12,22 +15,49 @@
 #include "diagnostics/EnergyMeasurements.h"
 #include "diagnostics/OutputFactory.h"
 #include "io/recovery.h"
+#include "runtime/env_options.h"
 #include "runtime/profiler.h"
 
+#ifdef BEREN_ENABLE_CUDA
+#include "cuda_symplectic.h"
+#endif
+
 namespace {
+// Read by every init(), so one process can compare host and device runs.
+bool uses_device() {
+    return envOptions::getenvParsed<bool>("BEREN_SYMPLECTIC_CUDA", false);
+}
+
+// The physical owner of a storage node along the periodic axes.
+Vector3I periodic_owner(const Grid& grid, const FieldBoundaryConditions& boundaries, int i, int j, int k) {
+    return {boundaries.is_periodic(0) ? grid.periodic_node_owner(i, 0) : i,
+            boundaries.is_periodic(1) ? grid.periodic_node_owner(j, 1) : j,
+            boundaries.is_periodic(2) ? grid.periodic_node_owner(k, 2) : k};
+}
+
 void copy_periodic_images(Field3d& field, const Grid& grid, const FieldBoundaryConditions& boundaries) {
     const Vector3I size = grid.size();
 #pragma omp parallel for collapse(3)
     for (int i = 0; i < size.x(); ++i)
         for (int j = 0; j < size.y(); ++j)
             for (int k = 0; k < size.z(); ++k) {
-                const int x = boundaries.is_periodic(0) ? grid.periodic_node_owner(i, 0) : i;
-                const int y = boundaries.is_periodic(1) ? grid.periodic_node_owner(j, 1) : j;
-                const int z = boundaries.is_periodic(2) ? grid.periodic_node_owner(k, 2) : k;
-                if (i != x || j != y || k != z)
-                    for (int d = 0; d < 3; ++d) field(i, j, k, d) = field(x, y, z, d);
+                const Vector3I owner = periodic_owner(grid, boundaries, i, j, k);
+                if (owner != Vector3I(i, j, k))
+                    for (int d = 0; d < 3; ++d) field(i, j, k, d) = field(owner.x(), owner.y(), owner.z(), d);
             }
 }
+
+#ifdef BEREN_ENABLE_CUDA
+// 1 where the wall conditions of `type` keep a vector-field entry.
+std::vector<unsigned char> field_mask(const Domain& domain, BoundaryConditionHandler& boundaries, FieldType type) {
+    Field3d ones(domain.size(), 3);
+    ones.data().setOnes();
+    boundaries.apply_to_fields(ones, type, domain);
+    std::vector<unsigned char> mask(ones.capacity());
+    for (int i = 0; i < ones.capacity(); ++i) mask[i] = ones[i] != 0.0;
+    return mask;
+}
+#endif
 
 void validate_boundaries(const Domain& domain, const BoundaryConditionHandler& boundaries) {
     const PathPolicy& open = boundaries.path_policy();
@@ -116,6 +146,108 @@ void SimulationSymplectic::init() {
     gauss_initial_ = gauss_defect();
     energy_initial_ = field_energy(electric) + field_energy(magnetic);
     for (const Species::value_type& entry : species) energy_initial_ += entry.second->get_kinetic_energy();
+    if (uses_device())
+        start_device();
+}
+
+void SimulationSymplectic::start_device() {
+    RECORD_TIMER;
+#ifdef BEREN_ENABLE_CUDA
+    const Grid& grid = domain.grid;
+    const Geometry& geom = domain.geom;
+    const symplectic_cuda::Mesh mesh{
+        domain.size(),      {domain.vind(1, 0, 0, 0), domain.vind(0, 1, 0, 0), domain.vind(0, 0, 1, 0)},
+        domain.cell_size(), geom.box_min,
+        geom.box_max,       {bc_handler.is_periodic(0), bc_handler.is_periodic(1), bc_handler.is_periodic(2)},
+        geom.use_cylinder,  geom.cyl_center,
+        geom.cyl_radius};
+    const MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
+    const Vector3I size = domain.size();
+    std::vector<int> owner(electric.capacity());
+    std::vector<unsigned char> wall_buckets(open_ ? domain.total_size() : 0);
+    for (int i = 0; i < size.x(); ++i)
+        for (int j = 0; j < size.y(); ++j)
+            for (int k = 0; k < size.z(); ++k) {
+                const Vector3I node = periodic_owner(grid, bc_handler, i, j, k);
+                for (int d = 0; d < 3; ++d)
+                    owner[domain.vind(i, j, k, d)] = domain.vind(node.x(), node.y(), node.z(), d);
+                if (open_)
+                    wall_buckets[domain.sind(i, j, k)] = symplectic::reaches_wall(
+                        domain, bc_handler, bc_handler.path_policy(), to_node_index(Vector3I(i, j, k)));
+            }
+    std::vector<unsigned char> cylinder_nodes;
+    if (geom.use_cylinder) {
+        cylinder_nodes.resize(std::size_t(size.x()) * size.y());
+        for (int i = 0; i < size.x(); ++i)
+            for (int j = 0; j < size.y(); ++j)
+                cylinder_nodes[std::size_t(i) * size.y() + j] =
+                    node_inside_cylinder_field(domain, i - GHOST_CELLS, j - GHOST_CELLS, 0);
+    }
+    unsigned clip_faces = 0;
+    for (Face face : ALL_FACES)
+        if (bc_handler.path_policy().clips(face))
+            clip_faces |= 1u << static_cast<int>(face);
+    const std::vector<unsigned char> electric_mask = field_mask(domain, bc_handler, FieldType::ELECTRIC);
+    const std::vector<unsigned char> magnetic_mask = field_mask(domain, bc_handler, FieldType::MAGNETIC);
+
+    std::vector<symplectic_cuda::SpeciesInput> inputs;
+    device_species_.clear();
+    for (const Species::value_type& entry : species) {
+        ParticlesArray& sp = *entry.second;
+        if (sp.is_neutral())
+            continue;
+        symplectic_cuda::SpeciesInput input{sp.charge(), sp.mass(), sp.mpw(), {}};
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            for (const Particle& p : sp(cell)) input.particles.push_back({p.coord, p.velocity});
+            sp(cell).clear();
+        }
+        inputs.push_back(std::move(input));
+        device_species_.push_back(&sp);
+    }
+    host_particles_current_ = false;
+    const symplectic_cuda::Input input{mesh,
+                                       stencils.curlE.outerIndexPtr(),
+                                       stencils.curlB.outerIndexPtr(),
+                                       owner.data(),
+                                       electric_mask.data(),
+                                       magnetic_mask.data(),
+                                       open_ ? wall_buckets.data() : nullptr,
+                                       geom.use_cylinder ? cylinder_nodes.data() : nullptr,
+                                       clip_faces,
+                                       electric.data().data(),
+                                       magnetic.data().data(),
+                                       kick_field_.data().data(),
+                                       external_magnetic_.capacity() > 0 ? external_magnetic_.data().data() : nullptr};
+    device_ = std::make_shared<symplectic_cuda::State>(input, inputs);
+    std::cout << "Symplectic CUDA: " << device_species_.size() << " charged species on the device\n";
+#else
+    throw std::invalid_argument("BEREN_SYMPLECTIC_CUDA requires a build with ENABLE_CUDA=ON");
+#endif
+}
+
+void SimulationSymplectic::download_device_fields() {
+#ifdef BEREN_ENABLE_CUDA
+    RECORD_TIMER;
+    device_->download_fields(electric.data().data(), magnetic.data().data());
+    for (int i = 0; i < std::ssize(device_species_); ++i)
+        device_->download_current(i, device_species_[i]->currentOnGrid.data().data());
+#endif
+}
+
+void SimulationSymplectic::download_device_particles() {
+#ifdef BEREN_ENABLE_CUDA
+    RECORD_TIMER;
+    if (host_particles_current_)
+        return;
+    std::vector<symplectic_cuda::Particle> snapshot;
+    for (int i = 0; i < std::ssize(device_species_); ++i) {
+        ParticlesArray& sp = *device_species_[i];
+        device_->download_particles(i, snapshot);
+        for (int cell = 0; cell < sp.size(); ++cell) sp(cell).clear();
+        for (const symplectic_cuda::Particle& p : snapshot) sp.add_particle(Particle(p.position, p.velocity));
+    }
+    host_particles_current_ = true;
+#endif
 }
 
 void SimulationSymplectic::init_fields() {
@@ -184,9 +316,22 @@ double SimulationSymplectic::field_energy(const Field3d& field) const {
 Field3d SimulationSymplectic::gauss_defect() const {
     RECORD_TIMER;
     Field3d defect(domain.size(), 1);
-    spmv(maxwell.divE, electric, defect);
     // The Whitney nodal charge is the Linear shape of the shared density deposit.
-    defect -= measure_charge_density(species, domain, bc_handler, ShapeType::Linear);
+#ifdef BEREN_ENABLE_CUDA
+    if (device_) {
+        Field3d device_electric(domain.size(), 3);
+        device_->download_fields(device_electric.data().data(), nullptr);
+        spmv(maxwell.divE, device_electric, defect);
+        Field3d charge(domain.size(), 1);
+        device_->download_charge_density(charge.data().data());
+        bc_handler.apply_to_fields(charge, FieldType::DENSITY, domain);
+        defect -= charge;
+    } else
+#endif
+    {
+        spmv(maxwell.divE, electric, defect);
+        defect -= measure_charge_density(species, domain, bc_handler, ShapeType::Linear);
+    }
     if (open_) {
 #pragma omp parallel for
         for (int i = 0; i < defect.capacity(); ++i)
@@ -205,14 +350,54 @@ void SimulationSymplectic::prepare_step(int timestep) {
         // The energy before the step is not used: skip its pass over the particles.
         sp.step_state.begin_step(0);
         sp.currentOnGrid.setZero();
-        sp.step_state.injection_energy =
-            inject_particles_step(sp, particle_sources.at(sp.name()).injection, timestep, domain, dt_,
-                                  system_config.value("co_locate_species", true));
+        const std::vector<ParticlesArray*>::const_iterator resident =
+            std::find(device_species_.cbegin(), device_species_.cend(), &sp);
+        const bool on_device = resident != device_species_.cend();
+        std::vector<Particle> injected;
+        sp.step_state.injection_energy = inject_particles_step(
+            sp, particle_sources.at(sp.name()).injection, timestep, domain, dt_,
+            system_config.value("co_locate_species", true), on_device ? &injected : nullptr, !on_device);
+#ifdef BEREN_ENABLE_CUDA
+        if (on_device) {
+            std::vector<symplectic_cuda::Particle> upload;
+            upload.reserve(injected.size());
+            for (const Particle& p : injected) upload.push_back({p.coord, p.velocity});
+            device_->append_particles(static_cast<int>(resident - device_species_.cbegin()), upload);
+        }
+#endif
     }
+#ifdef BEREN_ENABLE_CUDA
+    if (device_)
+        device_->zero_currents();
+#endif
+    host_particles_current_ = !device_;
 }
 
 void SimulationSymplectic::particle_pass(const std::vector<symplectic::AxisFlow>& flows) {
     RECORD_TIMER;
+#ifdef BEREN_ENABLE_CUDA
+    if (device_) {
+        std::vector<symplectic_cuda::Flow> device_flows;
+        for (const symplectic::AxisFlow& flow : flows) device_flows.push_back({flow.axis, flow.dt});
+        if (!device_->particle_pass(pending_dt_, device_flows, dt_)) [[unlikely]] {
+            std::cerr << "symplectic: a particle moves more than a cell per axis; reduce Dt" << std::endl;
+            std::abort();
+        }
+        for (int i = 0; i < std::ssize(device_species_); ++i) {
+            const symplectic_cuda::Losses losses = device_->losses(i);
+            for (Face face : ALL_FACES) {
+                const int f = static_cast<int>(face);
+                if (losses.count[f] == 0)
+                    continue;
+                BoundaryStepEvents& wall = device_species_[i]->step_state.boundary[face];
+                wall.lost_energy += losses.energy[f];
+                wall.lost_count += losses.count[f];
+            }
+        }
+        host_particles_current_ = false;
+        return;
+    }
+#endif
     const Field3d* kick = pending_dt_ != 0 ? &kick_field_ : nullptr;
     const Field3d* external = external_magnetic_.capacity() > 0 ? &external_magnetic_ : nullptr;
     for (const Species::value_type& entry : species) {
@@ -273,6 +458,12 @@ void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
 
 void SimulationSymplectic::field_flow() {
     RECORD_TIMER;
+#ifdef BEREN_ENABLE_CUDA
+    if (device_) {
+        device_->field_flow(dt_);
+        return;
+    }
+#endif
     const double half = 0.5 * dt_;
     magnetic_flow(half);
     kick_field_ = electric;
@@ -296,12 +487,30 @@ void SimulationSymplectic::synchronize() {
     const double pending = 0.5 * pending_dt_;
     particle_pass({{2, pending}, {1, pending}, {0, pending}});
     pending_dt_ = 0;
+    if (device_) {
+        download_device_fields();
+        download_device_particles();
+    }
 }
 
 void SimulationSymplectic::diagnostic_values(Diagnostics& values) const {
     RECORD_TIMER;
     double kinetic_before = 0, kinetic = 0, lost = 0;
-    collect_per_species_diagnostics(values, species, kinetic_before, kinetic, lost);
+    // The device species measure their moments without a particle snapshot.
+    std::map<std::string, ParticleMoments> moments;
+#ifdef BEREN_ENABLE_CUDA
+    for (const Species::value_type& entry : species) {
+        const std::vector<ParticlesArray*>::const_iterator resident =
+            std::find(device_species_.cbegin(), device_species_.cend(), entry.second.get());
+        if (resident == device_species_.cend()) {
+            moments[entry.first] = entry.second->diagnostic_moments();
+        } else {
+            const int index = static_cast<int>(resident - device_species_.cbegin());
+            moments[entry.first] = {device_->kinetic_components(index), device_->particle_count(index)};
+        }
+    }
+#endif
+    collect_per_species_diagnostics(values, species, kinetic_before, kinetic, lost, device_ ? &moments : nullptr);
     const double e = field_energy(electric), b = field_energy(magnetic);
     const double energy = kinetic + e + b;
     values.addValue("totalLostEnergy", lost);
@@ -333,11 +542,18 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
     bool values_read = false;
     for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_)
         values_read = values_read || out->reads_values(timestep);
+    // The outputs read the fields and currents directly; the particles only on request.
+    std::function<void()> synchronize_particles;
+    if (device_) {
+        download_device_fields();
+        synchronize_particles = std::bind_front(&SimulationSymplectic::download_device_particles, this);
+    }
     if (values_read)
         diagnostic_values(*diagnostic_);
 
     write_diagnostics(timestep, *diagnostic_,
-                      {domain, species, electric, magnetic, zero_field_, imposed_B, bc_handler, SHAPE}, outputs_);
+                      {domain, species, electric, magnetic, zero_field_, imposed_B, bc_handler, SHAPE}, outputs_,
+                      synchronize_particles);
 }
 
 void SimulationSymplectic::finalize() {

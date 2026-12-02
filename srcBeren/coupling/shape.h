@@ -8,7 +8,7 @@
 
 using ShapeFunction = double (*)(const double&);
 
-inline double Shape(const double& dist) {
+BEREN_HOST_DEVICE inline double Shape(const double& dist) {
     double d = fabs(dist);
     if (d < 1.)
         return (1. - d);

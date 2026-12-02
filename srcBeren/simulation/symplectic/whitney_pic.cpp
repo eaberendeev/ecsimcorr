@@ -247,10 +247,8 @@ bool advance_batch(BucketFlow& flow, const Domain& domain, std::vector<Particle>
     return valid;
 }
 
-// Near open walls a bucket can reach a wall within the pass: its particles leave
-// the pass at the first wall hit. A wall stays out of reach when the cells within
-// one of the bucket, where the flows keep the particles, lie inside the box and the
-// cylinder.
+}   // namespace
+
 bool reaches_wall(const Domain& domain, const FieldBoundaryConditions& boundaries, const PathPolicy& walls,
                   const Vector3I& bucket_cell) {
     if (!walls.active())
@@ -272,6 +270,7 @@ bool reaches_wall(const Domain& domain, const FieldBoundaryConditions& boundarie
     return false;
 }
 
+namespace {
 // The wall removes the particle at the hit. Continue only its current to a
 // point with no charge support on solved nodes. This leg does not rotate v.
 void deposit_wall_tail(const Domain& domain, const Vector3R& hit, const Vector3R& end, double charge,

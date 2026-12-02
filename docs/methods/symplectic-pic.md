@@ -425,3 +425,31 @@ steps, 8 threads, `USE_TIMERS=OFF`), the unfused version of the stark run
 The populations agree (942854 ions in both, 942369 and 942368 electrons). The
 energy error now subtracts the injected energy and adds the energy lost at the
 walls: 3.8e-6 of 0.276 at step 800 (before, the injected energy itself).
+
+### Resident CUDA, 2026-12-03
+
+`BEREN_SYMPLECTIC_CUDA=1` (build with `ENABLE_CUDA=ON`) keeps the fields and the
+charged species on the device (`simulation/symplectic/cuda_symplectic.cu`). The
+particles are coordinate planes sorted by storage cell; one block advances one
+bucket with its B, E and current patches in shared memory, as the host pass. Near
+open walls a thread follows its particle flow by flow with the same clipping and
+absorption tail. A counting sort after each pass drops the absorbed particles and
+rebuckets the rest. The field flow uses the storage Yee curls of the resident ECSIM
+with the wall masks of the host conditions. The host keeps the neutrals and the
+injection (uploaded each step). The kinetic energy and the nodal charge of the Gauss
+defect are measured on the device; fields and species currents are copied to the
+host at every diagnostic call, particles only when an output asks for a snapshot.
+
+`tests/unit/symplectic_cuda.cpp` runs the same steps on host and device: a periodic
+two-species plasma and the open cylinder with coils and injection (98 wall losses).
+Fields agree to 1e-15 of their scale; particles, currents and the Gauss defect to
+1e-11.
+
+The trap above with the energy table every step, annenkov (Ryzen 3800X, 8 threads,
+against GTX 1660 Ti, whose FP64 rate is 1/32 of FP32):
+
+| 800 steps, 9.4e5 per species | Host | Device |
+|---|---|---|
+| Wall time | 33.1 s | 20.7 s |
+
+Both runs end with the same populations and energy error (3.764e-6).

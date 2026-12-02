@@ -14,5 +14,8 @@ add_library(simulation STATIC
 # linked explicitly by executables, rather than copied into this archive.
 target_link_libraries(simulation PUBLIC beren_grid beren_json beren_eigen OpenMP::OpenMP_CXX
     PRIVATE configuration)
+if(ENABLE_CUDA)
+    target_sources(simulation PRIVATE symplectic/cuda_symplectic.cu)
+endif()
 add_subdirectory(ecsim)
 add_subdirectory(ecsim_corr)
