@@ -52,13 +52,15 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 // be grouped by cell, all species on the same cell grid.
 // L = (dt/2) dJ_mid/dE_mid: the same Linear Yee weights and magnetic rotation
 // as predict_velocity are required for the discrete work balance.
+// Staggered is the shape of the half-shifted factors: Linear for ECSIM, NGP for
+// the lowest Whitney forms (as_staggered).
 // Select floor-based support and evaluate weights in logical cell coordinates;
 // translate to ghost storage afterwards, so the halo does not affect weights.
 // The species are summed per cell before the rows are written, so the rows of a
 // cell are written once for all species.
 // With `current`, the predicted current J(x^{n+1/2}, v^n) of all species is
 // added to it in the same pass, from the same magnetic field.
-template <ShapeType ST = SHAPE>
+template <ShapeType ST = SHAPE, ShapeType Staggered = ShapeType::Linear>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, double dt,
                         const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
                         Field3d* current = nullptr);

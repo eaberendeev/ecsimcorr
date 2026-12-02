@@ -49,7 +49,7 @@ Periods = 4.0
 # The fit over periods 1-4 moves by 0.5 % in omega and 6 % in gamma with the
 # window; past four periods the mode falls to the marker noise of its neighbours.
 OMEGA_TOLERANCE, GAMMA_TOLERANCE, BALANCE_TOLERANCE = 0.02, 0.20, 1e-6
-ENERGY_CONSERVING = ("ecsim", "ecsim_corr", "eccapfim")
+ENERGY_CONSERVING = ("ecsim", "ecsim_whitney", "ecsim_corr", "eccapfim")
 
 
 def dispersion(omega, k, species, dx):

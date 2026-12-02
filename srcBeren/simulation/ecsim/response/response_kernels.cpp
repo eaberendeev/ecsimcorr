@@ -4,6 +4,7 @@
 #include "runtime/profiler.h"
 
 namespace ecsim_response {
+template <ShapeType Staggered>
 void update_Lmat2(const Particle& particle, const Domain& domain, double charge, double mass, double mpw,
                   const Field3d& fieldB, const double dt, Block& currentBlock, PredictedCurrent* current) {
     const int SMAX = 2;
@@ -11,7 +12,8 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
     const Vector3I no_origin = checked_floor_index(coordLoc);
     const Vector3I sh_origin = linear_half_shifted_origin(coordLoc, no_origin);
     const Stencil3D<2> no = make_linear_stencil_at(coordLoc, no_origin);
-    const Stencil3D<2> sh = make_linear_stencil_at(coordLoc, sh_origin, Vector3R::Constant(0.5));
+    const Stencil3D<2> sh =
+        as_staggered<Staggered>(make_linear_stencil_at(coordLoc, sh_origin, Vector3R::Constant(0.5)));
     // Raw field/block storage is entered only after logical support selection.
     const Vector3I cell = to_storage_index(no.origin);
     const Vector3I cell05 = to_storage_index(sh.origin);
@@ -125,7 +127,7 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
 
 /* The same as update_Lmat2, but deals with an array of coordinates => much better CPU utilization
  */
-template <int size>
+template <ShapeType Staggered, int size>
 void update_Lmat2(const VectorView<const Particle> particles, const Domain& domain, double charge, double mass,
                   double mpw, const Field3d& fieldB, const double dt, Block& currentBlock, PredictedCurrent* current) {
     constexpr int SMAX = 2;
@@ -162,11 +164,11 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
         sy(i, 0) = 1.0 - sy(i, 1);
         sz(i, 1) = fraction.z();
         sz(i, 0) = 1.0 - sz(i, 1);
-        sx05(i, 1) = shifted_fraction.x();
+        sx05(i, 1) = staggered_upper_weight<Staggered>(shifted_fraction.x());
         sx05(i, 0) = 1.0 - sx05(i, 1);
-        sy05(i, 1) = shifted_fraction.y();
+        sy05(i, 1) = staggered_upper_weight<Staggered>(shifted_fraction.y());
         sy05(i, 0) = 1.0 - sy05(i, 1);
-        sz05(i, 1) = shifted_fraction.z();
+        sz05(i, 1) = staggered_upper_weight<Staggered>(shifted_fraction.z());
         sz05(i, 0) = 1.0 - sz05(i, 1);
     }
 
@@ -313,13 +315,25 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
     }   // i1
 }
 
-template void update_Lmat2<2>(const VectorView<const Particle>, const Domain&, double, double, double, const Field3d&,
-                              double, Block&, PredictedCurrent*);
-template void update_Lmat2<4>(const VectorView<const Particle>, const Domain&, double, double, double, const Field3d&,
-                              double, Block&, PredictedCurrent*);
-template void update_Lmat2<8>(const VectorView<const Particle>, const Domain&, double, double, double, const Field3d&,
-                              double, Block&, PredictedCurrent*);
-template void update_Lmat2<16>(const VectorView<const Particle>, const Domain&, double, double, double, const Field3d&,
-                               double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::Linear>(const Particle&, const Domain&, double, double, double, const Field3d&,
+                                              double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::Linear, 2>(const VectorView<const Particle>, const Domain&, double, double,
+                                                 double, const Field3d&, double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::Linear, 4>(const VectorView<const Particle>, const Domain&, double, double,
+                                                 double, const Field3d&, double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::Linear, 8>(const VectorView<const Particle>, const Domain&, double, double,
+                                                 double, const Field3d&, double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::Linear, 16>(const VectorView<const Particle>, const Domain&, double, double,
+                                                  double, const Field3d&, double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::NGP>(const Particle&, const Domain&, double, double, double, const Field3d&,
+                                           double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::NGP, 2>(const VectorView<const Particle>, const Domain&, double, double, double,
+                                              const Field3d&, double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::NGP, 4>(const VectorView<const Particle>, const Domain&, double, double, double,
+                                              const Field3d&, double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::NGP, 8>(const VectorView<const Particle>, const Domain&, double, double, double,
+                                              const Field3d&, double, Block&, PredictedCurrent*);
+template void update_Lmat2<ShapeType::NGP, 16>(const VectorView<const Particle>, const Domain&, double, double, double,
+                                               const Field3d&, double, Block&, PredictedCurrent*);
 
 }   // namespace ecsim_response
