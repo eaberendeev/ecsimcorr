@@ -2,18 +2,26 @@
 // Email: evgeny.berendeev@gmail.com
 // Copyright: (C) 2023, for licensing details see the LICENSE file
 
-#ifndef RECOVERY_H
-#define RECOVERY_H
+#pragma once
+
+#include <nlohmann/json.hpp>
 
 #include "particles/particle_array.h"
 #include "utils/containers.h"
 
+// Held across field and species restoration so a writer cannot replace any
+// part of the checkpoint until all components have been loaded.
+class RecoveryReadLock {
+   public:
+    RecoveryReadLock(int timestep, const nlohmann::json& particles);
+    ~RecoveryReadLock();
+    RecoveryReadLock(const RecoveryReadLock&) = delete;
+    RecoveryReadLock& operator=(const RecoveryReadLock&) = delete;
+
+   private:
+    int fd_;
+};
+
 void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB);
-
-void write_fields_to_recovery(const Field3d& fieldE, const Field3d& fieldB, const int timestep,
-                              const int recoveryInterval);
-
 void read_particles_from_recovery(ParticlesArray* particles);
-void write_particles_to_recovery(const ParticlesArray* particles, const int timestep, const int recoveryInterval);
-
-#endif   // RECOVERY_H
+void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species& species, int timestep);

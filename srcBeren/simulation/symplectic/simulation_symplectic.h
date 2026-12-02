@@ -27,15 +27,21 @@ class SimulationSymplectic : public Simulation {
 
     // E, B and the neutrals belong to the integer time n of the last step. The charged
     // particles lack its electric kick and last kinetic flows until the next step or
-    // synchronize(); recovery stores this state. B includes the uniform magnetic flux;
-    // no separate imposed field is used. Ghost nodes always hold the periodic images of
-    // the physical nodes.
+    // synchronize(); recovery stores this state. Self-consistent B includes the initial
+    // uniform magnetic flux; ExternalFieldB is kept apart. Ghost nodes always hold the
+    // periodic images of the physical nodes.
     Field3d electric, magnetic;
 
    private:
     // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`.
     void particle_pass(const std::vector<symplectic::AxisFlow>& flows);
     void magnetic_flow(double dt);
+    // scratch_ = curl * field, with the wall conditions of the result type.
+    void apply_curl(const ThreadPartitionedSparseMatrix<double>& curl, const Field3d& field, FieldType result);
+    // HB(dt/2) HE(dt) HB(dt/2) without the kick. Leaves the E of the kick in kick_field_.
+    void field_flow();
+    // The E of the pending kick from the state after the field flow, as after a restart.
+    void restore_kick_field();
     // Energies, Gauss defect and div B of the current state.
     void diagnostic_values(Diagnostics& values) const;
 
@@ -43,11 +49,16 @@ class SimulationSymplectic : public Simulation {
     double pending_dt_ = 0;
     // A curl or the path-integrated current of one species inside one pass; never checkpointed.
     Field3d scratch_;
-    // E of the pending kick.
+    // E of the pending kick: between the two HB.
     Field3d kick_field_;
-    Field3d zero_field_;
+    Field3d zero_field_, external_magnetic_;
+    bool open_ = false;
     Field3d gauss_initial_;
+    // Nodes with a complete divergence stencil, for the Gauss defect with open walls.
+    std::vector<char> gauss_nodes_;
     double energy_initial_ = 0;
+    // Energy injected minus energy lost at the walls since the start.
+    double boundary_energy_ = 0;
     std::unique_ptr<Diagnostics> diagnostic_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
 };

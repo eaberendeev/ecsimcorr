@@ -110,9 +110,17 @@ No RNG is used in the time advance.
 
 ## Supported model and constraints
 
-This implementation supports a periodic rectangular domain on all three axes,
-without collisions, injection, absorbing layers or imposed time-dependent
-fields. Unsupported configurations fail during initialization. Uniform initial
+Each box axis is periodic or open at both ends; an open `CYLINDER` wall may
+replace the X and Y walls and must fit inside them. Open walls absorb: a
+particle is erased at its first wall hit inside a flow, its loss is recorded,
+and its current is continued beyond the wall so that no charge is left on the
+solved nodes (the same tail as in ECSIM). Within one pass a particle stays
+within one cell of its bucket, so only the buckets whose neighborhood touches a
+wall take this clipped path; the others keep the batched one. Particle sources
+inject at the start of a step; an injected particle receives the pending kick
+and flows of the others, so it enters half a step early. Collisions, damping
+layers and prescribed `ExternalFieldE` are not supported. Unsupported
+configurations fail during initialization. Uniform initial
 E and B are set via
 
 ```json
@@ -122,8 +130,10 @@ E and B are set via
 }
 ```
 
-B is the **total** evolved magnetic field, including uniform magnetic flux.
-`ExternalFieldE`/`ExternalFieldB` must be absent or empty. The initial vectors
+B is the evolved self-consistent field, including the initial uniform magnetic
+flux. A static `ExternalFieldB` (for example coils) is kept apart: it is added
+to B in the particle patches only and stays out of the Maxwell flows and the
+field energy. The initial vectors
 are ignored on recovery. Recovery stores synchronous E, B, x and v with the
 existing output factory and file format, in the state between steps: a restart
 starts with the kick and flows of its last step pending. Checkpoints of the
@@ -340,3 +350,78 @@ output reads (`IDiagnosticOutput::reads_values`: tables at their interval, the
 console every step); the step with diagnostics went from 186 to 136 ms.
 All 39 unit tests pass; the Poisson-map defect is 2.5e-10, convergence ratios
 4.003 (plasma) and 4.006 (vacuum), and the cold-plasma energy envelope 0.000625.
+
+### Implicit midpoint fields (tried and removed), 2026-12-03
+
+The implicit midpoint rule of the `H_E + H_B` flow at fixed x,
+`(I + dt^2/4 curlB curlE) E_mid = E + dt/2 curlB B`, `B' = B - dt curlE E_mid`,
+`E' = E + dt/2 curlB (B + B')`, kick with `E_mid`, is the exact flow of a
+modified quadratic field energy in the same bracket, so the step stays a Poisson
+map without the Maxwell CFL bound. It was solved by FFT in the periodic box
+(per mode `(I + a F F^H)/(1 + a|F|^2)`, `a = dt^2/4`) and removed again: the step
+is limited by the accuracy of the explicit particle-field coupling (below), and
+the FFT solve does not apply to the open walls of production runs (commits
+709bf74, 2627d9b hold the code).
+
+Same box with midpoint fields at dt = 1.0, four times the explicit CFL
+step: 149 ms per step, of which 6 ms is the FFT solve and 137 ms the particle
+pass. Per unit of physical time this is 3.65 times faster than explicit fields
+at dt = 0.25 (136 ms per step), and about 8 times faster than the version before
+the fused pass (298 ms per step at dt = 0.25). A first version solved the system
+by conjugate gradients on the ECSIM I-M matrix: 50 iterations to 1e-13 at
+`dt^2 sum(1/h^2) = 12`, 155 ms; starting from the last solution did not help,
+the change of the field is particle noise. Tests: FFT solve against the sparse
+curls on anisotropic grids with one- and two-cell axes, Poisson map at dt=0.8
+beyond the CFL step (defect 2.0e-10, explicit 2.5e-10), fused against
+synchronous steps, second-order vacuum wave, 200 vacuum steps at four times the
+CFL step with field energy kept to 1e-15, restart.
+
+ECSIM-sized Weibel fixture (30x30x5, dx=0.3, 2.25M electrons, t=750, 8 threads,
+console and energy table every step), analyzed by `check_weibel.py`:
+
+| Field flow, Dt | Wall time | Gamma(1,1) | W_B saturation | max abs(H-H0)/H0 | W_E late/early | Checks |
+|---|---|---|---|---|---|---|
+| explicit, 0.15 | 223 s | 0.0209 | 0.438 | 5.9e-4 | 1.98 | 12/12 |
+| midpoint, 0.15 | 226 s | 0.0211 | 0.437 | 6.9e-4 | 2.00 | 12/12 |
+| midpoint, 0.3 | 116 s | 0.0215 | 0.437 | 2.6e-3 | 3.64 | 12/12 |
+| midpoint, 0.6 | 63 s | 0.0210 | 0.442 | 1.0e-2 | 8.31 | 10/12 |
+
+The explicit step is limited to 0.17 by the Maxwell CFL bound. At equal Dt the
+midpoint fields reproduce the explicit run. The energy error grows as Dt^2 and
+is gained in the nonlinear stage (t=150..300), then stays at a plateau; the
+half-step lag of the diagnostics oscillates by about 1e-4. At Dt=0.6 the
+electrostatic noise level and the energy error exceed the fixture limits
+(4 and 0.005), so the step is limited by accuracy, not by stability. The
+analysis expects slices `PlaneZ_003`; since 5d4a31b the planes are written as
+`PlaneZ_004` and were linked under the old name for this comparison.
+
+The same fixture on a coarser grid (15x15x3, dx=dy=0.6, dz=0.5, 337,500
+electrons; explicit CFL step 0.32) separates the step from the field flow:
+
+| Field flow, Dt | max abs(H-H0)/H0 | W_E late/early | W_B peak |
+|---|---|---|---|
+| explicit, 0.15 | 5.9e-4 | 1.74 | 0.0707 |
+| explicit, 0.3 | 2.2e-3 | 2.37 | 0.0710 |
+| midpoint, 0.3 | 2.2e-3 | 2.59 | 0.0712 |
+| midpoint, 0.6 | 8.6e-3 | 5.34 | 0.0712 |
+
+At equal Dt the explicit and midpoint errors coincide: the Dt^2 energy error
+belongs to the splitting of the particle-field coupling, which is explicit in
+both. Midpoint fields only remove the Maxwell CFL bound; the step remains limited
+by the accuracy of that coupling.
+
+### Open walls, 2026-12-03
+
+Scaled Canon trap (30x30x100 cells, dx=0.5, dt=0.25, open cylinder R=7.5 and
+Z ends, two coils, electron and ion injection, energy table every step, 800
+steps, 8 threads, `USE_TIMERS=OFF`), the unfused version of the stark run
+(f001b56) against this one:
+
+| Particles at step 800 | f001b56 | Fused pass |
+|---|---|---|
+| 9.4e3 per species | 11.8 s | 9.3 s |
+| 9.4e5 per species | 58.3 s | 26.4 s |
+
+The populations agree (942854 ions in both, 942369 and 942368 electrons). The
+energy error now subtracts the injected energy and adds the energy lost at the
+walls: 3.8e-6 of 0.276 at step 800 (before, the injected energy itself).

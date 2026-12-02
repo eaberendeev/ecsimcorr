@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <string>
 
 #include "config/boundary_config.h"
@@ -49,8 +50,13 @@ void Simulation::init() {
     domain = domain_from_config(system_config);
     bc_handler = boundary_conditions_from_config(system_config, domain);
 
-    init_fields();
-    init_particles(particles_config);
+    {
+        std::optional<RecoveryReadLock> recovery;
+        if (get_checked<double>(system_config, "StartFromTime") > 0)
+            recovery.emplace(get_checked<int>(system_config, "StartTimeStep"), particles_config);
+        init_fields();
+        init_particles(particles_config);
+    }
     // Проверка сортов-продуктов secondary_emission после того, как созданы все
     // сорта частиц (опечатка в "product" должна упасть с понятным сообщением
     // до основного цикла; здесь последовательный код — бросать можно).
@@ -195,7 +201,7 @@ void Simulation::init_particles(const nlohmann::json& j) {
                 sp(k).reserve(get_checked<double>(system_config, "k_particles_reservation") * sp.particles_per_cell());
             }
         }
-        if (get_checked<int>(system_config, "StartFromTime") > 0) {
+        if (get_checked<double>(system_config, "StartFromTime") > 0) {
             read_particles_from_recovery(&sp);
             std::cout << "  Loaded " << sp.name() << " from recovery\n";
         } else {

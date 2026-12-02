@@ -11,25 +11,24 @@
 // ============================================================
 //  RecoveryOutput
 // ============================================================
-RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval)
-    : fieldEn_(fieldEn), fieldBn_(fieldBn), species_(species), interval_(interval) {
+RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval,
+                               int initial_step)
+    : fieldEn_(fieldEn), fieldBn_(fieldBn), species_(species), interval_(interval), initial_step_(initial_step) {
     RECORD_TIMER;
     ensure_directory(".//Recovery");
     ensure_directory(".//Recovery//Fields");
     ensure_directory(".//Recovery//Particles");
-    for (const auto& kv : species_) {
+    for (const Species::value_type& kv : species_) {
         ensure_directory(".//Recovery//Particles//" + kv.second->name());
     }
 }
 
 void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0)
-        return;
-    for (const auto& kv : species_) {
-        write_particles_to_recovery(kv.second.get(), timestep, interval_);
-    }
-    write_fields_to_recovery(fieldEn_, fieldBn_, timestep, interval_);
+    if (timestep == 0)
+        timestep = initial_step_;
+    if (timestep % interval_ == 0)
+        write_recovery(fieldEn_, fieldBn_, species_, timestep);
 }
 
 // ============================================================

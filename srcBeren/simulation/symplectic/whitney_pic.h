@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "fields/field_boundaries.h"
+#include "particles/particle_path.h"
 #include "particles/particle_array.h"
 #include "utils/containers.h"
 
@@ -19,16 +20,21 @@ struct AxisFlow {
     double dt;
 };
 
-// One pass over the particles at fixed B: with E, first the kick v += kick_dt*(q/m)*E(x),
-// then the flows in order. Adds the deposits to `current` and leaves its ghost deposits
-// for the periodic fold. Then wraps the particles into the box and moves the ones that
-// left their cell to its bucket. Every flow must end in its starting cell or in a
+// One pass over the particles at fixed B (plus the imposed external_B, if any): with E,
+// first the kick v += kick_dt*(q/m)*E(x), then the flows in order. Adds the deposits to
+// `current` and leaves its ghost deposits for the periodic fold. A particle that hits an
+// open wall of `walls` is erased at the hit, its loss recorded in the step state, and its
+// current continued beyond the wall to remove the remaining nodal charge. Then wraps the
+// particles into the box and moves the ones that left their cell to its bucket. Every flow must end in its starting cell or in a
 // neighbor, and within one cell of the bucket of the pass, so abs(dt*v_axis) may not
 // exceed cell_size(axis) per flow; otherwise particles are left between flows and false
 // is returned.
-bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3d* E, double kick_dt,
-                       const std::vector<AxisFlow>& flows, const FieldBoundaryConditions& boundaries, Field3d& current);
+bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3d* external_B, const Field3d* E,
+                       double kick_dt, const std::vector<AxisFlow>& flows, const FieldBoundaryConditions& boundaries,
+                       const PathPolicy& walls, Field3d& current);
 
-// Maximum of abs(div B) over the cells.
-double max_magnetic_divergence(const Domain& domain, const Field3d& B);
+// Maximum of abs(div B) over the cells; with nonperiodic boundaries, over the cells
+// whose faces are all solved.
+double max_magnetic_divergence(const Domain& domain, const Field3d& B,
+                               const FieldBoundaryConditions* boundaries = nullptr);
 }   // namespace symplectic
