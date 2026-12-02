@@ -81,7 +81,10 @@ void SimulationEcsimBase::init_fields() {
     fieldBFull.resize(domain.size(), 3);
     fieldE_external.resize(domain.size(), 3);
 
+    // Diagnostics may read the predictor and the response field before the first step.
     fieldJp.setZero();
+    fieldEp.setZero();
+    fieldBFull.setZero();
 
     fieldE.setZero();
     fieldB.setZero();
