@@ -5,6 +5,7 @@
 
 namespace algorithmsECSIM {
 
+template <ShapeType Staggered>
 void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fieldEp, const Field3d& fieldB,
                                   const double dt) {
     RECORD_TIMER;
@@ -17,7 +18,8 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
         for (Particle& particle : particles(k)) {
             const Vector3R normalized_coord = domain.to_cell_coordinates(particle.coord);
             const Stencil3D<2> no = make_point_stencil<ShapeType::Linear>(normalized_coord);
-            const Stencil3D<2> sh = make_point_stencil<ShapeType::Linear>(normalized_coord, Vector3R::Constant(0.5));
+            const Stencil3D<2> sh = as_staggered<Staggered>(
+                make_point_stencil<ShapeType::Linear>(normalized_coord, Vector3R::Constant(0.5)));
             const Vector3R E_p = interpolateE(fieldEp, no, sh);
             const Vector3R B_p = interpolateB(fieldB, no, sh);
             borisPusher::update_vEB(particle, qm, E_p, B_p, dt);
@@ -25,18 +27,20 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
     }
 }
 
-template <ShapeType ST>
+template <ShapeType ST, ShapeType Staggered>
 void predict_velocity(ParticlesArray& particles, const Field3d& fieldEp, const Field3d& fieldB, const double dt) {
     RECORD_TIMER;
     if (particles.is_neutral())
         return;
 
     static_assert(ST == ShapeType::Linear, "Predict velocity supports Linear shape only");
-    predict_velocity_impl_linear(particles, fieldEp, fieldB, dt);
+    predict_velocity_impl_linear<Staggered>(particles, fieldEp, fieldB, dt);
 }
 
-template void predict_velocity<ShapeType::Linear>(ParticlesArray& particles, const Field3d& fieldEp,
-                                                  const Field3d& fieldB, const double dt);
+template void predict_velocity<ShapeType::Linear, ShapeType::Linear>(ParticlesArray& particles, const Field3d& fieldEp,
+                                                                     const Field3d& fieldB, const double dt);
+template void predict_velocity<ShapeType::Linear, ShapeType::NGP>(ParticlesArray& particles, const Field3d& fieldEp,
+                                                                  const Field3d& fieldB, const double dt);
 
 Vector3R calc_JE_component(const Field3d& fieldE, const Field3d& fieldJ, const Grid& grid,
                            const FieldBoundaryConditions& bc) {

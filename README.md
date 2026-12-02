@@ -148,7 +148,7 @@ Configure simulation parameters by editing **`gen_config.py`** directly. This fi
 |---|---|
 | `NumCellsX/Y/Z`, `Dx`, `Dy`, `Dz` | Grid dimensions and cell size |
 | `Dt`, `MaxTime`, `Tau` | Time step, duration, injection timescale |
-| `Scheme_name` | `"ecsim"` or `"ecsim_corr"` |
+| `Scheme_name` | `"ecsim"`, `"ecsim_whitney"` or `"ecsim_corr"`. `ecsim_whitney` is ECSIM with the lowest Whitney forms for the gather, response and current (constant along an E edge and across a B face): same cost, lower electrostatic noise, no charge correction |
 | `CorrectorPasses` | `ecsim_corr` only: extra velocity pushes per step (default `0`). Use `1` when `Omega_e * Dt > 0.3`; see [the wave tests](tests/integration/wave_cases/README.md) |
 | `Boundary_conditions` | Open, periodic, reflecting, secondary emission |
 | `ExternalFieldB` | Uniform B-field + coil configuration |

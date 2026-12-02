@@ -32,8 +32,10 @@ inline void decompose_point_current(const Stencil3D<N>& no, const Stencil3D<N>& 
 }
 
 namespace coupling {
-// Accumulate the instantaneous linear Yee current sum(q*mpw*v*S).
+// Accumulate the instantaneous linear Yee current sum(q*mpw*v*S), with the
+// half-shifted factor along each component of shape Staggered (as_staggered).
 // fieldJ must be cleared by the caller before accumulating species.
+template <ShapeType Staggered = ShapeType::Linear>
 void deposit_point_current(const ParticlesArray& particles, Field3d& fieldJ);
 
 // Drift coordinates by dt and accumulate the trajectory-averaged current.

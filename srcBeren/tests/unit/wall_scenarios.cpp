@@ -153,7 +153,7 @@ int main() {
     return check::run([] {
         const auto root = std::filesystem::current_path();
         using Case = WallScenario<SimulationEcsim>::WallCase;
-        for (const std::string scheme : {"ecsim", "ecsim_corr"}) {
+        for (const std::string scheme : {"ecsim", "ecsim_whitney", "ecsim_corr"}) {
             for (double wall_distance : {0.01, 0.02}) {
                 for (Case wall_case : {Case::Absorbed, Case::Reflected}) {
                     const bool absorbed = wall_case == Case::Absorbed;
@@ -162,7 +162,7 @@ int main() {
                     const auto directory = root / name;
                     std::filesystem::create_directories(directory);
                     std::filesystem::current_path(directory);
-                    if (scheme == "ecsim") {
+                    if (scheme != "ecsim_corr") {
                         check::scenario(name + ": wall crossing followed by a step without a wall hit",
                                         [&] { exercise<SimulationEcsim>(scheme, wall_case, wall_distance); });
                     } else {

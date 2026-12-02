@@ -349,6 +349,7 @@ void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, co
 }
 
 // Response of the particles of one species in one cell, added to `tmpBlock`.
+template <ShapeType Staggered>
 void accumulate_cell_particles(const std::vector<Particle>& currVec, const ParticlesArray& species,
                                const Field3d& fieldB, const Domain& domain, const double dt,
                                [[maybe_unused]] const Vector3I& storage_cell, Block& tmpBlock,
@@ -376,8 +377,9 @@ void accumulate_cell_particles(const std::vector<Particle>& currVec, const Parti
             accumulatedCount[currKind] += 1;
 
             if (accumulatedCount[currKind] == buffSize) {
-                update_Lmat2<buffSize>(VectorView<const Particle>(particleBuffers[currKind].data(), buffSize), domain,
-                                       species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
+                update_Lmat2<Staggered, buffSize>(
+                    VectorView<const Particle>(particleBuffers[currKind].data(), buffSize), domain, species.charge(),
+                    species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
                 accumulatedCount[currKind] = 0;
             }
         }
@@ -386,31 +388,34 @@ void accumulate_cell_particles(const std::vector<Particle>& currVec, const Parti
             const int accumulated = accumulatedCount[kind];
             int offset = 0;
             if (accumulated >= 8) {
-                update_Lmat2<8>(VectorView<const Particle>(&particleBuffers[kind][offset], 8), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
+                update_Lmat2<Staggered, 8>(VectorView<const Particle>(&particleBuffers[kind][offset], 8), domain,
+                                           species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock,
+                                           current);
                 offset += 8;
             }
             if (accumulated - offset >= 4) {
-                update_Lmat2<4>(VectorView<const Particle>(&particleBuffers[kind][offset], 4), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
+                update_Lmat2<Staggered, 4>(VectorView<const Particle>(&particleBuffers[kind][offset], 4), domain,
+                                           species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock,
+                                           current);
                 offset += 4;
             }
             if (accumulated - offset >= 2) {
-                update_Lmat2<2>(VectorView<const Particle>(&particleBuffers[kind][offset], 2), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
+                update_Lmat2<Staggered, 2>(VectorView<const Particle>(&particleBuffers[kind][offset], 2), domain,
+                                           species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock,
+                                           current);
                 offset += 2;
             }
             if (accumulated - offset >= 1) {
-                update_Lmat2(particleBuffers[kind][offset], domain, species.charge(), species.mass(), species.mpw(),
-                             fieldB, dt, tmpBlock, current);
+                update_Lmat2<Staggered>(particleBuffers[kind][offset], domain, species.charge(), species.mass(),
+                                        species.mpw(), fieldB, dt, tmpBlock, current);
                 offset += 1;
             }
             assert(accumulated == offset);
         }
     } else {
         for (const Particle& particle : currVec)
-            update_Lmat2(particle, domain, species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock,
-                         current);
+            update_Lmat2<Staggered>(particle, domain, species.charge(), species.mass(), species.mpw(), fieldB, dt,
+                                    tmpBlock, current);
     }
 
     assert(to_storage_index(cell_origin) == storage_cell && "particles are grouped by their storage cell");
@@ -439,6 +444,7 @@ void add_predicted_current(const PredictedCurrent& buffer, const Vector3I& stora
 // Response of all charged species of one cell, summed into one block and added
 // to the rows of that block once. Cells without particles add nothing. With
 // `current`, the predicted current of the cell is added to it.
+template <ShapeType Staggered>
 void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Field3d& fieldB, const Domain& domain,
                      const double dt, const std::vector<int>& unknown_index, const ResponseLayout& layout,
                      const Vector3I& storage_cell, Block& tmpBlock, Operator& response, Field3d* current) {
@@ -455,8 +461,8 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
             cellCurrent.zero();
         }
         isEmpty = false;
-        accumulate_cell_particles(currVec, *species, fieldB, domain, dt, storage_cell, tmpBlock,
-                                  current ? &cellCurrent : nullptr);
+        accumulate_cell_particles<Staggered>(currVec, *species, fieldB, domain, dt, storage_cell, tmpBlock,
+                                             current ? &cellCurrent : nullptr);
     }
     if (isEmpty)
         return;
@@ -503,7 +509,7 @@ constexpr int min_tiles_per_thread = 8;
 // are taken one after another. All species of a cell are summed into one block
 // before it is added, so the rows are written once per cell.
 
-template <ShapeType ST>
+template <ShapeType ST, ShapeType Staggered>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, const double dt,
                         const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
                         Field3d* current) {
@@ -560,14 +566,17 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
                 for (int x = axis_starts[0][tx]; x < axis_starts[0][tx + 1]; ++x)
                     for (int y = axis_starts[1][ty]; y < axis_starts[1][ty + 1]; ++y)
                         for (int z = axis_starts[2][tz]; z < axis_starts[2][tz + 1]; ++z)
-                            accumulate_cell(charged, fieldB, domain, dt, unknown_index, layout, Vector3I(x, y, z),
-                                            tmpBlock, response, current);
+                            accumulate_cell<Staggered>(charged, fieldB, domain, dt, unknown_index, layout,
+                                                       Vector3I(x, y, z), tmpBlock, response, current);
             }
         }
     }
 }
 
-template void accumulate_species<ShapeType::Linear>(const Species&, const Field3d&, const Domain&, double,
-                                                    const std::vector<int>&, const ResponseLayout&, Operator&,
-                                                    Field3d*);
+template void accumulate_species<ShapeType::Linear, ShapeType::Linear>(const Species&, const Field3d&, const Domain&,
+                                                                       double, const std::vector<int>&,
+                                                                       const ResponseLayout&, Operator&, Field3d*);
+template void accumulate_species<ShapeType::Linear, ShapeType::NGP>(const Species&, const Field3d&, const Domain&,
+                                                                    double, const std::vector<int>&,
+                                                                    const ResponseLayout&, Operator&, Field3d*);
 }   // namespace ecsim_response
