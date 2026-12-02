@@ -125,9 +125,21 @@ FIELD_SNAPS = 12                # fields dumped every 12 steps
 DT = 1.5
 
 
-def read_field_plane(wd, base, snap, plane_z=3):
-    """Read a field snapshot with a two-float header and three components."""
-    path = os.path.join(wd, "Fields", "Diag2D", f"{base}_PlaneZ_{plane_z:03d}_{snap:04d}")
+def plane_prefix(directory, base):
+    """`<base>_PlaneZ_NNN_` of the single z plane written to directory (its index follows the grid halo)."""
+    names = os.listdir(directory) if os.path.isdir(directory) else []
+    planes = sorted({name[:len(base) + 12] for name in names
+                     if name.startswith(base + "_PlaneZ_") and name[len(base) + 8:len(base) + 11].isdigit()})
+    if len(planes) != 1:
+        sys.exit(f"error: expected one {base}_PlaneZ_* plane in {directory}, found {planes}; "
+                 "configure fields_2d/density_2d with one z plane")
+    return planes[0]
+
+
+def read_field_plane(wd, base, snap):
+    """FieldE/FieldB_PlaneZ_NNN_XXXX: header (2 floats) + 3 arrays of 33x33."""
+    directory = os.path.join(wd, "Fields", "Diag2D")
+    path = os.path.join(directory, f"{plane_prefix(directory, base)}{snap:04d}")
     with open(path, "rb") as fh:
         nx, ny = np.fromfile(fh, dtype=np.float32, count=2)
         raw = np.fromfile(fh, dtype=np.float32)
@@ -136,15 +148,15 @@ def read_field_plane(wd, base, snap, plane_z=3):
             for i in range(3)]
 
 
-def mode_amplitudes(wd, modes, plane_z=3):
-    prefix = f"FieldB_PlaneZ_{plane_z:03d}_"
-    snaps = instantaneous_snapshots(os.path.join(wd, "Fields", "Diag2D"), prefix)
+def mode_amplitudes(wd, modes):
+    directory = os.path.join(wd, "Fields", "Diag2D")
+    snaps = instantaneous_snapshots(directory, plane_prefix(directory, "FieldB"))
     if not snaps:
-        sys.exit(f"error: no instantaneous {prefix}* snapshots; check --plane-z-index and fields_2d.interval")
+        sys.exit("error: no instantaneous FieldB_PlaneZ_* snapshots; configure fields_2d.interval")
     t = np.array(snaps) * FIELD_SNAPS * DT
     amp = {m: np.zeros(len(snaps)) for m in modes}
     for i, s in enumerate(snaps):
-        bx, by, _ = read_field_plane(wd, "FieldB", s, plane_z)
+        bx, by, _ = read_field_plane(wd, "FieldB", s)
         fxb, fyb = np.fft.fft2(bx), np.fft.fft2(by)
         for (n, m) in modes:
             amp[(n, m)][i] = np.sqrt(abs(fxb[n, m]) ** 2 + abs(fyb[n, m]) ** 2)
@@ -192,11 +204,9 @@ def main():
     ap.add_argument("--config", default=None,
                     help="gen_config.py used for the default workdir name")
     ap.add_argument("--outdir", default=None)
-    ap.add_argument("--plane-z-index", type=int, default=3, help="Z-plane index in the snapshot filenames")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
-    plane_z = args.plane_z_index
     wd = args.workdir
     if wd is None:
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -286,7 +296,7 @@ def main():
 
     # ---------------- modes ----------------
     modes = [(1, 1), (1, 0), (0, 1), (2, 0), (0, 2), (2, 1), (1, 2), (0, 3)]
-    t_s, amp, snaps = mode_amplitudes(wd, modes, plane_z)
+    t_s, amp, snaps = mode_amplitudes(wd, modes)
     k_unit = 2.0 * np.pi / 9.0
 
     g11, g11e, win = fit_gamma(t_s, amp[(1, 1)], GAMMA_FIT_WIN)
@@ -341,7 +351,7 @@ def main():
 
     # ---------------- polarization & aperiodicity ----------------
     i_pk = np.argmin(np.abs(t_s - t[i_max]))
-    bx, by, bz = read_field_plane(wd, "FieldB", snaps[i_pk], plane_z)
+    bx, by, bz = read_field_plane(wd, "FieldB", snaps[i_pk])
     print(f"  polarization check at W_B peak (t={t_s[i_pk]:.0f}, snap {snaps[i_pk]}):")
     Fx, Fy = np.fft.fft2(bx)[1, 1], np.fft.fft2(by)[1, 1]
     r_amp, ph = abs(Fx / Fy), abs(np.angle(Fx / Fy))
@@ -355,7 +365,7 @@ def main():
 
     i0 = np.argmin(np.abs(t_s - PHASE_FIT_WIN[0]))
     i1 = np.argmin(np.abs(t_s - PHASE_FIT_WIN[1]))
-    phas = np.array([np.angle(np.fft.fft2(read_field_plane(wd, "FieldB", s, plane_z)[0])[1, 1])
+    phas = np.array([np.angle(np.fft.fft2(read_field_plane(wd, "FieldB", s)[0])[1, 1])
                      for s in snaps[i0:i1 + 1]])
     drift = max(phas) - min(phas)
     ok = drift < TOL_APERIODIC
@@ -363,8 +373,9 @@ def main():
            f" (< {TOL_APERIODIC}, aperiodic mode)", drift, ok)
 
     # ---------------- density fluctuation ----------------
-    dens_snaps = instantaneous_snapshots(os.path.join(wd, "Particles", "Electrons", "Diag2D"),
-                                         f"Density_PlaneZ_{plane_z:03d}_")
+    dens_dir = os.path.join(wd, "Particles", "Electrons", "Diag2D")
+    dens_prefix = plane_prefix(dens_dir, "Density") if os.path.isdir(dens_dir) else ""
+    dens_snaps = instantaneous_snapshots(dens_dir, dens_prefix) if dens_prefix else []
     if dens_snaps:
         # Snapshot spacing follows the configured density interval and Dt.
         dens_dt = 1.0
@@ -373,8 +384,7 @@ def main():
                 dens_dt = float(sys_cfg.get("Dt", 1.0)) * int(out.get("interval", 1))
                 break
         s = dens_snaps[np.argmin(np.abs(np.array(dens_snaps) * dens_dt - DENSITY_TIME))]
-        with open(os.path.join(wd, "Particles", "Electrons", "Diag2D",
-                               f"Density_PlaneZ_{plane_z:03d}_{s:04d}"), "rb") as fh:
+        with open(os.path.join(dens_dir, f"{dens_prefix}{s:04d}"), "rb") as fh:
             nx, ny = np.fromfile(fh, dtype=np.float32, count=2)
             raw = np.fromfile(fh, dtype=np.float32)
         n = int(nx) * int(ny)
@@ -417,10 +427,10 @@ def main():
 
     s_lin, t_lin = near(MAP_TIME)
     s_end, t_end = near(t_s[-1])
-    bxl, byl, bzl = read_field_plane(wd, "FieldB", s_lin, plane_z)
-    bxr, byr, bzr = read_field_plane(wd, "FieldB", s_end, plane_z)
-    exl, eyl, ezl = read_field_plane(wd, "FieldE", s_lin, plane_z)
-    exr, eyr, ezr = read_field_plane(wd, "FieldE", s_end, plane_z)
+    bxl, byl, bzl = read_field_plane(wd, "FieldB", s_lin)
+    bxr, byr, bzr = read_field_plane(wd, "FieldB", s_end)
+    exl, eyl, ezl = read_field_plane(wd, "FieldE", s_lin)
+    exr, eyr, ezr = read_field_plane(wd, "FieldE", s_end)
     b_amp = max(np.abs(bxl).max(), np.abs(bxr).max(), np.abs(byl).max())
     e_amp = max(np.abs(ezl).max(), np.abs(ezr).max())
 

@@ -1,6 +1,7 @@
 // ECSIM-Corr corrector passes: the velocity push is repeated with the predicted
 // field moved towards (E^n+E^{n+1})/2. Each pass must shrink that mismatch and
 // keep the energy balance and the charge continuity of the single-pass scheme.
+// The quadratic point predictor must shrink it without a pass.
 
 #include <array>
 #include <memory>
@@ -14,7 +15,7 @@ namespace {
 constexpr int STEPS = 3;
 
 // A magnetized thermal plasma with Omega_e dt = 0.4 on cells of ten skin depths.
-nlohmann::json settings(int corrector_passes) {
+nlohmann::json settings(int corrector_passes, bool quadratic_predictor = false) {
     nlohmann::json config = {{"Scheme", "ecsim_corr"},
                              {"Dt", 2.0},
                              {"NumCellsX", 8},
@@ -29,7 +30,8 @@ nlohmann::json settings(int corrector_passes) {
                              {"n0", 1e10},
                              {"k_particles_reservation", 0},
                              {"Collisions", nlohmann::json::array()},
-                             {"CorrectorPasses", corrector_passes}};
+                             {"CorrectorPasses", corrector_passes},
+                             {"QuadraticPointPredictor", quadratic_predictor}};
     config["Boundary_conditions"] = nlohmann::json::parse(
         R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])");
     config["ExternalFieldB"] = nlohmann::json::parse(R"([{"uniform_field":{"value":[0,0,0.2]}}])");
@@ -47,12 +49,13 @@ nlohmann::json thermal_species(const std::string& name, double charge, double ma
 }
 
 // |(E^n+E^{n+1})/2 - E'| after the last of STEPS steps.
-double field_mismatch_after_run(int corrector_passes) {
+double field_mismatch_after_run(int corrector_passes, bool quadratic_predictor = false) {
     const nlohmann::json particles = {
         {"particles", nlohmann::json::array({thermal_species("Electrons", -1, 1), thermal_species("Ions", 1, 100)})}};
     char program[] = "corrector_passes";
     char* argv[] = {program};
-    std::unique_ptr<Simulation> simulation = build_simulation(settings(corrector_passes), particles, 1, argv);
+    std::unique_ptr<Simulation> simulation =
+        build_simulation(settings(corrector_passes, quadratic_predictor), particles, 1, argv);
     SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
     simulation->init();
     for (int step = 1; step <= STEPS; ++step) {
@@ -78,6 +81,12 @@ void passes_shrink_field_mismatch() {
     check::require(mismatch[2] < 0.3 * mismatch[1], "the second corrector pass must shrink the field mismatch");
 }
 
+void quadratic_predictor_shrinks_field_mismatch() {
+    const double linear = field_mismatch_after_run(0);
+    const double quadratic = field_mismatch_after_run(0, true);
+    check::require(quadratic < 0.3 * linear, "the quadratic point predictor must shrink the field mismatch");
+}
+
 void negative_pass_count_is_rejected() {
     char program[] = "corrector_passes";
     char* argv[] = {program};
@@ -94,6 +103,8 @@ void negative_pass_count_is_rejected() {
 
 void scenarios() {
     check::scenario("ECSIM-Corr: corrector passes shrink the predicted-field mismatch", passes_shrink_field_mismatch);
+    check::scenario("ECSIM-Corr: the quadratic point predictor shrinks the predicted-field mismatch",
+                    quadratic_predictor_shrinks_field_mismatch);
     check::scenario("ECSIM-Corr: a negative corrector pass count is rejected", negative_pass_count_is_rejected);
 }
 }   // namespace
