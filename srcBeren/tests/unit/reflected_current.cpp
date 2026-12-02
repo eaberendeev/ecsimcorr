@@ -109,7 +109,7 @@ void reflected_electron_obeys_continuity(const std::string& condition, Face face
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, 1.0, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1.0, sp.currentOnGrid, policy);
     } else {
@@ -194,7 +194,7 @@ void first_wall_determines_current_and_absorption(bool reverse_order, DepositMet
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2, 1, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1, sp.currentOnGrid, policy);
     } else {
@@ -250,7 +250,7 @@ void absorbed_charge_leaves_interior_nodes(Face face, const Vector3R& start, con
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2, 1, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1, sp.currentOnGrid, policy);
     } else {
@@ -313,7 +313,7 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2, 1, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1, sp.currentOnGrid, policy);
     } else {
@@ -388,7 +388,7 @@ void trial_deposit_matches_committed_push() {
 
     Field3d trial(domain.size(), 3);
     trial.setZero();
-    trial_push_and_deposit<ST>(sp, E, B, 2.0, 1.0, trial, handler.path_policy(sp, domain));
+    trial_push_and_deposit<ST>(sp, E, B, 2.0, trial, handler.path_policy(sp, domain));
     const std::vector<Particle> after_trial = stored_particles(sp);
     require(after_trial.size() == before.size(), "trial deposit changed the particle count");
     for (size_t i = 0; i < before.size(); ++i)
@@ -399,7 +399,7 @@ void trial_deposit_matches_committed_push() {
     Field3d committed(domain.size(), 3);
     committed.setZero();
     double work = 0;
-    fused_push_and_deposit<ST>(sp, E, B, 2.0, 1.0, committed, work, handler.path_policy(sp, domain, &fates));
+    fused_push_and_deposit<ST>(sp, E, B, 2.0, committed, work, handler.path_policy(sp, domain, &fates));
     require(fates.size() == 2, "committed push records the reflection and the absorption");
     require(stored_particles(sp)[2].coord != before[2].coord, "committed push did not move the particles");
     const double scale = committed.data().cwiseAbs().maxCoeff();

@@ -53,8 +53,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
     for (auto& kv : charged_species) {
         auto& sp = kv.second.get();
         auto& result = second_half_step[sp.name()];
-        fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
-                                         result.predictor_power,
+        fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
                                          bc_handler.path_policy(sp, domain, &result.boundary_events));
         sp.currentOnGrid *= 0.5;
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
@@ -76,7 +75,7 @@ void SimulationEcsimCorr::deposit_trial_current() {
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
         const ParticlesArray& sp = kv.second.get();
         trial_current_ = sp.currentOnGrid;
-        trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, 0.5 * dt_, trial_current_,
+        trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, trial_current_,
                                          bc_handler.path_policy(sp, domain));
         trial_current_ *= 0.5;
         bc_handler.apply_to_fields(trial_current_, FieldType::CURRENT, domain);
