@@ -124,8 +124,7 @@ void SimulationSymplectic::particle_pass(const std::vector<symplectic::AxisFlow>
             continue;
         Field3d& current = scratch_;
         current.setZero();
-        if (!symplectic::advance_particles(sp, magnetic, kick, pending_dt_, flows, bc_handler, current))
-            [[unlikely]] {
+        if (!symplectic::advance_particles(sp, magnetic, kick, pending_dt_, flows, bc_handler, current)) [[unlikely]] {
             std::cerr << "symplectic: " << sp.name() << " moves more than a cell per axis; reduce Dt" << std::endl;
             std::abort();
         }
@@ -174,6 +173,28 @@ void SimulationSymplectic::synchronize() {
     pending_dt_ = 0;
 }
 
+void SimulationSymplectic::diagnostic_values(Diagnostics& values) const {
+    RECORD_TIMER;
+    double energy = 0;
+    for (const Species::value_type& entry : species) {
+        const double kinetic = entry.second->get_kinetic_energy();
+        values.addValue(entry.first, kinetic);
+        values.addValue(entry.first + "Particles", static_cast<double>(entry.second->get_total_num_of_particles()));
+        energy += kinetic;
+    }
+    const double e = field_energy(electric), b = field_energy(magnetic);
+    energy += e + b;
+    values.addValue("energyFieldE", e);
+    values.addValue("energyFieldB", b);
+    values.addValue("energyTotal", energy);
+    values.addValue("energyError", energy - energy_initial_);
+
+    const Field3d defect = gauss_defect();
+    values.addValue("gaussError", defect.data().lpNorm<Eigen::Infinity>());
+    values.addValue("gaussDrift", (defect - gauss_initial_).data().lpNorm<Eigen::Infinity>());
+    values.addValue("divB", symplectic::max_magnetic_divergence(domain, magnetic));
+}
+
 void SimulationSymplectic::make_diagnostic(int timestep) {
     RECORD_TIMER;
     if (timestep == 0)
@@ -184,25 +205,13 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
                                          system_config, electric, magnetic, zero_field_, zero_field_);
     }
 
-    double energy = 0;
-    for (const Species::value_type& entry : species) {
-        const double kinetic = entry.second->get_kinetic_energy();
-        diagnostic_->addValue(entry.first, kinetic);
-        diagnostic_->addValue(entry.first + "Particles",
-                              static_cast<double>(entry.second->get_total_num_of_particles()));
-        energy += kinetic;
-    }
-    const double e = field_energy(electric), b = field_energy(magnetic);
-    energy += e + b;
-    diagnostic_->addValue("energyFieldE", e);
-    diagnostic_->addValue("energyFieldB", b);
-    diagnostic_->addValue("energyTotal", energy);
-    diagnostic_->addValue("energyError", energy - energy_initial_);
-
-    const Field3d defect = gauss_defect();
-    diagnostic_->addValue("gaussError", defect.data().lpNorm<Eigen::Infinity>());
-    diagnostic_->addValue("gaussDrift", (defect - gauss_initial_).data().lpNorm<Eigen::Infinity>());
-    diagnostic_->addValue("divB", symplectic::max_magnetic_divergence(domain, magnetic));
+    // The energies and the Gauss defect cost a pass over the particles each: measure them
+    // only for a step whose values are written.
+    bool values_read = false;
+    for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_)
+        values_read = values_read || out->reads_values(timestep);
+    if (values_read)
+        diagnostic_values(*diagnostic_);
 
     write_diagnostics(timestep, *diagnostic_,
                       {domain, species, electric, magnetic, zero_field_, zero_field_, bc_handler, SHAPE}, outputs_);

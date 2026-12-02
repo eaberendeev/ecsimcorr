@@ -45,6 +45,7 @@ class ParticlesArray {
         Particle particle;
         int cell;
     };
+
     // Appends every move to its bucket; moves of different lists may go to one bucket,
     // so the order inside a bucket depends on the thread schedule.
     void insert_moves(const std::vector<std::vector<Move>>& moves);

@@ -172,7 +172,7 @@ co-located equal-weight opposite species. Initial B must be divergence-free.
 ## Diagnostics and reproducible checks
 
 Existing `diagnostics.outputs` controls files; absent outputs write no diagnostic
-files. `energy_balance` includes per-species energies, `energyFieldE`,
+files, and the values below are measured only at the steps an output writes them. `energy_balance` includes per-species energies, `energyFieldE`,
 `energyFieldB`, `energyTotal`, signed `energyError` relative to initialization,
 `gaussError` (maximum magnitude of `div E-rho`),
 `gaussDrift` (maximum change of `div E-rho`), and `divB` (maximum magnitude).
@@ -334,7 +334,9 @@ steps 2-12, milliseconds per step:
 | Fields | 5 | 8 |
 | `make_step` | 298 | 136 |
 
-`make_diagnostic` still costs 50 ms per step: the Gauss defect deposits the
-charge density and kinetic energy is summed every step, even without outputs.
+`make_diagnostic` measured energies and the Gauss defect every step, 50 ms,
+even without outputs. Now it measures them only at a step whose values an
+output reads (`IDiagnosticOutput::reads_values`: tables at their interval, the
+console every step); the step with diagnostics went from 186 to 136 ms.
 All 39 unit tests pass; the Poisson-map defect is 2.5e-10, convergence ratios
 4.003 (plasma) and 4.006 (vacuum), and the cold-plasma energy envelope 0.000625.

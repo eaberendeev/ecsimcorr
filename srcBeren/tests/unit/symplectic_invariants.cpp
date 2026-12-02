@@ -147,9 +147,9 @@ void compare_with_reference(SimulationSymplectic& sim, bool reverse, const std::
     symplectic_reference::fill_periodic_ghosts(domain, reference);
 
     Field3d current = Field3d::Zero(domain.size(), 3);
-    check::require(symplectic::advance_particles(beam, sim.magnetic, nullptr, 0, axis_flows(reverse, 1.),
-                                                 sim.bc_handler, current),
-                   label + ": admissible paths");
+    check::require(
+        symplectic::advance_particles(beam, sim.magnetic, nullptr, 0, axis_flows(reverse, 1.), sim.bc_handler, current),
+        label + ": admissible paths");
     sim.bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     check_same_particles(domain, all_particles(beam), expected, 2e-13, label);
     check::near((current - reference).norm(), 0, 3e-13, label + ": path deposit");

@@ -13,6 +13,11 @@ class IDiagnosticOutput {
     virtual void request_measurements(int, DiagnosticMeasurements&) const {
     }
 
+    // The scalar values of Diagnostics are read at this step, so they must be measured.
+    virtual bool reads_values(int) const {
+        return false;
+    }
+
     // Continuity needs both endpoints of the selected step, before output time.
     virtual bool checks_charge_continuity(int) const {
         return false;

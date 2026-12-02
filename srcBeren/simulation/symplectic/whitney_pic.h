@@ -27,8 +27,7 @@ struct AxisFlow {
 // exceed cell_size(axis) per flow; otherwise particles are left between flows and false
 // is returned.
 bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3d* E, double kick_dt,
-                       const std::vector<AxisFlow>& flows, const FieldBoundaryConditions& boundaries,
-                       Field3d& current);
+                       const std::vector<AxisFlow>& flows, const FieldBoundaryConditions& boundaries, Field3d& current);
 
 // Maximum of abs(div B) over the cells.
 double max_magnetic_divergence(const Domain& domain, const Field3d& B);

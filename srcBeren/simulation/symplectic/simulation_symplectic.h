@@ -36,6 +36,8 @@ class SimulationSymplectic : public Simulation {
     // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`.
     void particle_pass(const std::vector<symplectic::AxisFlow>& flows);
     void magnetic_flow(double dt);
+    // Energies, Gauss defect and div B of the current state.
+    void diagnostic_values(Diagnostics& values) const;
 
     // Dt of the step whose kick and last kinetic flows are pending; 0 when synchronous.
     double pending_dt_ = 0;
