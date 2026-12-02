@@ -151,6 +151,7 @@ Configure simulation parameters by editing **`gen_config.py`** directly. This fi
 | `Dt`, `MaxTime`, `Tau` | Time step, duration, injection timescale |
 | `Scheme_name` | `"ecsim"` or `"ecsim_corr"` |
 | `CorrectorPasses` | `ecsim_corr` only: extra velocity pushes per step (default `0`). Use `1` when `Omega_e * Dt > 0.3`; see [the wave tests](tests/integration/wave_cases/README.md) |
+| `QuadraticPointPredictor` | `ecsim_corr` only: refine the predicted field with the current of a trial push on the quadratic force stencil (default `false`). One extra linear solve; with it, `CorrectorPasses` `0` matches one pass at large `Omega_e * Dt` |
 | `Boundary_conditions` | Open, periodic, reflecting, secondary emission |
 | `ExternalFieldB` | Uniform B-field + coil configuration |
 | `CylinderDomain` | Optional cylindrical boundary in XY |
