@@ -12,7 +12,6 @@
 #include "diagnostics/OutputFactory.h"
 #include "io/recovery.h"
 #include "runtime/profiler.h"
-#include "whitney_pic.h"
 
 namespace {
 // The kernels index by position without checks: reject bad input once, before stepping.
@@ -46,6 +45,9 @@ void SimulationSymplectic::init() {
         throw std::invalid_argument("symplectic requires divergence-free initial B");
 
     for (const Species::value_type& entry : species) entry.second->currentOnGrid.setZero();
+    // Recovery stores the state between steps, with the last kick and flows pending.
+    if (system_config.value("StartFromTime", 0) > 0)
+        pending_dt_ = dt_;
     gauss_initial_ = gauss_defect();
     energy_initial_ = field_energy(electric) + field_energy(magnetic);
     for (const Species::value_type& entry : species) energy_initial_ += entry.second->get_kinetic_energy();
@@ -66,6 +68,7 @@ void SimulationSymplectic::init_fields() {
     magnetic = Field3d::Zero(domain.size(), 3);
     zero_field_ = Field3d::Zero(domain.size(), 3);
     scratch_ = Field3d::Zero(domain.size(), 3);
+    kick_field_ = Field3d::Zero(domain.size(), 3);
 
     if (system_config.value("StartFromTime", 0) > 0) {
         read_fields_from_recovery(electric, magnetic);
@@ -106,39 +109,31 @@ void SimulationSymplectic::prepare_step(int) {
     for (const Species::value_type& entry : species) entry.second->currentOnGrid.setZero();
 }
 
-void SimulationSymplectic::kinetic_flow(bool reverse, double dt) {
+void SimulationSymplectic::particle_pass(const std::vector<symplectic::AxisFlow>& flows) {
     RECORD_TIMER;
-    for (const Species::value_type& entry : species) {
-        ParticlesArray& sp = *entry.second;
-        if (sp.is_neutral()) {
-            sp.move(dt);
-        } else {
-            Field3d& current = scratch_;
-            current.setZero();
-            if (!symplectic::kinetic_flow(sp, magnetic, dt, reverse, current)) [[unlikely]] {
-                std::cerr << "symplectic: " << sp.name() << " moves more than a cell per axis; reduce Dt" << std::endl;
-                std::abort();
-            }
-            bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
-
-            // E does not enter the kinetic flows, so the deposits of all particles commute.
-            electric -= current;
-            blas::axpby(1.0 / dt_, current, 1.0, sp.currentOnGrid);
-        }
-        // The next flow needs every particle inside the box and in the bucket of its cell.
-        bc_handler.apply_to_particles(sp, species, domain);
-        sp.update_cells(domain);
+    const Field3d* kick = nullptr;
+    if (pending_dt_ != 0) {
+        // E between the two HB(dt/2) of the pending step: B has not changed since.
+        spmv(maxwell.curlB, magnetic, kick_field_);
+        blas::axpby(1.0, electric, -0.5 * pending_dt_, kick_field_);
+        kick = &kick_field_;
     }
-}
-
-void SimulationSymplectic::electric_flow(double dt) {
-    RECORD_TIMER;
-    spmv(maxwell.curlE, electric, scratch_);
-    blas::axpby(-dt, scratch_, 1.0, magnetic);
     for (const Species::value_type& entry : species) {
         ParticlesArray& sp = *entry.second;
-        if (!sp.is_neutral())
-            symplectic::kick_velocities(sp, electric, dt * sp.charge() / sp.mass());
+        if (sp.is_neutral())
+            continue;
+        Field3d& current = scratch_;
+        current.setZero();
+        if (!symplectic::advance_particles(sp, magnetic, kick, pending_dt_, flows, bc_handler, current))
+            [[unlikely]] {
+            std::cerr << "symplectic: " << sp.name() << " moves more than a cell per axis; reduce Dt" << std::endl;
+            std::abort();
+        }
+        bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+
+        // E does not enter the kinetic flows, so the deposits of all particles commute.
+        electric -= current;
+        blas::axpby(1.0 / dt_, current, 1.0, sp.currentOnGrid);
     }
 }
 
@@ -150,13 +145,33 @@ void SimulationSymplectic::magnetic_flow(double dt) {
 
 void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
     RECORD_TIMER_PARAMS(timestep);
-    // Xiao et al. (2015), Eq. (55): palindrome of exact Hamiltonian flows.
-    // Unlike ECSIM, no half-time particle positions or averaged E are stored.
-    kinetic_flow(false, 0.5 * dt_);
-    magnetic_flow(0.5 * dt_);
-    electric_flow(dt_);
-    magnetic_flow(0.5 * dt_);
-    kinetic_flow(true, 0.5 * dt_);
+    // Xiao et al. (2015), Eq. (55): palindrome of exact Hamiltonian flows
+    // Hx Hy Hz (dt/2), HB(dt/2), HE(dt), HB(dt/2), Hz Hy Hx (dt/2).
+    // The particle part of HE and the last kinetic flows wait for the next step: B stays
+    // fixed until its first HB, the second HB(dt/2) changes only E, and Hx(dt/2) Hx(dt/2)
+    // is Hx(dt). One pass then does the pending flows and the first flows of this step.
+    const double half = 0.5 * dt_, pending = 0.5 * pending_dt_;
+    std::vector<symplectic::AxisFlow> flows;
+    if (pending_dt_ != 0)
+        flows = {{2, pending}, {1, pending}};
+    flows.insert(flows.end(), {{0, pending + half}, {1, half}, {2, half}});
+    particle_pass(flows);
+    advance_neutral_particles(dt_);
+
+    magnetic_flow(half);
+    spmv(maxwell.curlE, electric, scratch_);
+    blas::axpby(-dt_, scratch_, 1.0, magnetic);
+    magnetic_flow(half);
+    pending_dt_ = dt_;
+}
+
+void SimulationSymplectic::synchronize() {
+    RECORD_TIMER;
+    if (pending_dt_ == 0)
+        return;
+    const double pending = 0.5 * pending_dt_;
+    particle_pass({{2, pending}, {1, pending}, {0, pending}});
+    pending_dt_ = 0;
 }
 
 void SimulationSymplectic::make_diagnostic(int timestep) {

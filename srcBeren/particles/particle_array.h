@@ -40,6 +40,15 @@ class ParticlesArray {
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
     void update_cells(const Domain& domain);
 
+    // A particle that left its bucket and the flat index of the bucket it goes to.
+    struct Move {
+        Particle particle;
+        int cell;
+    };
+    // Appends every move to its bucket; moves of different lists may go to one bucket,
+    // so the order inside a bucket depends on the thread schedule.
+    void insert_moves(const std::vector<std::vector<Move>>& moves);
+
     const std::string& name() const noexcept {
         return parameters_.name;
     }

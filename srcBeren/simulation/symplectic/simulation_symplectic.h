@@ -3,6 +3,7 @@
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "simulation/simulation.h"
+#include "whitney_pic.h"
 
 class SimulationSymplectic : public Simulation {
    public:
@@ -20,18 +21,28 @@ class SimulationSymplectic : public Simulation {
     // div E - rho with the Whitney nodal charge of every charged species.
     Field3d gauss_defect() const;
 
-    // E, B, x and v all belong to the same integer time n, also in recovery.
-    // B includes the uniform magnetic flux; no separate imposed field is used.
-    // Ghost nodes always hold the periodic images of the physical nodes.
+    // Completes the pending particle flows of the last step, so that E, B, x and v all
+    // belong to its time; adds their current to the species current of the step.
+    void synchronize();
+
+    // E, B and the neutrals belong to the integer time n of the last step. The charged
+    // particles lack its electric kick and last kinetic flows until the next step or
+    // synchronize(); recovery stores this state. B includes the uniform magnetic flux;
+    // no separate imposed field is used. Ghost nodes always hold the periodic images of
+    // the physical nodes.
     Field3d electric, magnetic;
 
    private:
-    void kinetic_flow(bool reverse, double dt);
-    void electric_flow(double dt);
+    // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`.
+    void particle_pass(const std::vector<symplectic::AxisFlow>& flows);
     void magnetic_flow(double dt);
 
-    // A curl or the path-integrated current of one species inside one flow; never checkpointed.
+    // Dt of the step whose kick and last kinetic flows are pending; 0 when synchronous.
+    double pending_dt_ = 0;
+    // A curl or the path-integrated current of one species inside one pass; never checkpointed.
     Field3d scratch_;
+    // E of the pending kick.
+    Field3d kick_field_;
     Field3d zero_field_;
     Field3d gauss_initial_;
     double energy_initial_ = 0;

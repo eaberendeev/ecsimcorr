@@ -85,12 +85,48 @@ Field3d charge_density(const SimulationSymplectic& sim) {
     return measure_charge_density(sim.species, sim.domain, sim.bc_handler, ShapeType::Linear);
 }
 
-void check_periodic_position(const Domain& domain, const Vector3R& actual, const Vector3R& expected, double tolerance,
-                             const std::string& message) {
+double periodic_distance(const Domain& domain, const Vector3R& a, const Vector3R& b) {
+    double result = 0;
     for (int d = 0; d < 3; ++d) {
         const double extent = domain.cell_size(d) * domain.num_cells(d);
-        const double difference = actual[d] - expected[d];
-        check::near(difference - extent * std::round(difference / extent), 0, tolerance, message);
+        const double difference = a[d] - b[d];
+        result = std::max(result, std::abs(difference - extent * std::round(difference / extent)));
+    }
+    return result;
+}
+
+std::vector<symplectic::AxisFlow> axis_flows(bool reverse, double dt) {
+    if (reverse)
+        return {{2, dt}, {1, dt}, {0, dt}};
+    return {{0, dt}, {1, dt}, {2, dt}};
+}
+
+// The pass moves particles between buckets: find every expected particle among the
+// actual ones, each used once.
+void check_same_particles(const Domain& domain, std::vector<Particle> actual, const std::vector<Particle>& expected,
+                          double tolerance, const std::string& label) {
+    check::require(actual.size() == expected.size(), label + ": population");
+    for (const Particle& e : expected) {
+        std::vector<Particle>::iterator match = actual.begin();
+        for (; match != actual.end(); ++match)
+            if (periodic_distance(domain, match->coord, e.coord) <= tolerance &&
+                (match->velocity - e.velocity).norm() <= tolerance)
+                break;
+        check::require(match != actual.end(), label + ": trajectory and magnetic path integral");
+        actual.erase(match);
+    }
+}
+
+void check_rebinned(const SimulationSymplectic& sim, const std::string& label) {
+    for (const Species::value_type& entry : sim.species) {
+        const ParticlesArray& sp = *entry.second;
+        for (int cell = 0; cell < sp.size(); ++cell)
+            for (const Particle& p : sp(cell)) {
+                check::require(sim.domain.contains(p.coord), label + ": particle wrapped into the box");
+                const Vector3I index = sim.domain.storage_cell_index(p.coord);
+                check::require(sim.domain.sind(index[0], index[1], index[2]) == cell,
+                               label + ": particle rebinned into its final cell");
+            }
     }
 }
 
@@ -111,18 +147,13 @@ void compare_with_reference(SimulationSymplectic& sim, bool reverse, const std::
     symplectic_reference::fill_periodic_ghosts(domain, reference);
 
     Field3d current = Field3d::Zero(domain.size(), 3);
-    check::require(symplectic::kinetic_flow(beam, sim.magnetic, 1., reverse, current), label + ": admissible paths");
+    check::require(symplectic::advance_particles(beam, sim.magnetic, nullptr, 0, axis_flows(reverse, 1.),
+                                                 sim.bc_handler, current),
+                   label + ": admissible paths");
     sim.bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
-    const std::vector<Particle> actual = all_particles(beam);
-    for (size_t i = 0; i < actual.size(); ++i) {
-        check_periodic_position(domain, actual[i].coord, expected[i].coord, 2e-13, label + ": trajectory");
-        check::vector(actual[i].velocity, expected[i].velocity, 2e-13, label + ": magnetic path integral");
-    }
+    check_same_particles(domain, all_particles(beam), expected, 2e-13, label);
     check::near((current - reference).norm(), 0, 3e-13, label + ": path deposit");
-
-    sim.bc_handler.apply_to_particles(beam, sim.species, domain);
-    beam.update_cells(domain);
-    check::require(all_particles(beam).size() == actual.size(), label + ": periodic wrap keeps every particle");
+    check_rebinned(sim, label);
     check::near(max_abs(charge_density(sim) - density_before + divergence(sim, current)), 0, 3e-14,
                 label + ": local continuity across cells and periodic seams");
 }
@@ -215,11 +246,24 @@ void displacement_limit() {
                 particle.velocity[axis] = travel * sim->domain.cell_size(axis);
                 for (int i = 0; i < count; ++i) beam.add_particle(particle);
                 Field3d current = Field3d::Zero(sim->domain.size(), 3);
-                check::require(!symplectic::kinetic_flow(beam, sim->magnetic, 1., false, current),
+                check::require(!symplectic::advance_particles(beam, sim->magnetic, nullptr, 0, axis_flows(false, 1.),
+                                                              sim->bc_handler, current),
                                "a path beyond the neighbor cell must be rejected");
                 check::vector(all_particles(beam).front().coord, particle.coord, 0, "rejected path must not move");
                 check::near(current.norm(), 0, 0, "rejected path must not deposit current");
             }
+
+    // Two flows along one axis, each within a cell, may not end two cells from the bucket.
+    for (int count : {1, 16})
+        for (double travel : {-0.9, 0.9}) {
+            clear(beam);
+            const double y = travel > 0 ? 2.15 : 1.15;
+            for (int i = 0; i < count; ++i) beam.add_particle(Particle({0.31, y, 0.29}, {0, travel * 1.1, 0}));
+            Field3d current = Field3d::Zero(sim->domain.size(), 3);
+            check::require(!symplectic::advance_particles(beam, sim->magnetic, nullptr, 0, {{1, 1.}, {1, 1.}},
+                                                          sim->bc_handler, current),
+                           "a pass may not leave the bucket neighborhood");
+        }
 }
 
 // The scheme state with a single macro-particle.
@@ -250,10 +294,12 @@ struct Model {
         return {sim->electric, sim->magnetic, all_particles(beam()).front()};
     }
 
+    // One synchronous step.
     void step(double dt) {
         sim->dt_ = dt;
         sim->prepare_step(1);
         sim->make_step(1);
+        sim->synchronize();
     }
 
     double energy() const {
@@ -274,7 +320,9 @@ void exact_subflows() {
     blas::fill(state.b, 0.6);
     model.load(state);
     Field3d current = Field3d::Zero(domain.size(), 3);
-    check::require(symplectic::kinetic_flow(model.beam(), sim.magnetic, 0.4, true, current), "admissible path");
+    check::require(symplectic::advance_particles(model.beam(), sim.magnetic, nullptr, 0, axis_flows(true, 0.4),
+                                                 sim.bc_handler, current),
+                   "admissible path");
     check::vector(model.save().p.velocity,
                   state.p.velocity + Vector3R(0.4 * 0.13, 0, 0).cross(Vector3R(0.6, 0.6, 0.6)) * -1.0, 1e-15,
                   "exact magnetic line integral and Lorentz sign");
@@ -314,6 +362,51 @@ void exact_subflows() {
     check::vector(reversed.p.velocity, state.p.velocity, 1e-14, "time reversal velocity");
     check::near((reversed.e - state.e).norm(), 0, 3e-14, "time reversal E");
     check::near((reversed.b - state.b).norm(), 0, 3e-14, "time reversal B");
+}
+
+// Between steps the kick and the last flows of a step are pending and done in the pass
+// of the next one. Fused passes must reproduce synchronous steps, with a pending state
+// that already satisfies continuity and Gauss's law.
+void fused_steps() {
+    std::function<std::unique_ptr<SimulationSymplectic>(bool)> run = [](bool synchronous) {
+        const Vector3R h(0.7, 1.1, 0.9);
+        constexpr double dt = 0.2;
+        std::unique_ptr<SimulationSymplectic> sim = make_beam({4, 3, 5}, h, 0.3, dt);
+        const Domain& domain = sim->domain;
+        fill_unique_nodes(domain, sim->electric, 0.4, 0.71);
+        sim->magnetic = -1.0 * (sim->maxwell.curlE * sim->electric);
+        for (int i = 0; i < sim->magnetic.capacity(); ++i) sim->magnetic[i] += 0.3;
+        ParticlesArray& beam = *sim->species.at("Beam");
+        std::mt19937_64 rng(4242);
+        std::uniform_real_distribution<double> unit(0, 1);
+        for (int i = 0; i < 500; ++i) {
+            Vector3R x, v;
+            for (int d = 0; d < 3; ++d) {
+                x[d] = domain.num_cells(d) * h[d] * unit(rng);
+                v[d] = 0.9 * h[d] / dt * (unit(rng) - 0.5);
+            }
+            beam.add_particle(Particle(x, v));
+        }
+        const Field3d initial_defect = sim->gauss_defect();
+        for (int step = 1; step <= 6; ++step) {
+            const Field3d density = charge_density(*sim);
+            sim->prepare_step(step);
+            sim->make_step(step);
+            if (synchronous)
+                sim->synchronize();
+            check::near(max_abs((charge_density(*sim) - density) * (1 / dt) + divergence(*sim, beam.currentOnGrid)), 0,
+                        1e-12, "continuity of every pass");
+            check::near(max_abs(sim->gauss_defect() - initial_defect), 0, 1e-12, "Gauss's law between steps");
+            check_rebinned(*sim, "fused steps");
+        }
+        sim->synchronize();
+        return sim;
+    };
+    const std::unique_ptr<SimulationSymplectic> fused = run(false), synchronous = run(true);
+    check::near(max_abs(fused->electric - synchronous->electric), 0, 1e-13, "fused electric field");
+    check::near(max_abs(fused->magnetic - synchronous->magnetic), 0, 1e-13, "fused magnetic field");
+    check_same_particles(fused->domain, all_particles(*fused->species.at("Beam")),
+                         all_particles(*synchronous->species.at("Beam")), 1e-12, "fused steps");
 }
 
 // Uniform cold electron plasma with immobile uniform positive background:
@@ -590,15 +683,7 @@ void simulation() {
         check::vector(p.coord, {2.92, 1.203, 0.602}, 1e-14, "neutral periodic drift");
         check::vector(p.velocity, {-1, 0.03, 0.02}, 0, "neutral velocity");
     }
-    for (const Species::value_type& entry : sim.species) {
-        const ParticlesArray& sp = *entry.second;
-        for (int cell = 0; cell < sp.size(); ++cell)
-            for (const Particle& p : sp(cell)) {
-                const Vector3I index = sim.domain.storage_cell_index(p.coord);
-                check::require(sim.domain.sind(index[0], index[1], index[2]) == cell,
-                               "particle not rebinned into its final cell");
-            }
-    }
+    check_rebinned(sim, "complete step");
 
     sim.make_diagnostic(0);
     sim.make_diagnostic(1);
@@ -679,6 +764,7 @@ int main() {
         batch_flows();
         displacement_limit();
         exact_subflows();
+        fused_steps();
         poisson_map();
         convergence();
         plasma_stability_limit();

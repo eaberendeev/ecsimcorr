@@ -62,13 +62,39 @@ HB(dt/2), Hz(dt/2), Hy(dt/2), Hx(dt/2)
 
 Each axis trajectory is split at the grid plane it crosses. On each piece the
 required transverse B and edge-current shapes are constant along the direction
-of motion, so the line integrals are exact. A subflow must end in its starting
-cell or in a neighbor, hence `abs(Dt/2 * v_a) <= cell_size(a)`; a violation
-stops the run with a request to reduce Dt. Under this bound a particle stays
-within one cell of its bucket during a kinetic flow, so one bucket works on a
-4x4x4 node patch: B is copied into it once, current is accumulated in it and
-flushed once. After every kinetic flow the shared boundary handler wraps
-particles into the box and `update_cells` moves them to neighboring buckets.
+of motion, so the line integrals are exact.
+
+### One particle pass per step
+
+B is fixed from HE to the first HB of the next step, the second HB(dt/2)
+changes only E, and E does not enter the kinetic flows. So the particle part of
+HE and the last flows `Hz Hy Hx(dt/2)` of a step are left **pending** and done in
+the pass of the next step, which is
+
+```
+kick v += dt (q/m) E*(x),  Hz(dt/2) Hy(dt/2) Hx(dt) Hy(dt/2) Hz(dt/2)
+```
+
+with `Hx(dt/2) Hx(dt/2) = Hx(dt)` and `E* = E - dt/2 curl^T B`, the field
+between the two HB of the pending step. The first step has no pending part.
+`SimulationSymplectic::synchronize()` does the pending part alone. The result
+equals the unfused composition up to round-off (`fused_steps` test).
+
+Between steps E, B and neutrals belong to time n; charged particles lack the
+pending kick and flows. Their charge matches E, so Gauss's law and continuity
+hold exactly in this state, but kinetic energy and particle moments lag by up to
+half a step, and `energyError` shows this lag as an O(dt) oscillation.
+`currentOnGrid` is the current of one pass: one step shifted by half a step.
+
+A flow must end in its starting cell or a neighbor, and a pass must keep the
+particle within one cell of its bucket, hence `abs(dt/2 * v_a) <= cell_size(a)`
+for each flow and in practice `abs(dt * v_a) <= cell_size(a)`; a violation stops
+the run with a request to reduce Dt. One bucket thus works on a 4x4x4 node patch:
+B and E are copied into it once, current is accumulated in it and flushed once.
+At the end of the pass the kernel wraps the particles that crossed the periodic
+seam and moves those that left their cell into thread-local lists, which
+`ParticlesArray::insert_moves` appends to their buckets; no separate wrap or
+rebin pass is needed.
 
 `currentOnGrid` accumulates `integral J dt / Dt` over both halves and is the
 step-averaged current. The nodal Whitney charge is the Linear shape of the
@@ -99,7 +125,10 @@ E and B are set via
 B is the **total** evolved magnetic field, including uniform magnetic flux.
 `ExternalFieldE`/`ExternalFieldB` must be absent or empty. The initial vectors
 are ignored on recovery. Recovery stores synchronous E, B, x and v with the
-existing output factory and file format. Only restart from this scheme with
+existing output factory and file format, in the state between steps: a restart
+starts with the kick and flows of its last step pending. Checkpoints of the
+version before 2026-12-02 stored the synchronous state and are not compatible.
+Only restart from this scheme with
 the same grid/species/normalization is valid; ECSIM checkpoints have different
 time levels. Diagnostic reference energy and Gauss defect are reset on restart.
 
@@ -286,3 +315,26 @@ In the dense case the kinetic kernel takes about half of the step and the two
 wrap/rebin passes per step about 30%. The control 1D3V Weibel run reproduces
 gamma=0.0525059817 and max |dH/H|=1.19e-05; max Gauss error is 6.2e-15 and max
 div B 2.4e-17 (the sparse operators are not exactly cancelling in round-off).
+
+### Fused particle pass, 2026-12-02
+
+One pass per step does the pending kick and flows of the last step and the
+first flows of this one, and wraps and rebins only the particles that left
+their cell (see "One particle pass per step"). Release with timers, Xeon
+E5-2630 v3, 8 threads, `configs/perf/generic_config.py -type dense -scheme
+symplectic -cells 48 48 48 -ppc 32` (7.1 million particles, dt=0.25, dx=0.5),
+steps 2-12, milliseconds per step:
+
+| Part | Before | After |
+|---|---|---|
+| Kinetic flows | 140 | 128, with kick and rebin |
+| Electric kick | 47 | in the pass |
+| Periodic wrap (`apply_to_particles`) | 45 | in the pass |
+| `update_cells` | 57 | 1.6 (`insert_moves`) |
+| Fields | 5 | 8 |
+| `make_step` | 298 | 136 |
+
+`make_diagnostic` still costs 50 ms per step: the Gauss defect deposits the
+charge density and kinetic energy is summed every step, even without outputs.
+All 39 unit tests pass; the Poisson-map defect is 2.5e-10, convergence ratios
+4.003 (plasma) and 4.006 (vacuum), and the cold-plasma energy envelope 0.000625.
