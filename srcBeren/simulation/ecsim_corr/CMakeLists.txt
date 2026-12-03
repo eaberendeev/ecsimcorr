@@ -4,5 +4,5 @@ target_sources(simulation PRIVATE
 )
 
 if(ENABLE_CUDA)
-    target_sources(simulation PRIVATE cuda_trajectory.cpp cuda_trajectory.cu)
+    target_sources(simulation PRIVATE cuda/cuda_trajectory.cpp cuda/cuda_trajectory.cu)
 endif()

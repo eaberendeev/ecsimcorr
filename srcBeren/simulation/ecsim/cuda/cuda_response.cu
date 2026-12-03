@@ -5,8 +5,8 @@
 #include <string>
 
 #include "cuda_response.h"
-#include "simulation/ecsim/cuda_gather.cuh"
-#include "simulation/ecsim/cuda_memory.cuh"
+#include "cuda_gather.cuh"
+#include "cuda_memory.cuh"
 
 namespace ecsim_response::cuda {
 namespace {

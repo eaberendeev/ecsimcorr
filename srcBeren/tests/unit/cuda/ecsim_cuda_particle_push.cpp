@@ -15,11 +15,11 @@
 #include "coupling/gather.h"
 #include "particles/boris_pusher.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
-#include "simulation/ecsim/cuda_particle_push.h"
-#include "simulation/ecsim/cuda_particle_push_kernel.h"
-#include "simulation/ecsim/cuda_point_stencil_host.h"
+#include "simulation/ecsim/cuda/cuda_particle_push.h"
+#include "simulation/ecsim/cuda/cuda_particle_push_kernel.h"
+#include "simulation/ecsim/cuda/cuda_point_stencil_host.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
-#include "test_support.h"
+#include "tests/unit/test_support.h"
 
 namespace {
 struct PushSetup {

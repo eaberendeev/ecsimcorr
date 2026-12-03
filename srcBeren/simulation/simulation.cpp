@@ -36,7 +36,7 @@
 #ifdef BEREN_ENABLE_CUDA
 #include <cuda_profiler_api.h>
 
-#include "simulation/ecsim/cuda_memory.cuh"
+#include "simulation/ecsim/cuda/cuda_memory.cuh"
 #endif
 
 Simulation::Simulation(const nlohmann::json& s_config, const nlohmann::json& p_config, int argc, char** argv)

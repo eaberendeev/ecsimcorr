@@ -26,12 +26,12 @@
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
-#include "simulation/ecsim/cuda_options.h"
+#include "simulation/ecsim/cuda/cuda_options.h"
 #include "trajectory_work.h"
 #include "utils/containers.h"
 
 #ifdef BEREN_ENABLE_CUDA
-#include "cuda_trajectory.h"
+#include "simulation/ecsim_corr/cuda/cuda_trajectory.h"
 #endif
 
 namespace {

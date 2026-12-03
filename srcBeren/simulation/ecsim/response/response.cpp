@@ -9,16 +9,16 @@
 #include <stdexcept>
 
 #include "coupling/stencil.h"
-#include "cuda_response.h"
+#include "simulation/ecsim/cuda/cuda_response.h"
 #include "particles/particle_array.h"
 #include "response_kernels.h"
 #include "runtime/profiler.h"
-#include "simulation/ecsim/cuda_options.h"
+#include "simulation/ecsim/cuda/cuda_options.h"
 #include "utils/memory.h"
 
 #ifdef BEREN_ENABLE_CUDA
 #include "coupling/gather.h"
-#include "simulation/ecsim/cuda_point_stencil_host.h"
+#include "simulation/ecsim/cuda/cuda_point_stencil_host.h"
 #endif
 
 namespace ecsim_response {

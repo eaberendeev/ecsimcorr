@@ -3,7 +3,7 @@
 #include <memory>
 #include <vector>
 
-#include "algorithms_ecsim_corr.h"
+#include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
 #include "coupling/esirkepov.h"
 #include "coupling/gather.h"
 #include "cuda_trajectory_kernel.h"

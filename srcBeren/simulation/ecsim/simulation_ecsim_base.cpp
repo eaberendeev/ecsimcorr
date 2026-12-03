@@ -13,7 +13,7 @@
 
 #include "config/field_config.h"
 #include "config/json_settings.h"
-#include "cuda_options.h"
+#include "simulation/ecsim/cuda/cuda_options.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/EnergyMeasurements.h"
@@ -26,11 +26,11 @@
 #include "runtime/profiler.h"
 
 #ifdef BEREN_ENABLE_CUDA
-#include "cuda_field_solver.h"
-#include "cuda_particle_push.h"
-#include "cuda_point_stencil_host.h"
-#include "cuda_resident.h"
-#include "simulation/ecsim/response/cuda_response.h"
+#include "simulation/ecsim/cuda/cuda_field_solver.h"
+#include "simulation/ecsim/cuda/cuda_particle_push.h"
+#include "simulation/ecsim/cuda/cuda_point_stencil_host.h"
+#include "simulation/ecsim/cuda/cuda_resident.h"
+#include "simulation/ecsim/cuda/cuda_response.h"
 #endif
 
 namespace {
