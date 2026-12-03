@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -13,11 +14,17 @@ class RecoveryOutput : public IDiagnosticOutput {
     const Field3d& fieldEn_;
     const Field3d& fieldBn_;
     const Species& species_;
-    int interval_;
+    int interval_, initial_step_;
 
    public:
-    RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval);
+    RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval,
+                   int initial_step);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
+    bool reads_fields(int timestep) const override {
+        return timestep % interval_ == 0;
+    }
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };
 
@@ -28,6 +35,11 @@ class Fields3DOutput : public IDiagnosticOutput {
 
    public:
     Fields3DOutput(const std::vector<OutputField>& fields, const std::vector<int>& timesteps);
+
+    bool reads_fields(int timestep) const override {
+        return std::find(timesteps_.begin(), timesteps_.end(), timestep) != timesteps_.end();
+    }
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };
 
@@ -45,5 +57,10 @@ class Full3DAllOutput : public IDiagnosticOutput {
     Full3DAllOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Field3d& fieldE_external,
                     const Field3d& fieldBInit, const Species& species, const std::vector<int>& timesteps);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
+    bool reads_fields(int timestep) const override {
+        return std::find(timesteps_.begin(), timesteps_.end(), timestep) != timesteps_.end();
+    }
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };

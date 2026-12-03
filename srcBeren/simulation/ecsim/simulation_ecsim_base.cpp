@@ -519,7 +519,7 @@ void SimulationEcsimBase::init_fields() {
     fieldE.setZero();
     fieldB.setZero();
 
-    if (get_checked<int>(system_config, "StartFromTime") > 0) {
+    if (get_checked<double>(system_config, "StartFromTime") > 0) {
         read_fields_from_recovery(fieldE, fieldB);
     } else {
         // Self-consistent E^0 and B^0 of a fresh run, e.g. a wave perturbation.

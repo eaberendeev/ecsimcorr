@@ -13,5 +13,10 @@ class EnergySpectrumOutput : public IDiagnosticOutput {
    public:
     EnergySpectrumOutput(const std::vector<std::string>& species_names, int interval);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
+    bool reads_fields(int) const override {
+        return false;
+    }
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };
