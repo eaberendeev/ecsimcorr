@@ -6,8 +6,8 @@
 #include <vector>
 
 #include "core/indexing.h"
-#include "simulation/ecsim/cuda_field_solver.h"
-#include "simulation/ecsim/cuda_point_stencil.h"
+#include "cuda_field_solver.h"
+#include "cuda_point_stencil.h"
 
 namespace ecsim_response::cuda {
 inline constexpr int components = 3;

@@ -9,8 +9,8 @@ target_sources(simulation PRIVATE
 )
 
 if(ENABLE_CUDA)
-    target_sources(simulation PRIVATE response/cuda_response.cu cuda_field_solver.cu
-        cuda_particle_push.cpp cuda_particle_push.cu cuda_resident.cu)
+    target_sources(simulation PRIVATE cuda/cuda_response.cu cuda/cuda_field_solver.cu
+        cuda/cuda_particle_push.cpp cuda/cuda_particle_push.cu cuda/cuda_resident.cu)
     target_compile_definitions(simulation PRIVATE BEREN_ENABLE_CUDA)
     target_include_directories(simulation SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/3rd_party/amgcl)
     target_link_libraries(simulation PRIVATE CUDA::cudart CUDA::cusparse)

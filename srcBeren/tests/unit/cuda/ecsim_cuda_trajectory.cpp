@@ -17,8 +17,8 @@
 #include "particles/particle_path.h"
 #include "simulation/boundary_conditions.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
-#include "simulation/ecsim_corr/cuda_trajectory.h"
-#include "test_support.h"
+#include "simulation/ecsim_corr/cuda/cuda_trajectory.h"
+#include "tests/unit/test_support.h"
 
 namespace {
 constexpr double half_dt = 0.2;

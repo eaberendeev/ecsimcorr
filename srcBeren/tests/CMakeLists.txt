@@ -17,7 +17,7 @@ if(ENABLE_CUDA)
         symplectic_cuda
     )
     foreach(cuda_test IN LISTS CUDA_TESTS)
-        add_executable(${cuda_test} unit/${cuda_test}.cpp)
+        add_executable(${cuda_test} unit/cuda/${cuda_test}.cpp)
         target_link_libraries(${cuda_test} PRIVATE
             simulation
             diagnostics

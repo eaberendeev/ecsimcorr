@@ -11,8 +11,8 @@
 
 #include <cuda_runtime.h>
 
-#include "simulation/ecsim/cuda_field_solver.h"
-#include "test_support.h"
+#include "simulation/ecsim/cuda/cuda_field_solver.h"
+#include "tests/unit/test_support.h"
 
 namespace {
 template <typename T>

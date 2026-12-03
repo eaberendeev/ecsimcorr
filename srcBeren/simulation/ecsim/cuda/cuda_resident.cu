@@ -21,7 +21,7 @@
 #include "include/config.h"
 #include "particles/boris_velocity.h"
 #include "particles/cylinder_path.h"
-#include "response/cuda_response.h"
+#include "cuda_response.h"
 #include "runtime/env_options.h"
 
 #ifdef BEREN_CUDA_CUFFT

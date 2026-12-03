@@ -22,9 +22,9 @@
 #include "simulation/boundary_conditions.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
 #include "simulation/ecsim/field_system.h"
-#include "simulation/ecsim/response/cuda_response.h"
+#include "simulation/ecsim/cuda/cuda_response.h"
 #include "simulation/ecsim/response/response.h"
-#include "test_support.h"
+#include "tests/unit/test_support.h"
 
 namespace {
 constexpr double dt = 0.3;
