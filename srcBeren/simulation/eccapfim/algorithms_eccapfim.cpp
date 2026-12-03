@@ -174,41 +174,29 @@ Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentB
         buf3[i] = 2.0 * start_shape(i, Axis::Y) + end_shape(i, Axis::Y);
     }
 
-    double midpoint_shapes_scaled[3][2];
+    double midpoint_shapes_scaled[2][3];
 
     for (int i = 0; i < 2; ++i) {
-        midpoint_shapes_scaled[0][i] = midpoint_shape(i, Axis::X) * (1.0 / 6.0);
-        midpoint_shapes_scaled[1][i] = midpoint_shape(i, Axis::Y) * (1.0 / 6.0);
-        midpoint_shapes_scaled[2][i] = midpoint_shape(i, Axis::Z) * (1.0 / 6.0);
+        midpoint_shapes_scaled[i][0] = midpoint_shape(i, Axis::X) * (1.0 / 6.0);
+        midpoint_shapes_scaled[i][1] = midpoint_shape(i, Axis::Y) * (1.0 / 6.0);
+        midpoint_shapes_scaled[i][2] = midpoint_shape(i, Axis::Z) * (1.0 / 6.0);
     }
 
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            const double tmp1 = end_shape(i, Axis::Y) * buf0[j] + start_shape(i, Axis::Y) * buf1[j];
+            const double tmp2 = end_shape(i, Axis::X) * buf0[j] + start_shape(i, Axis::X) * buf1[j];
+            const double tmp3 = end_shape(i, Axis::X) * buf2[j] + start_shape(i, Axis::X) * buf3[j];
             for (int k = 0; k < 2; ++k) {
                 // Esirkepov transverse factors with a linear longitudinal
                 // factor at the midpoint: quadratic charge -> edge current.
-                {
-                    const int p = k;
-                    const int q = i;
-                    const int r = j;
-                    weights(p, q, r, X) = midpoint_shapes_scaled[0][p] *
-                                          (end_shape(q, Axis::Y) * buf0[r] + start_shape(q, Axis::Y) * buf1[r]);
-                }
-                {
-                    const int p = i;
-                    const int q = k;
-                    const int r = j;
-                    weights(p, q, r, Y) = midpoint_shapes_scaled[1][q] *
-                                          (end_shape(p, Axis::X) * buf0[r] + start_shape(p, Axis::X) * buf1[r]);
-                }
-                {
-                    const int p = i;
-                    const int q = j;
-                    const int r = k;
-                    weights(p, q, r, Z) = midpoint_shapes_scaled[2][r] *
-                                          (end_shape(p, Axis::X) * buf2[q] + start_shape(p, Axis::X) * buf3[q]);
-                }
+                weights(k, i, j, X) = midpoint_shapes_scaled[k][0] * tmp1;
+                weights(i, k, j, Y) = midpoint_shapes_scaled[k][1] * tmp2;
+                weights(i, j, k, Z) = midpoint_shapes_scaled[k][2] * tmp3;
             }
+        }
+    }
+
     return start_shape.origin;
 }
 
