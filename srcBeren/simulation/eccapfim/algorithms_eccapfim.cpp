@@ -296,16 +296,26 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
     CurrentBuffer<3> weights;
 
     for (size_t s = 1; s < cuts.size(); ++s) {
-        const Vector3R r0 = a + cuts[s - 1] * (b - a), rn = a + cuts[s] * (b - a);
+        const Vector3R r0 = a + cuts[s - 1] * (b - a);
+        const Vector3R rn = a + cuts[s] * (b - a);
         const Vector3I first = fill_orbit_weights(r0, rn, weights);
         const Vector3R value = (charge_weight * (cuts[s] - cuts[s - 1])) * velocity;
+
+        int ixs[3];
+        int iys[3];
+        int izs[3];
+        for (int i = 0; i < 3; ++i) {
+            ixs[i] = node_owner(first.x() + i, X, domain, bc);
+            iys[i] = node_owner(first.y() + i, Y, domain, bc);
+            izs[i] = node_owner(first.z() + i, Z, domain, bc);
+        }
+
         for (int n = 0; n < 3; ++n) {
-            const int ix = node_owner(first.x() + n, X, domain, bc);
             for (int m = 0; m < 3; ++m) {
-                const int iy = node_owner(first.y() + m, Y, domain, bc);
                 for (int k = 0; k < 3; ++k) {
-                    const int iz = node_owner(first.z() + k, Z, domain, bc);
-                    for (int c = 0; c < 3; ++c) current(ix, iy, iz, c) += value[c] * weights(n, m, k, c);
+                    for (int c = 0; c < 3; ++c) {
+                        current(ixs[n], iys[m], izs[k], c) += value[c] * weights(n, m, k, c);
+                    }
                 }
             }
         }
