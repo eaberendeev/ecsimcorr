@@ -151,6 +151,24 @@ void point_current_work() {
             double particle_work = 0;
             for (int d = 0; d < 3; ++d) particle_work += value[d] * gathered[d];
             check::near(grid_work, particle_work, tolerance, "gather/scatter work equality");
+            if constexpr (ST == ShapeType::Quadratic) {
+                // The compatible point current is the adjoint of the Corr force gather.
+                const Stencil3D<4> shape = make_deposition_stencil<Shape2>(coord);
+                const Stencil3D<2> half = make_linear_stencil_at(
+                    coord, linear_half_shifted_origin(coord, checked_floor_index(coord)), Vector3R::Constant(0.5));
+                CurrentBuffer<4> compatible;
+                compatible.zero();
+                decompose_quadratic_point_current(shape, half, value, compatible);
+                current.setZero();
+                flush_current_buffer(current, compatible, to_storage_index(shape.origin));
+                double compatible_work = 0;
+                for (int i = 0; i < grid.size().x(); ++i)
+                    for (int j = 0; j < grid.size().y(); ++j)
+                        for (int k = 0; k < grid.size().z(); ++k)
+                            for (int d = 0; d < 3; ++d) compatible_work += current(i, j, k, d) * field(i, j, k, d);
+                check::near(compatible_work, value.dot(gather_quadratic_electric(field, shape, half)), tolerance,
+                            "compatible point current is the adjoint of the compatible gather");
+            }
         }
     }
 }

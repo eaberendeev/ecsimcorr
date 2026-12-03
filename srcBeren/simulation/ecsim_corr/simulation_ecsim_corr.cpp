@@ -4,7 +4,6 @@
 
 #include "simulation_ecsim_corr.h"
 
-#include <functional>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -83,57 +82,20 @@ void SimulationEcsimCorr::restore_midpoint_states(const MidpointStates& states) 
     }
 }
 
-namespace {
-// Point current of a trial Boris push from the midpoint particles, deposited
-// with the compatible weights (linear along the component, quadratic across).
-void deposit_compatible_point_current(const ParticlesArray& species, const Field3d& electric, const Field3d& magnetic,
-                                      double dt, Field3d& current) {
-    const Domain& domain = species.get_domain();
-    const GridNodeView<const Field3d> e(electric);
-    const GridNodeView<const Field3d> b(magnetic);
-    const Array3D<std::vector<Particle>>& cells = species.cells();
-    const double weight = species.charge() * species.mpw();
-    const double qm = species.charge() / species.mass();
-#pragma omp parallel for schedule(dynamic, 64)
-    for (int bin = 0; bin < cells.capacity(); ++bin) {
-        const std::vector<Particle>& particles = cells(bin);
-        if (particles.empty())
-            continue;
-        const Vector3I cell = checked_floor_index(domain.to_cell_coordinates(particles.front().coord));
-        const Vector3I origin = deposition_origin(cell);
-        CurrentBuffer<4> buffer;
-        buffer.zero();
-        for (const Particle& first : particles) {
-            const Vector3R coord = domain.to_cell_coordinates(first.coord);
-            const Stencil3D<2> no = make_linear_stencil_at(coord, cell);
-            const Stencil3D<2> sh =
-                make_linear_stencil_at(coord, linear_half_shifted_origin(coord, cell), Vector3R::Constant(0.5));
-            const Stencil3D<3> quadratic = make_point_stencil<ShapeType::Quadratic>(coord);
-            Particle last = first;
-            borisPusher::update_vEB(last, qm, gather_quadratic_electric(e, quadratic, sh), interpolateB(b, no, sh), dt);
-            const Vector3R value = (0.5 * weight) * (first.velocity + last.velocity);
-            for (int d = 0; d < 3; ++d) {
-                const Axis along = static_cast<Axis>(d);
-                const Axis across_a = static_cast<Axis>((d + 1) % 3);
-                const Axis across_b = static_cast<Axis>((d + 2) % 3);
-                Vector3I index;
-                for (int i = 0; i < 2; ++i) {
-                    index[along] = sh.node(i, along) - origin[along];
-                    for (int j = 0; j < 3; ++j) {
-                        index[across_a] = quadratic.node(j, across_a) - origin[across_a];
-                        for (int k = 0; k < 3; ++k) {
-                            index[across_b] = quadratic.node(k, across_b) - origin[across_b];
-                            buffer(index.x(), index.y(), index.z(), d) +=
-                                value[d] * sh(i, along) * quadratic(j, across_a) * quadratic(k, across_b);
-                        }
-                    }
-                }
-            }
-        }
-        flush_current_buffer(current, buffer, to_storage_index(origin));
-    }
+// Residual of (I-M) E' = E^n + dt/2 (curl B - J_q) on the unknowns, with J_q the
+// trial point current at E'+E_external and the predictor's Dirichlet rows and
+// fixed components. It includes what the linear solve and the walls left in E'.
+Field3d SimulationEcsimCorr::quadratic_point_residual() {
+    const double dt = dt_;
+    const Field3d electric = fieldEp + fieldE_external;
+    Field3d current(domain.size(), 3);
+    current.setZero();
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+        deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt, current);
+    bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+    Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
+    return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);
 }
-}   // namespace
 
 // The predictor current Jp and the response L use the linear shape, while the
 // particles feel the compatible quadratic-across force. The mismatch acts as a
@@ -142,32 +104,21 @@ void deposit_compatible_point_current(const ParticlesArray& species, const Field
 // derivative; the trajectory current and the scheme's conservation are untouched.
 void SimulationEcsimCorr::refine_quadratic_point_predictor(const Operator& predictor, bool check) {
     RECORD_TIMER;
-    const double dt = dt_;
-    const std::function<Field3d()> residual = [&]() -> Field3d {
-        const Field3d electric = fieldEp + fieldE_external;
-        Field3d current = Field3d::Zero(domain.size(), 3);
-        for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
-            deposit_compatible_point_current(entry.second.get(), electric, fieldBFull, dt, current);
-        bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
-        return 0.5 * dt * field_system.restrict(fieldJp - current) + field_system.L * field_system.restrict(electric);
-    };
-    const Field3d rhs = residual();
-    const double before = rhs.norm();
+    const Field3d residual = quadratic_point_residual();
+    const double before = residual.norm();
     if (before == 0)
         return;
-    Field3d zero = rhs;
-    zero.setZero();
-    Field3d update = zero;
-    const double error = solve_linear_system<BicgstabSolver<Field3d>>(predictor, rhs, update, zero);
+    Field3d update(field_system.unknowns());
+    update.setZero();
+    const double error = solve_linear_system<BicgstabSolver<Field3d>>(predictor, residual, update, update);
     Field3d correction(domain.size(), 3);
     field_system.prolong(update, correction);
     fieldEp += correction;
     bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
     LOG_STEP("  quadratic predictor: initial residual=" << before << " solver error=" << error << "\n");
-    if (check) {
-        const Field3d after = residual() - predictor * update;
-        LOG_STEP("  quadratic predictor check: relative residual=" << after.norm() / before << "\n");
-    }
+    if (check)
+        LOG_STEP("  quadratic predictor check: residual after/before=" << quadratic_point_residual().norm() / before
+                                                                       << "\n");
 }
 
 // Particles are pushed by the predicted field E', while E^{n+1} follows from

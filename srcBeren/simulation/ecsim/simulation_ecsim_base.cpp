@@ -50,9 +50,7 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     // Ep is overwritten by the solution; until then it holds L E_external on storage.
     field_system.prolong(field_system.L * field_system.restrict(E_ex), Ep);
     storage_rhs -= Ep;
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
-    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
-    const Field3d rhs = field_system.restrict_rhs(storage_rhs);
+    const Field3d rhs = restrict_field_rhs(storage_rhs);
     timerRhs.finish();
 
     const Operator& A = field_system.predictor_matrix();
@@ -61,6 +59,12 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return A;
+}
+
+Field3d SimulationEcsimBase::restrict_field_rhs(Field3d& storage_rhs) const {
+    // Единая Дирихле-маска er0 (mode "solv") в правой части
+    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
+    return field_system.restrict_rhs(storage_rhs);
 }
 
 void SimulationEcsimBase::init_fields() {

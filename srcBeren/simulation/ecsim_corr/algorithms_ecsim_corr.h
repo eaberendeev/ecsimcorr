@@ -89,3 +89,43 @@ inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, co
     update_v_move_and_calc_current_impl<ShapeKernel<ST>::weight, ShapeKernel<ST>::deposit_half_width>(
         sp, fieldE, fieldB, dt, half_dt, fieldJ, predictor_power, policy);
 }
+
+// fieldJ += q*mpw*(v^n+v')/2 S, with v' from a trial Boris push in E, B and S
+// the weights of the compatible Corr force. The particles are not changed.
+template <ShapeType ST>
+inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB,
+                                        double dt, Field3d& fieldJ) {
+    static_assert(ST == ShapeType::Quadratic, "the trial current is the adjoint of the quadratic Corr force");
+    RECORD_TIMER;
+    if (sp.is_neutral())
+        return;
+    const double qm = sp.charge() / sp.mass();
+    const double weight = sp.charge() * sp.mpw();
+    const Domain& domain = sp.get_domain();
+    require_gather_grid(fieldE, domain.grid);
+    require_gather_grid(fieldB, domain.grid);
+    const Array3D<std::vector<Particle>>& particlesData = sp.cells();
+
+#pragma omp parallel for schedule(dynamic, 64)
+    for (int pk = 0; pk < particlesData.capacity(); ++pk) {
+        const std::vector<Particle>& particles = particlesData(pk);
+        if (particles.empty())
+            continue;
+        const Vector3I point_origin = checked_floor_index(domain.to_cell_coordinates(particles.front().coord));
+        const Vector3I cell_origin = deposition_origin(point_origin);
+        CurrentBuffer<4> cellBuf;
+        cellBuf.zero();
+        for (const Particle& particle : particles) {
+            const Vector3R coord = domain.to_cell_coordinates(particle.coord);
+            const Stencil3D<4> shape = make_stencil_at<Shape2, 4>(coord, cell_origin);
+            const Stencil3D<2> no = make_linear_stencil_at(coord, point_origin);
+            const Stencil3D<2> sh =
+                make_linear_stencil_at(coord, linear_half_shifted_origin(coord, point_origin), Vector3R::Constant(0.5));
+            Particle trial = particle;
+            borisPusher::update_vEB(trial, qm, gather_quadratic_electric(fieldE, shape, sh),
+                                    interpolateB(fieldB, no, sh), dt);
+            decompose_quadratic_point_current(shape, sh, 0.5 * weight * (particle.velocity + trial.velocity), cellBuf);
+        }
+        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+    }
+}
