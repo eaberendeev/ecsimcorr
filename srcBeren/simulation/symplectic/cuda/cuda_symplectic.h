@@ -90,13 +90,16 @@ class State {
     State& operator=(const State&) = delete;
 
     // One pass of every species at fixed B, as SimulationSymplectic::particle_pass:
-    // the kick by kick_dt (none if 0) and the flows; E -= J dt and each species
-    // current += J. False if a flow moves a particle more than a cell.
-    bool particle_pass(double kick_dt, const std::vector<Flow>& flows, double dt);
+    // the kick by kick_dt (none if 0) and the flows, then the injected particles with
+    // newborn_flows alone; E -= J dt and each species current += J. False if a flow
+    // moves a particle more than a cell.
+    bool particle_pass(double kick_dt, const std::vector<Flow>& flows, double dt,
+                       const std::vector<Flow>& newborn_flows);
     // HB(dt/2) HE(dt) HB(dt/2) without the kick; keeps the E of the kick.
     void field_flow(double dt);
     void zero_currents();
-    void append_particles(int species, const std::vector<Particle>& particles);
+    // Particles born at the start of the step: they wait apart for the next pass.
+    void inject_particles(int species, const std::vector<Particle>& particles);
 
     // Wall losses of the last pass.
     Losses losses(int species) const;

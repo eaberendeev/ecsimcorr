@@ -206,7 +206,8 @@ void SimulationSymplectic::start_device() {
         symplectic_cuda::SpeciesInput input{sp.charge(), sp.mass(), sp.mpw(), {}};
         for (int cell = 0; cell < sp.size(); ++cell) {
             for (const Particle& p : sp(cell)) input.particles.push_back({p.coord, p.velocity});
-            sp(cell).clear();
+            // Release the host memory: the device keeps the particles.
+            std::vector<Particle>().swap(sp(cell));
         }
         inputs.push_back(std::move(input));
         device_species_.push_back(&sp);
@@ -272,6 +273,7 @@ void SimulationSymplectic::init_fields() {
     // The periodic Yee operators update every stored image of a node alike,
     // so the fields never need a separate ghost exchange.
     const nlohmann::json config = system_config.value("Symplectic", nlohmann::json::object());
+    synchronous_diagnostics_ = config.value("synchronous_diagnostics", false);
     maxwell.init(assemble_maxwell_stencils(domain, bc_handler));
 
     electric = Field3d::Zero(domain.size(), 3);
@@ -314,8 +316,14 @@ void SimulationSymplectic::init_fields() {
         if (!external_magnetic_.data().allFinite())
             throw std::invalid_argument("non-finite symplectic ExternalFieldB");
         copy_periodic_images(external_magnetic_, domain.grid, bc_handler);
-        if (!open_ && symplectic::max_magnetic_divergence(domain, external_magnetic_) > 1e-12)
+        // The Poisson bracket needs div B = 0: a periodic run refuses a field without it, an
+        // open run reports it on the solved cells.
+        const double divergence =
+            symplectic::max_magnetic_divergence(domain, external_magnetic_, open_ ? &bc_handler : nullptr);
+        if (!open_ && divergence > 1e-12)
             throw std::invalid_argument("periodic symplectic runs require discretely divergence-free ExternalFieldB");
+        if (open_)
+            std::cout << "symplectic: max |div B| of ExternalFieldB on the solved cells " << divergence << std::endl;
     } else if (system_config.contains("ExternalFieldB") && !system_config.at("ExternalFieldB").empty()) {
         throw std::invalid_argument("invalid symplectic ExternalFieldB");
     }
@@ -353,8 +361,8 @@ Field3d SimulationSymplectic::gauss_defect() const {
 
 void SimulationSymplectic::prepare_step(int timestep) {
     RECORD_TIMER;
-    // A particle injected now joins the pass with the pending kick and flows of the
-    // others: it enters half a step early, which a source does not notice.
+    // A charged particle injected now is born at the start of the step: the pass gives it
+    // the flows of this step alone, without the pending kick and flows of the last one.
     for (const Species::value_type& entry : species) {
         ParticlesArray& sp = *entry.second;
         // The energy before the step is not used: skip its pass over the particles.
@@ -363,16 +371,19 @@ void SimulationSymplectic::prepare_step(int timestep) {
         const std::vector<ParticlesArray*>::const_iterator resident =
             std::find(device_species_.cbegin(), device_species_.cend(), &sp);
         const bool on_device = resident != device_species_.cend();
-        std::vector<Particle> injected;
+        const bool charged = !sp.is_neutral();
+        std::vector<Particle>& injected = newborn_[sp.name()];
+        injected.clear();
         sp.step_state.injection_energy = inject_particles_step(
             sp, particle_sources.at(sp.name()).injection, timestep, domain, dt_,
-            system_config.value("co_locate_species", true), on_device ? &injected : nullptr, !on_device);
+            system_config.value("co_locate_species", true), charged ? &injected : nullptr, !charged);
 #ifdef BEREN_ENABLE_CUDA
         if (on_device) {
             std::vector<symplectic_cuda::Particle> upload;
             upload.reserve(injected.size());
             for (const Particle& p : injected) upload.push_back({p.coord, p.velocity});
-            device_->append_particles(static_cast<int>(resident - device_species_.cbegin()), upload);
+            device_->inject_particles(static_cast<int>(resident - device_species_.cbegin()), upload);
+            injected.clear();
         }
 #endif
     }
@@ -383,13 +394,15 @@ void SimulationSymplectic::prepare_step(int timestep) {
     host_particles_current_ = !device_;
 }
 
-void SimulationSymplectic::particle_pass(const std::vector<symplectic::AxisFlow>& flows) {
+void SimulationSymplectic::particle_pass(const std::vector<symplectic::AxisFlow>& flows,
+                                         const std::vector<symplectic::AxisFlow>& newborn_flows) {
     RECORD_TIMER;
 #ifdef BEREN_ENABLE_CUDA
     if (device_) {
-        std::vector<symplectic_cuda::Flow> device_flows;
+        std::vector<symplectic_cuda::Flow> device_flows, device_newborn_flows;
         for (const symplectic::AxisFlow& flow : flows) device_flows.push_back({flow.axis, flow.dt});
-        if (!device_->particle_pass(pending_dt_, device_flows, dt_)) [[unlikely]] {
+        for (const symplectic::AxisFlow& flow : newborn_flows) device_newborn_flows.push_back({flow.axis, flow.dt});
+        if (!device_->particle_pass(pending_dt_, device_flows, dt_, device_newborn_flows)) [[unlikely]] {
             std::cerr << "symplectic: a particle moves more than a cell per axis; reduce Dt" << std::endl;
             std::abort();
         }
@@ -409,24 +422,42 @@ void SimulationSymplectic::particle_pass(const std::vector<symplectic::AxisFlow>
     }
 #endif
     const Field3d* kick = pending_dt_ != 0 ? &kick_field_ : nullptr;
-    const Field3d* external = external_magnetic_.capacity() > 0 ? &external_magnetic_ : nullptr;
     for (const Species::value_type& entry : species) {
         ParticlesArray& sp = *entry.second;
         if (sp.is_neutral())
             continue;
-        Field3d& current = scratch_;
-        current.setZero();
-        if (!symplectic::advance_particles(sp, magnetic, external, kick, pending_dt_, flows, bc_handler,
-                                           bc_handler.path_policy(), current)) [[unlikely]] {
-            std::cerr << "symplectic: " << sp.name() << " moves more than a cell per axis; reduce Dt" << std::endl;
-            std::abort();
+        advance_charged(sp, kick, flows);
+        std::vector<Particle>& born = newborn_[sp.name()];
+        if (born.empty())
+            continue;
+        // The newborn pass alone over the buckets, then back with the others.
+        std::vector<std::vector<Particle>> others(sp.size());
+        for (int cell = 0; cell < sp.size(); ++cell) others[cell].swap(sp(cell));
+        sp.add_particles(born);
+        born.clear();
+        advance_charged(sp, nullptr, newborn_flows);
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            others[cell].insert(others[cell].end(), sp(cell).begin(), sp(cell).end());
+            others[cell].swap(sp(cell));
         }
-        bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
-
-        // E does not enter the kinetic flows, so the deposits of all particles commute.
-        electric -= current;
-        blas::axpby(1.0 / dt_, current, 1.0, sp.currentOnGrid);
     }
+}
+
+void SimulationSymplectic::advance_charged(ParticlesArray& sp, const Field3d* kick,
+                                           const std::vector<symplectic::AxisFlow>& flows) {
+    const Field3d* external = external_magnetic_.capacity() > 0 ? &external_magnetic_ : nullptr;
+    Field3d& current = scratch_;
+    current.setZero();
+    if (!symplectic::advance_particles(sp, magnetic, external, kick, pending_dt_, flows, bc_handler,
+                                       bc_handler.path_policy(), current)) [[unlikely]] {
+        std::cerr << "symplectic: " << sp.name() << " moves more than a cell per axis; reduce Dt" << std::endl;
+        std::abort();
+    }
+    bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+
+    // E does not enter the kinetic flows, so the deposits of all particles commute.
+    electric -= current;
+    blas::axpby(1.0 / dt_, current, 1.0, sp.currentOnGrid);
 }
 
 void SimulationSymplectic::apply_curl(const ThreadPartitionedSparseMatrix<double>& curl, const Field3d& field,
@@ -454,12 +485,21 @@ void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
     if (pending_dt_ != 0)
         flows = {{2, pending}, {1, pending}};
     flows.insert(flows.end(), {{0, pending + half}, {1, half}, {2, half}});
-    particle_pass(flows);
+    particle_pass(flows, {{0, half}, {1, half}, {2, half}});
     advance_neutral_particles(dt_);
     field_flow();
     pending_dt_ = dt_;
     for (const Species::value_type& entry : species) boundary_energy_ += entry.second->step_state.injection_energy;
     boundary_energy_ -= wall_losses();
+}
+
+void SimulationSymplectic::complete_pending() {
+    if (pending_dt_ == 0)
+        return;
+    const double pending = 0.5 * pending_dt_, lost = wall_losses();
+    particle_pass({{2, pending}, {1, pending}, {0, pending}});
+    boundary_energy_ -= wall_losses() - lost;
+    pending_dt_ = 0;
 }
 
 double SimulationSymplectic::wall_losses() const {
@@ -498,10 +538,7 @@ void SimulationSymplectic::synchronize() {
     RECORD_TIMER;
     if (pending_dt_ == 0)
         return;
-    const double pending = 0.5 * pending_dt_, lost = wall_losses();
-    particle_pass({{2, pending}, {1, pending}, {0, pending}});
-    boundary_energy_ -= wall_losses() - lost;
-    pending_dt_ = 0;
+    complete_pending();
     if (device_) {
         download_device_fields();
         download_device_particles();
@@ -572,6 +609,11 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
         values_read = values_read || out->reads_values(timestep);
         fields_read = fields_read || out->reads_fields(timestep);
     }
+    // "Symplectic": {"synchronous_diagnostics": true}: such a step completes its pending
+    // flows, so that the energies and moments belong to one time. The next step then has
+    // no pending part, and the run stays the same up to round-off.
+    if (synchronous_diagnostics_ && (values_read || fields_read))
+        complete_pending();
     // The device copies its fields and currents for the outputs that read them, and the
     // particles on request.
     std::function<void()> synchronize_particles;

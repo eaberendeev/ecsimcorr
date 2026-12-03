@@ -511,6 +511,35 @@ struct Model {
     }
 };
 
+// A particle injected at the start of a step is born at its integer time: it takes
+// the flows of the step alone. The lazy run and the run synchronized before every
+// step then move the same particles and fields.
+void injection_birth_time() {
+    nlohmann::json cfg = cylinder_settings();
+    cfg["ExternalFieldB"] = {{"coils", {{{"z", 2.0}, {"R", 3.0}, {"I", 2.0}}}}};
+    nlohmann::json source = check::species("Beam", -1, 1, 1, 16);
+    source["distribution"] = nlohmann::json::parse(R"([
+      {"type":"injection","dist_space":{"type":"cylinder_z","center":[3,3,2],"radius":0.75,"half_length":0.5},
+       "dist_pulse":{"type":"gaussian","mean":[0.15,0,0.1],"sigma":[0.05,0.05,0.05]},"density":1}
+    ])");
+    const std::unique_ptr<SimulationSymplectic> lazy = make_simulation(cfg, nlohmann::json::array({source}));
+    const std::unique_ptr<SimulationSymplectic> synced = make_simulation(cfg, nlohmann::json::array({source}));
+    for (int timestep = 1; timestep <= 4; ++timestep) {
+        lazy->prepare_step(timestep);
+        lazy->make_step(timestep);
+        synced->synchronize();
+        synced->prepare_step(timestep);
+        synced->make_step(timestep);
+    }
+    lazy->synchronize();
+    synced->synchronize();
+    const std::vector<Particle> expected = all_particles(*synced->species.at("Beam"));
+    check::require(expected.size() > 100, "injected population");
+    check_same_particles(lazy->domain, all_particles(*lazy->species.at("Beam")), expected, 1e-12,
+                         "injected particles start at the step");
+    check::near(max_abs(lazy->electric - synced->electric), 0, 1e-13, "same E with injection");
+}
+
 void exact_subflows() {
     Model model({4, 3, 5}, {0.7, 1.1, 0.9}, 0.3, 0.07);
     SimulationSymplectic& sim = *model.sim;
@@ -608,6 +637,54 @@ void fused_steps(double dt) {
     check::near(max_abs(fused->magnetic - synchronous->magnetic), 0, 1e-12, "fused magnetic field");
     check_same_particles(fused->domain, all_particles(*fused->species.at("Beam")),
                          all_particles(*synchronous->species.at("Beam")), 1e-11, "fused steps");
+}
+
+// "synchronous_diagnostics": a step whose energies are written completes its pending
+// flows, the others stay lazy. The run equals one synchronized by hand on those steps.
+void synchronous_diagnostics() {
+    const double dt = 0.2;
+    const std::filesystem::path original_path = std::filesystem::current_path();
+    std::filesystem::create_directory("synchronous_diagnostics");
+    std::filesystem::current_path("synchronous_diagnostics");
+    std::function<std::unique_ptr<SimulationSymplectic>(bool)> make = [&](bool option) {
+        const Vector3R h(0.7, 1.1, 0.9);
+        nlohmann::json cfg = settings({4, 3, 5}, h, dt);
+        if (option) {
+            cfg["Symplectic"] = {{"synchronous_diagnostics", true}};
+            cfg["diagnostics"]["outputs"] = {{{"type", "energy_balance"}, {"interval", 2}}};
+        }
+        std::unique_ptr<SimulationSymplectic> sim =
+            make_simulation(cfg, nlohmann::json::array({check::species("Beam", -1, 1, 0.3, 1)}));
+        fill_unique_nodes(sim->domain, sim->electric, 0.08 / dt, 0.71);
+        sim->magnetic = -1.0 * (sim->maxwell.curlE * sim->electric);
+        for (int i = 0; i < sim->magnetic.capacity(); ++i) sim->magnetic[i] += 0.3;
+        std::mt19937_64 rng(4243);
+        std::uniform_real_distribution<double> unit(0, 1);
+        for (int i = 0; i < 200; ++i) {
+            Vector3R x, v;
+            for (int d = 0; d < 3; ++d) {
+                x[d] = sim->domain.num_cells(d) * h[d] * unit(rng);
+                v[d] = 0.9 * h[d] / dt * (unit(rng) - 0.5);
+            }
+            sim->species.at("Beam")->add_particle(Particle(x, v));
+        }
+        return sim;
+    };
+    const std::unique_ptr<SimulationSymplectic> sim = make(true), reference = make(false);
+    for (int step = 1; step <= 5; ++step) {
+        for (SimulationSymplectic* s : {sim.get(), reference.get()}) {
+            s->prepare_step(step);
+            s->make_step(step);
+        }
+        sim->make_diagnostic(step);
+        if (step % 2 == 0)
+            reference->synchronize();
+        check_same_particles(sim->domain, all_particles(*sim->species.at("Beam")),
+                             all_particles(*reference->species.at("Beam")), 1e-12, "synchronous diagnostics");
+        check::near(max_abs(sim->electric - reference->electric), 0, 1e-13, "synchronous diagnostics E");
+    }
+    sim->finalize();
+    std::filesystem::current_path(original_path);
 }
 
 // Uniform cold electron plasma with immobile uniform positive background:
@@ -1020,8 +1097,10 @@ int main() {
         synchronize_losses();
         open_interior_matches_periodic();
         coils_and_injection();
+        injection_birth_time();
         exact_subflows();
         fused_steps(0.2);
+        synchronous_diagnostics();
         poisson_map(0.04);
         convergence();
         plasma_stability_limit();

@@ -48,8 +48,10 @@ void validate_symplectic_config(const nlohmann::json& system) {
 
     const nlohmann::json config = system.value("Symplectic", nlohmann::json::object());
     for (nlohmann::json::const_iterator it = config.begin(); it != config.end(); ++it)
-        if (it.key() != "initial_electric" && it.key() != "initial_magnetic")
+        if (it.key() != "initial_electric" && it.key() != "initial_magnetic" && it.key() != "synchronous_diagnostics")
             throw std::invalid_argument("unknown Symplectic option: " + it.key());
+    if (config.contains("synchronous_diagnostics") && !config.at("synchronous_diagnostics").is_boolean())
+        throw std::invalid_argument("Symplectic synchronous_diagnostics must be true or false");
     initial_symplectic_vector(config, "initial_electric");
     initial_symplectic_vector(config, "initial_magnetic");
 }

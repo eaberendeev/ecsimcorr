@@ -1,6 +1,8 @@
 #pragma once
 
+#include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "diagnostics/Diagnostic.h"
@@ -43,8 +45,14 @@ class SimulationSymplectic : public Simulation {
     Field3d electric, magnetic;
 
    private:
-    // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`.
-    void particle_pass(const std::vector<symplectic::AxisFlow>& flows);
+    // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`;
+    // the particles injected by prepare_step then pass `newborn_flows` alone.
+    void particle_pass(const std::vector<symplectic::AxisFlow>& flows,
+                       const std::vector<symplectic::AxisFlow>& newborn_flows = {});
+    // The pending kick and flows, with their wall losses; synchronize() without the downloads.
+    void complete_pending();
+    // advance_particles of one charged species with its deposit: E -= J dt, current += J.
+    void advance_charged(ParticlesArray& sp, const Field3d* kick, const std::vector<symplectic::AxisFlow>& flows);
     // Kinetic energy the walls absorbed in this step so far, all species.
     double wall_losses() const;
     void magnetic_flow(double dt);
@@ -60,8 +68,11 @@ class SimulationSymplectic : public Simulation {
     void download_device_fields();
     void download_device_particles();
 
+    // Charged particles injected by prepare_step on the host, until the pass of the step.
+    std::map<std::string, std::vector<Particle>> newborn_;
     // Dt of the step whose kick and last kinetic flows are pending; 0 when synchronous.
     double pending_dt_ = 0;
+    bool synchronous_diagnostics_ = false;
     // A curl or the path-integrated current of one species inside one pass; never checkpointed.
     Field3d scratch_;
     // E of the pending kick: between the two HB.

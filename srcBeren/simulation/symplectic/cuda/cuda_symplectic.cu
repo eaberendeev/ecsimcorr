@@ -643,7 +643,8 @@ struct State::Storage {
     YeeCurl curl_e, curl_b;
     DeviceBuffer<int> heads, error, selected;
     DeviceBuffer<unsigned char> scan_temp;
-    std::vector<DeviceSpecies> species;
+    // newborn[i]: the particles of species i injected since its last pass.
+    std::vector<DeviceSpecies> species, newborn;
 
     template <typename T>
     static void upload(DeviceBuffer<T>& buffer, const T* host, std::size_t count) {
@@ -697,6 +698,30 @@ struct State::Storage {
         check_error("sort CUDA particles");
         sort(sp);
     }
+
+    // Moves the sorted particles of sp by `args`; they keep their slots and get their new keys.
+    void advance(DeviceSpecies& sp, const PassArguments& args) {
+        if (sp.occupied_count > 0)
+            advance_buckets<<<sp.occupied_count, bucket_threads>>>(
+                view(sp.particles, sp.capacity), sp.occupied.data(), sp.cell_begin.data(), args, deposit.data(),
+                sp.keys.data(), sp.losses.data(), error.data());
+    }
+
+    // Appends the particles of `from` and their keys to `to`, which has the room.
+    static void append(DeviceSpecies& to, DeviceSpecies& from) {
+        for (int plane = 0; plane < 6 && from.count > 0; ++plane)
+            check(cudaMemcpy(to.particles.data() + plane * to.capacity + to.count,
+                             from.particles.data() + plane * from.capacity, from.count * sizeof(double),
+                             cudaMemcpyDeviceToDevice),
+                  "append CUDA particles");
+        if (from.count > 0)
+            check(cudaMemcpy(to.keys.data() + to.count, from.keys.data(), from.count * sizeof(int),
+                             cudaMemcpyDeviceToDevice),
+                  "append CUDA particle keys");
+        to.count += from.count;
+        from.count = 0;
+        from.sorted = false;
+    }
 };
 
 State::State(const Input& input, const std::vector<SpeciesInput>& species) : storage_(std::make_unique<Storage>()) {
@@ -746,6 +771,7 @@ State::State(const Input& input, const std::vector<SpeciesInput>& species) : sto
     s.error.reserve(1);
     s.error.clear();
     s.species = std::vector<DeviceSpecies>(species.size());
+    s.newborn = std::vector<DeviceSpecies>(species.size());
     for (std::size_t i = 0; i < species.size(); ++i) {
         DeviceSpecies& sp = s.species[i];
         sp.charge = species[i].charge;
@@ -753,18 +779,23 @@ State::State(const Input& input, const std::vector<SpeciesInput>& species) : sto
         sp.mpw = species[i].mpw;
         sp.current.reserve(n);
         sp.current.clear();
-        sp.losses.reserve(1);
-        sp.cell_begin.reserve(s.cell_count + 1);
-        sp.occupied.reserve(s.cell_count);
-        append_particles(static_cast<int>(i), species[i].particles);
+        for (DeviceSpecies* part : {&sp, &s.newborn[i]}) {
+            part->losses.reserve(1);
+            part->cell_begin.reserve(s.cell_count + 1);
+            part->occupied.reserve(s.cell_count);
+        }
+        // The first pass sorts sp and sets the keys.
+        inject_particles(static_cast<int>(i), species[i].particles);
+        sp.reserve(s.newborn[i].count);
+        Storage::append(sp, s.newborn[i]);
     }
 }
 
 State::~State() = default;
 
-void State::append_particles(int species, const std::vector<Particle>& particles) {
+void State::inject_particles(int species, const std::vector<Particle>& particles) {
     Storage& s = *storage_;
-    DeviceSpecies& sp = s.species[species];
+    DeviceSpecies& sp = s.newborn[species];
     const int added = static_cast<int>(particles.size());
     sp.reserve(std::size_t(sp.count) + added);
     if (added == 0)
@@ -787,9 +818,10 @@ void State::zero_currents() {
     for (DeviceSpecies& sp : storage_->species) sp.current.clear();
 }
 
-bool State::particle_pass(double kick_dt, const std::vector<Flow>& flows, double dt) {
+bool State::particle_pass(double kick_dt, const std::vector<Flow>& flows, double dt,
+                          const std::vector<Flow>& newborn_flows) {
     Storage& s = *storage_;
-    if (flows.size() > max_flows)
+    if (flows.size() > max_flows || newborn_flows.size() > max_flows)
         throw std::invalid_argument("too many symplectic flows in one CUDA pass");
     PassArguments args{};
     args.mesh = s.mesh;
@@ -802,23 +834,34 @@ bool State::particle_pass(double kick_dt, const std::vector<Flow>& flows, double
     args.cylinder_nodes = s.cylinder_nodes.capacity() > 0 ? s.cylinder_nodes.data() : nullptr;
     args.clip_faces = s.clip_faces;
 
+    PassArguments first = args;
+    first.kick_field = nullptr;
+    for (std::size_t f = 0; f < newborn_flows.size(); ++f) first.flows[f] = newborn_flows[f];
+    first.flow_count = static_cast<int>(newborn_flows.size());
+
     int valid = 0;
-    for (DeviceSpecies& sp : s.species) {
+    for (std::size_t i = 0; i < s.species.size(); ++i) {
+        DeviceSpecies& sp = s.species[i];
+        DeviceSpecies& born = s.newborn[i];
         sp.losses.clear();
+        born.losses.clear();
         if (sp.charge == 0.0)
             continue;
+        // Room for the newborn before the pass: growing keeps the particles, not the keys.
+        sp.reserve(std::size_t(sp.count) + born.count);
         if (!sp.sorted)
             s.sort_by_position(sp);
-        args.qm = sp.charge / sp.mass;
-        args.qw = sp.charge * sp.mpw;
+        args.qm = first.qm = sp.charge / sp.mass;
+        args.qw = first.qw = sp.charge * sp.mpw;
         args.impulse = kick_dt * args.qm;
-        args.kinetic_scale = 0.5 * sp.mpw * sp.mass;
+        args.kinetic_scale = first.kinetic_scale = 0.5 * sp.mpw * sp.mass;
         s.deposit.clear();
-        // The keys of the last sort: particles keep their slots in the pass.
-        if (sp.occupied_count > 0)
-            advance_buckets<<<sp.occupied_count, bucket_threads>>>(
-                view(sp.particles, sp.capacity), sp.occupied.data(), sp.cell_begin.data(), args, s.deposit.data(),
-                sp.keys.data(), sp.losses.data(), s.error.data());
+        s.advance(sp, args);
+        if (born.count > 0) {
+            s.sort_by_position(born);
+            s.advance(born, first);
+            Storage::append(sp, born);
+        }
         fold_images<<<blocks(s.field_count), threads>>>(s.field_count, s.owner.data(), s.deposit.data());
         apply_current<<<blocks(s.field_count), threads>>>(s.field_count, s.owner.data(), s.electric_mask.data(),
                                                           s.deposit.data(), 1.0 / dt, s.electric.data(),
@@ -830,11 +873,12 @@ bool State::particle_pass(double kick_dt, const std::vector<Flow>& flows, double
             break;
         }
         s.sort(sp);
-        DeviceLosses losses;
+        DeviceLosses losses, born_losses;
         sp.losses.download(&losses, 1);
+        born.losses.download(&born_losses, 1);
         for (int face = 0; face < face_count; ++face) {
-            sp.host_losses.energy[face] = losses.energy[face];
-            sp.host_losses.count[face] = losses.count[face];
+            sp.host_losses.energy[face] = losses.energy[face] + born_losses.energy[face];
+            sp.host_losses.count[face] = losses.count[face] + born_losses.count[face];
         }
     }
     if (valid == 2)
