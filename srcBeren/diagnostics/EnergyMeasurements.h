@@ -20,11 +20,12 @@ struct EnergyFields {
 void measure_field_energy_and_conservation(Diagnostics& values, const EnergyFields& fields, const IndexRange& range,
                                            double dt, double kinetic_before, double kinetic_after, double lost_energy,
                                            double injected_energy, double external_power, double damping_energy,
-                                           double filtered_current_power = 0);
+                                           double filtered_current_power = 0, double wall_transfer = 0);
 
 // response = L (E^n + E^{n+1}) on the field storage.
 void measure_ecsim_energy(Diagnostics& values, const Species& species, const EnergyFields& fields,
                           const Field3d& response, const IndexRange& range, double dt, double damping_energy,
-                          double filtered_current_power);
+                          double filtered_current_power, const std::map<std::string, ParticleMoments>* moments = nullptr);
 void measure_corr_energy(Diagnostics& values, const Species& species, const EnergyFields& fields,
-                         const IndexRange& range, double dt, double damping_energy, double filtered_current_power);
+                         const IndexRange& range, double dt, double damping_energy, double filtered_current_power,
+                         double wall_transfer = 0, const std::map<std::string, ParticleMoments>* moments = nullptr);

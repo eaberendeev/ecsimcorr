@@ -1,5 +1,11 @@
 #pragma once
 
+#ifdef __CUDACC__
+#define BEREN_HOST_DEVICE __host__ __device__
+#else
+#define BEREN_HOST_DEVICE
+#endif
+
 enum class Axis : int {
     X = 0,
     Y = 1,

@@ -32,6 +32,7 @@ set(UNIT_TARGETS
     environment_options
     profiler_window
     operator_invariants
+    field_smoothing
     neutral_collision_invariants
     recovery_fields
     simulation_restart

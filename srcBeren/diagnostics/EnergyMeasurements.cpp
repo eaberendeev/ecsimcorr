@@ -5,7 +5,8 @@
 
 namespace {
 void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& species, double& kineticEnergy,
-                                     double& kineticEnergyNew, double& totalLostEnergy) {
+                                     double& kineticEnergyNew, double& totalLostEnergy,
+                                     const std::map<std::string, ParticleMoments>* endpoint_moments) {
     RECORD_TIMER;
     static const Face all_faces[] = {Face::XMIN, Face::XMAX, Face::YMIN,    Face::YMAX,
                                      Face::ZMIN, Face::ZMAX, Face::CYLINDER};
@@ -16,7 +17,8 @@ void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& spe
 
     for (const Species::value_type& kv : species) {
         const ParticlesArray& sp = *kv.second;
-        const ParticleMoments moments = sp.diagnostic_moments();
+        const ParticleMoments moments = endpoint_moments != nullptr ? endpoint_moments->at(kv.first)
+                                                                    : sp.diagnostic_moments();
         diagnostic.addValue(sp.name(), moments.energy());
         diagnostic.addValue(sp.name() + "Particles", static_cast<double>(moments.count));
         diagnostic.addValue(sp.name() + "Inject", sp.step_state.injection_energy);
@@ -55,7 +57,7 @@ void measure_field_energy_and_conservation(Diagnostics& diagnostic, const Energy
                                            const IndexRange& irange, double dt, double kineticEnergy,
                                            double kineticEnergyNew, double totalLostEnergy, double totalInjectEnergy,
                                            double external_field_power, double dampingEnergy,
-                                           double filtered_current_power) {
+                                           double filtered_current_power, double wall_transfer) {
     RECORD_TIMER;
     diagnostic.addValue("totalLostEnergy", totalLostEnergy);
     diagnostic.addValue("energyDamping", dampingEnergy);
@@ -79,7 +81,8 @@ void measure_field_energy_and_conservation(Diagnostics& diagnostic, const Energy
     // порта/Poynting и не параметр для подгонки баланса.
     const double rawResidual = kineticEnergyNew - kineticEnergy - totalInjectEnergy - totalEmitEnergy +
                                energyFieldDifference - dt * external_field_power + totalLostEnergy;
-    const double discreteResidual = rawResidual - dt * filtered_current_power;
+    // The field also supplies the signed work of the post-impact charge transfer.
+    const double discreteResidual = rawResidual - dt * filtered_current_power + wall_transfer;
     diagnostic.addValue("energyConserve", std::abs(discreteResidual));
     diagnostic.addValue("energyResidualRaw", rawResidual);
     diagnostic.addValue("energyResidualDiscrete", discreteResidual);
@@ -87,7 +90,7 @@ void measure_field_energy_and_conservation(Diagnostics& diagnostic, const Energy
 
 void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const EnergyFields& fields,
                           const Field3d& response, const IndexRange& irange, double dt, double damping_energy,
-                          double filtered_current_power) {
+                          double filtered_current_power, const std::map<std::string, ParticleMoments>* moments) {
     RECORD_TIMER;
     double kineticEnergy = 0;
     double kineticEnergyNew = 0;
@@ -95,7 +98,7 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
     double particle_current_power = 0;
     double totalLostEnergy = 0;
 
-    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy);
+    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy, moments);
 
     for (const Species::value_type& kv : species) {
         const ParticlesArray& sp = *kv.second;
@@ -105,7 +108,7 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
 
     measure_field_energy_and_conservation(diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew,
                                           totalLostEnergy, diagnostic.values["totalInjectEnergy"], external_field_power,
-                                          damping_energy, filtered_current_power);
+                                          damping_energy, filtered_current_power, 0);
 
     const Field3d response_current = fields.Jp + (1.0 / dt) * response;
     double response_current_power = dot_product_sum(fields.Ep, response_current, irange);
@@ -122,7 +125,8 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
 }
 
 void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const EnergyFields& fields,
-                         const IndexRange& irange, double dt, double damping_energy, double filtered_current_power) {
+                         const IndexRange& irange, double dt, double damping_energy, double filtered_current_power,
+                         double wall_transfer, const std::map<std::string, ParticleMoments>* moments) {
     RECORD_TIMER;
     const Field3d fieldEn12 = 0.5 * (fields.E + fields.En);
     double kineticEnergy = 0;
@@ -131,7 +135,7 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
     double particle_current_power = 0;
     double totalLostEnergy = 0;
 
-    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy);
+    collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy, moments);
 
     for (const Species::value_type& kv : species) {
         const ParticlesArray& sp = *kv.second;
@@ -141,7 +145,7 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
 
     measure_field_energy_and_conservation(diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew,
                                           totalLostEnergy, diagnostic.values["totalInjectEnergy"], external_field_power,
-                                          damping_energy, filtered_current_power);
+                                          damping_energy, filtered_current_power, wall_transfer);
 
     double energyFieldDifference = diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] -
                                    0.5 * dot_product_sum(fields.E, fields.E, irange) -
@@ -152,4 +156,5 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
     diagnostic.addValue("JeCorrWork", dt * particle_current_power);
     diagnostic.addValue("JeExWork", dt * external_field_power);
     diagnostic.addValue("energyRemovedJWork", dt * filtered_current_power);
+    diagnostic.addValue("energyWallTransfer", wall_transfer);
 }

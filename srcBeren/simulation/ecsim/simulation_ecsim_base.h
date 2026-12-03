@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "diagnostics/IDiagnosticOutput.h"
+#include "field_smoothing.h"
 #include "field_system.h"
 #include "fields/Damping.h"
 #include "grid/domain.h"
@@ -20,13 +21,18 @@
 
 struct EnergyFields;
 
+namespace ecsim_cuda {
+class FieldSolver;
+class ResidentState;
+}   // namespace ecsim_cuda
+
 // Shared field levels, predictor solve and lifecycle of the ECSIM family.
 // Each concrete scheme owns its complete temporal sequence and diagnostic current.
 // Domain/species live in Simulation; response buffers are recomputable scratch.
 class SimulationEcsimBase : public Simulation {
    public:
     SimulationEcsimBase(const nlohmann::json& system_config, const nlohmann::json& particles_config, int argc,
-                        char** argv);
+                        char** argv, ResidentParticleSnapshots snapshots = ResidentParticleSnapshots::EveryStep);
     ~SimulationEcsimBase();
     void init_fields() override;
     void prepare_step(const int timestep) override;
@@ -34,9 +40,9 @@ class SimulationEcsimBase : public Simulation {
     virtual void diagnostic_values(Diagnostics& diagnostic) const = 0;
     void make_diagnostic(const int timestep) override;
     void finalize() override;
-    // Returns the predictor matrix I-M+L; it stays valid until the next predictor_matrix() call.
+    // Returns I-M+L of the solve, valid until the next predictor assembly: the Corr passes solve with it again.
     const Operator& predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
-                                           Field3d& J);
+                                           Field3d& J, double tolerance = SLE_SOLVER_TOLERANCE);
 
     // Response L of the charged species and their predicted current, added to fieldJp.
     void assembleLmat2(double dt);
@@ -60,6 +66,23 @@ class SimulationEcsimBase : public Simulation {
     double dampingEnergy_ = 0;
 
    protected:
+    bool resident_step(bool correction, int corrector_passes = 0, ChargeContinuityResidual* continuity = nullptr,
+                       double response_tolerance = SLE_SOLVER_TOLERANCE, double* wall_work = nullptr,
+                       bool quadratic_predictor = false);
+    bool download_resident_energy_response(Field3d& response) const;
+    const std::map<std::string, ParticleMoments>* resident_moments() const;
+    double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution,
+                       double tolerance = SLE_SOLVER_TOLERANCE) const;
+    // The predictor with FieldSmoothing, solved by its product.
+    double solve_smoothed_predictor(const Field3d& rhs, Field3d& solution,
+                                    double tolerance = SLE_SOLVER_TOLERANCE) const;
+    // S `field` on the unknowns, copied to the images; fixed components kept.
+    Field3d smoothed_field(const Field3d& field) const;
+    void init_smoothing();
+    FieldSmoothing smoothing_;
+    // `compatible_electric`: the ECSIM-Corr force, linear along and quadratic across each component.
+    bool push_velocities_on_gpu(ParticlesArray& particles, const Field3d& electric, const Field3d& magnetic,
+                                bool compatible_electric, double* predictor_power = nullptr) const;
     bool charge_continuity_requested(int timestep);
     virtual void prepare_diagnostic_currents() = 0;
     EnergyFields energy_fields() const;
@@ -70,6 +93,17 @@ class SimulationEcsimBase : public Simulation {
     double filtered_current_power_ = 0.0;
 
    private:
+    // The corrector's I-M matrix is constant for one initialized simulation.
+    mutable std::shared_ptr<ecsim_cuda::FieldSolver> cuda_corrector_;
+    std::shared_ptr<ecsim_response::cuda::ResponseAssembly> cuda_response_;
+    std::shared_ptr<ecsim_cuda::FieldSolver> cuda_predictor_;
+    std::shared_ptr<ecsim_cuda::ResidentState> resident_state_;
+    std::vector<ParticlesArray*> resident_species_;
+    int resident_species_index(const std::string& name) const;
+    const ResidentParticleSnapshots particle_snapshots_;
+    std::map<std::string, ParticleMoments> resident_moments_;
+    void synchronize_resident_particles();
+    double solve_predictor(const Field3d& rhs, Field3d& solution, double tolerance);
     // Initialized with the fields; fixed while stepping and reconstructed on restart.
     DampingParameters damping_parameters_;
     // Scratch of assembleLmat2(): storage cells holding charged particles.

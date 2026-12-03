@@ -152,5 +152,4 @@ std::ostream& operator<<(std::ostream& out, Vector2<T>& v) {
     return out;
 }
 
-using double2 = Vector2<double>;
-using int2 = Vector2<int>;
+using Vector2I = Vector2<int>;

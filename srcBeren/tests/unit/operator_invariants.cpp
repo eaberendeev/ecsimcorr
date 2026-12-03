@@ -11,7 +11,10 @@
 #include "fields/maxwell_operators.h"
 #include "particles/particle_array.h"
 #include "simulation/boundary_conditions.h"
+#include "simulation/ecsim/cuda/cuda_point_stencil_host.h"
+#include "simulation/ecsim/cuda/cuda_yee_stencil.h"
 #include "simulation/ecsim/field_system.h"
+#include "simulation/ecsim/cuda/cuda_response.h"
 #include "simulation/ecsim/response/response.h"
 #include "test_support.h"
 #include "utils/sparse.h"
@@ -428,6 +431,142 @@ void field_system_rebuilds_for_changed_timestep() {
     check::near(system.L.norm(), 0, 0, "reinitialization clears the previous plasma response");
 }
 
+void cuda_yee_stencils_match_sparse_operators() {
+    const std::array<std::array<bool, 3>, 3> periodic_cases{
+        {{false, false, false}, {true, false, true}, {true, true, true}}};
+    for (const std::array<bool, 3>& periodic : periodic_cases) {
+        Domain domain;
+        const Vector3I cells(1, 4, 2);
+        domain.init(cells, Vector3R(0.7, 1.1, 0.9));
+        FieldBoundaryConditions boundaries({}, periodic);
+        const MaxwellStencils stencils = assemble_maxwell_stencils(domain, boundaries);
+        const int rows = 3 * domain.total_size();
+        const Vector3I strides = ecsim_cuda::vector_field_strides(domain.grid);
+        const Vector3I periods(periodic[0] ? cells[0] : 0, periodic[1] ? cells[1] : 0, periodic[2] ? cells[2] : 0);
+        const std::vector<unsigned char> e_flags =
+            ecsim_cuda::yee_curl_flags<1>(rows, stencils.curlE.outerIndexPtr(), strides, domain.size(), periods);
+        const std::vector<unsigned char> b_flags =
+            ecsim_cuda::yee_curl_flags<-1>(rows, stencils.curlB.outerIndexPtr(), strides, domain.size(), periods);
+        const ecsim_cuda::YeeCurl curl_e = ecsim_cuda::yee_curl<1>(strides, periods, domain.cell_size(), e_flags.data());
+        const ecsim_cuda::YeeCurl curl_b = ecsim_cuda::yee_curl<-1>(strides, periods, domain.cell_size(), b_flags.data());
+        Eigen::VectorXd input(rows), e_result(rows), b_result(rows), product(rows);
+        for (int row = 0; row < rows; ++row)
+            input[row] = std::sin(0.37 * row) + 0.5 * std::cos(0.61 * row);
+        for (int row = 0; row < rows; ++row) {
+            e_result[row] = curl_e.apply(row, input.data());
+            b_result[row] = curl_b.apply(row, input.data());
+        }
+        for (int row = 0; row < rows; ++row)
+            product[row] = curl_b.apply(row, e_result.data());
+        const Operator sparse_product = stencils.curlB * stencils.curlE;
+        check::near((e_result - stencils.curlE * input).norm(), 0, 1e-12, "matrix-free forward curl");
+        check::near((b_result - stencils.curlB * input).norm(), 0, 1e-12, "matrix-free backward curl");
+        check::near((product - sparse_product * input).norm(), 0, 1e-12, "matrix-free Maxwell product");
+    }
+}
+
+// Response rows for every cell of the box.
+void cover_all_cells(EcsimFieldSystem& system, const Domain& domain) {
+    Array3D<int8_t> occupied(domain.size());
+    std::fill(occupied.data().begin(), occupied.data().end(), 1);
+    system.cover_cells(occupied);
+}
+
+void resident_response_slots_match_pattern() {
+    using namespace ecsim_response::cuda;
+    bool saw_regular = false, saw_irregular = false;
+    for (int length_x : {2, 7}) {
+        Domain domain;
+        const Vector3I cells(length_x, 6, 5);
+        domain.init(cells, Vector3R(1.0, 1.0, 1.0));
+        FieldBoundaryConditions boundaries({}, {true, true, false});
+        EcsimFieldSystem system;
+        system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.2, boundaries);
+        cover_all_cells(system, domain);
+        const RegularPositions positions = regular_response_positions(system.response_layout.position.data());
+        const Vector3I strides = ecsim_cuda::vector_field_strides(domain.grid);
+        for (int x : {0, cells[0] / 2, cells[0] - 1})
+            for (int y : {0, cells[1] / 2, cells[1] - 1})
+                for (int z : {0, cells[2] / 2, cells[2] - 1})
+                    for (int group = 0; group < support_groups; ++group) {
+                        const Vector3R position(x + ((group & 4) != 0 ? 0.75 : 0.25),
+                                                y + ((group & 2) != 0 ? 0.75 : 0.25),
+                                                z + ((group & 1) != 0 ? 0.75 : 0.25));
+                        const ecsim_cuda::PointStencil stencil = ecsim_cuda::point_stencil(position, domain);
+                        check::require(support_group(stencil.shifted_origin_offset) == group, "support-group order");
+                        int owners[components][support_nodes];
+                        for (int component = 0; component < components; ++component)
+                            for (int node = 0; node < support_nodes; ++node) {
+                                const int storage = stencil.base + component
+                                    + Vector3I(node / 4, node / 2 % 2, node % 2).dot(strides)
+                                    + stencil.shifted_origin_offset[component] * strides[component];
+                                owners[component][node] = system.unknown_index[storage];
+                            }
+                        for (int a = 0; a < components; ++a)
+                            for (int r = 0; r < support_nodes; ++r) {
+                                const int row = owners[a][r];
+                                if (row < 0)
+                                    continue;
+                                if (!system.response_layout.regular[row]) {
+                                    saw_irregular = true;
+                                    continue;
+                                }
+                                saw_regular = true;
+                                const int begin = system.L.outerIndexPtr()[row];
+                                for (int b = 0; b < components; ++b)
+                                    for (int c = 0; c < support_nodes; ++c) {
+                                        const int p = begin + positions.slot[group][a][r][b][c];
+                                        check::require(p >= begin && p < system.L.outerIndexPtr()[row + 1] &&
+                                                           system.L.innerIndexPtr()[p] == owners[b][c],
+                                                       "direct response slot must resolve the same CSR column");
+                                    }
+                            }
+                    }
+    }
+    check::require(saw_regular && saw_irregular, "response fixture must exercise regular and irregular rows");
+}
+
+void resident_predictor_column_layout_matches_csr() {
+    int mixed_layouts = 0;
+    for (const Vector3I& cells : {Vector3I(2, 3, 4), Vector3I(9, 8, 7)}) {
+        for (bool periodic_z : {false, true}) {
+            Domain domain;
+            domain.init(cells, Vector3R(0.7, 1.1, 0.9));
+            FieldBoundaryConditions boundaries({}, {true, true, periodic_z});
+            EcsimFieldSystem system;
+            system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.2, boundaries);
+            cover_all_cells(system, domain);
+            const ecsim_response::cuda::HostStencilColumns layout = ecsim_response::cuda::stencil_columns(
+                system.L, domain, system.storage_index, system.response_layout.regular);
+            if (cells[0] == 2) {
+                check::require(layout.row_layout.empty(), "short periodic axes use CSR when there are no regular rows");
+                continue;
+            }
+            int implicit = 0;
+            for (int row = 0; row < system.unknowns(); ++row) {
+                const int start = system.L.outerIndexPtr()[row];
+                const int length = system.L.outerIndexPtr()[row + 1] - start;
+                const int columns = layout.row_layout.at(row);
+                if (columns < 0) {
+                    ++implicit;
+                    check::require(length == ecsim_cuda::response_stencil_slots, "stencil spans a whole row");
+                }
+                for (int p = 0; p < length; ++p) {
+                    const int column = columns < 0 ? row + layout.by_component.delta[-columns - 1][p]
+                                                  : layout.explicit_columns.at(columns + p);
+                    check::require(column == system.L.innerIndexPtr()[start + p], "resident column matches CSR");
+                }
+            }
+            check::require(implicit > 0 && implicit < system.unknowns(), "mixed implicit and explicit layout");
+            check::require(std::ssize(layout.explicit_columns) ==
+                               system.L.nonZeros() - implicit * ecsim_cuda::response_stencil_slots,
+                           "implicit rows omit their whole column array");
+            ++mixed_layouts;
+        }
+    }
+    check::require(mixed_layouts == 2, "test covers periodic and mixed boundaries");
+}
+
 int main() {
     return check::run([] {
         check::scenario("Sparse matrix sum and products agree with independent Eigen operations",
@@ -436,6 +575,9 @@ int main() {
                         parallel_reductions_match_serial_sums);
         check::scenario("Yee curl reproduces an affine field and div(curl B)=0",
                         yee_curl_and_divergence_match_known_fields);
+        check::scenario("CUDA Yee stencils reproduce the CPU sparse operators", cuda_yee_stencils_match_sparse_operators);
+        check::scenario("Resident direct response slots match the CPU CSR pattern", resident_response_slots_match_pattern);
+        check::scenario("Resident predictor uses the same columns as CPU CSR", resident_predictor_column_layout_matches_csr);
         check::scenario("Faraday uses the mean electric field with the correct sign and dt",
                         faraday_uses_both_electric_endpoints);
         check::scenario("Scheme matrices rebuild with dt squared and clear the plasma response",

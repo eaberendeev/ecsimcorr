@@ -9,6 +9,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 #include "grid/domain.h"
 #include "particles/particle_array.h"
@@ -32,12 +33,28 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
 
     void rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt, double predictor_power);
     void diagnostic_values(Diagnostics& diagnostic) const override;
+    // Storage right-hand side b of (I-M) E^{n+1} = b for the deposited current J.
+    Field3d endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt);
     void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, Field3d& J,
                                                      const double dt);
 
    private:
     std::optional<ChargeContinuityResidual> continuity_;
     void prepare_diagnostic_currents() override;
+    void rescale_kinetic_energy(ParticlesArray& sort, double correction);
+    Field3d path_work_field(const Field3d& corrected) const;
+
+    struct AbsorbedPath {
+        Vector3R start;
+        ParticleCurrentPath path;
+    };
+
+    std::map<std::string, std::vector<AbsorbedPath>> absorbed_first_half_;
+    Field3d current_mask_;
+    bool local_correction_ = false;
+    bool quadratic_point_predictor_ = false;
+    double wall_transfer_ = 0;
+    double local_work_residual_ = 0;
 
     // One species' Boris power and wall decisions belong to the same half-step.
     // Particle addresses in boundary_events remain valid until boundary application;
@@ -49,26 +66,18 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
 
     using SecondHalfStepResults = std::map<std::string, SpeciesSecondHalfStep>;
 
-    // Particles at x^{n+1/2} with v^n and their first half-path current: the
-    // state every corrector pass starts from.
-    struct MidpointState {
-        Array3D<std::vector<Particle>> cells;
-        Field3d current;
-    };
-
-    using MidpointStates = std::map<std::string, MidpointState>;
+    // One species' current of a corrector pass; species are deposited in turn.
+    Field3d trial_current_;
 
     // "CorrectorPasses": extra velocity pushes per step, each with the predicted
     // field moved towards (E^n+E^{n+1})/2. Zero keeps the single-pass scheme.
     int corrector_passes_ = 0;
-    bool quadratic_point_predictor_ = false;
+    double response_tolerance_ = SLE_SOLVER_TOLERANCE;
 
     void drift_half_step_and_assemble_response();
-    MidpointStates save_midpoint_states() const;
-    void restore_midpoint_states(const MidpointStates& states);
-    void refine_predicted_field();
-    void refine_quadratic_point_predictor(const Operator& predictor, bool check);
-    SecondHalfStepResults push_velocities_and_solve_endpoint_field();
+    void deposit_trial_current();
+    void refine_predicted_field(const Operator& A);
+    void refine_quadratic_point_predictor(const Operator& matrix, bool check);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
 };

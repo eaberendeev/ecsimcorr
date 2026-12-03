@@ -25,10 +25,23 @@ bool is_identity_row(const Operator& matrix, int row) {
 }
 }   // namespace
 
+std::vector<int> EcsimFieldSystem::periodic_storage_owners(const Domain& domain,
+                                                           const FieldBoundaryConditions& boundaries) {
+    const Grid& grid = domain.grid;
+    std::vector<int> owners(3 * domain.total_size());
+    for (int i = 0; i < grid.size(0); ++i)
+        for (int j = 0; j < grid.size(1); ++j)
+            for (int k = 0; k < grid.size(2); ++k) {
+                const Vector3I node = owner_node(grid, boundaries, Vector3I(i, j, k));
+                for (int d = 0; d < 3; ++d)
+                    owners[domain.vind(i, j, k, d)] = domain.vind(node.x(), node.y(), node.z(), d);
+            }
+    return owners;
+}
+
 void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domain, double dt,
                             const FieldBoundaryConditions& boundaries) {
     RECORD_TIMER;
-    const Grid& grid = domain.grid;
     const int n = 3 * domain.total_size();
 
     Operator identity(n, n);
@@ -44,23 +57,14 @@ void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domai
     for (const ElectricDirichletEntry& entry : dirichlet) prescribed[entry.row] = 1;
 
     // Owners are enumerated in storage order, so the unknowns keep the node layout.
-    std::vector<int> owner(n);
+    const std::vector<int> owner = periodic_storage_owners(domain, boundaries);
     unknown_index.assign(n, -1);
     storage_index.clear();
-
-    for (int i = 0; i < grid.size(0); ++i)
-        for (int j = 0; j < grid.size(1); ++j)
-            for (int k = 0; k < grid.size(2); ++k) {
-                const Vector3I node = owner_node(grid, boundaries, Vector3I(i, j, k));
-                for (int d = 0; d < 3; ++d) {
-                    const int s = domain.vind(i, j, k, d);
-                    owner[s] = domain.vind(node.x(), node.y(), node.z(), d);
-                    if (owner[s] == s && (prescribed[s] || !is_identity_row(storage_IM, s))) {
-                        unknown_index[s] = std::ssize(storage_index);
-                        storage_index.push_back(s);
-                    }
-                }
-            }
+    for (int s = 0; s < n; ++s)
+        if (owner[s] == s && (prescribed[s] || !is_identity_row(storage_IM, s))) {
+            unknown_index[s] = std::ssize(storage_index);
+            storage_index.push_back(s);
+        }
     // A separate pass: an image in the lower ghost layer precedes its owner in storage.
     for (int s = 0; s < n; ++s) unknown_index[s] = unknown_index[owner[s]];
 

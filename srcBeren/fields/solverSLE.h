@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <functional>
 #include <iterator>
 #include <stdexcept>
 #include <type_traits>
@@ -134,6 +135,11 @@ void solve_linear_system_impl(SolverType& solver, const VectorType& rhs, VectorT
                                  " iterations; relative residual=" + std::to_string(solver.error()));
     }
 }
+
+// BiCGSTAB in double for an operator given as y = A x, without preconditioning.
+// Returns the final residual norm; throws as solve_linear_system on failure.
+double solve_linear_operator(const std::function<void(const Field3d&, Field3d&)>& apply, const Field3d& rhs, Field3d& x,
+                             const Field3d& x0, double tol = SLE_SOLVER_TOLERANCE);
 
 template <typename SolverType, typename VectorType>
 double solve_linear_system(const Operator& A, const VectorType& rhs, VectorType& x, const VectorType& x0,

@@ -445,6 +445,68 @@ void corr_acceleration_matches_trajectory_current() {
     }
 }
 
+void absorbed_work_stays_at_wall(int passes, bool first_half, bool local) {
+    constexpr double dt = 1e-4, speed = 0.2, mpw = 1e-7;
+    nlohmann::json config = settings("ecsim_corr");
+    config["Dt"] = dt;
+    config["NumCellsX"] = config["NumCellsY"] = 12;
+    config["CylinderDomain"] = {{"radius", 4.3}, {"center", {6.0, 6.0}}};
+    config["Boundary_conditions"] =
+        nlohmann::json::parse(R"([{"open":[{"face":"CYLINDER"},{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+    config["CorrectorPasses"] = passes;
+    config["EnergyCorrection"] = local ? "local" : "global";
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Beam", 1, 1, mpw, 1)})}};
+    char program[] = "wall_work";
+    char* argv[] = {program};
+    SimulationEcsimCorr sim(config, particles, 1, argv);
+    sim.init();
+    ParticlesArray& beam = *sim.species.at("Beam");
+    beam.add_particle(Particle({10.3 - (first_half ? 0.25 : 0.75) * speed * dt, 6, 2}, {speed, 0, 0}));
+    beam.add_particle(Particle({5, 6, 2}, {0, speed, 0}));
+    for (int i = GHOST_CELLS + 8; i < sim.domain.size().x(); ++i)
+        for (int j = 0; j < sim.domain.size().y(); ++j)
+            for (int k = 0; k < sim.domain.size().z(); ++k) sim.fieldEn(i, j, k, 0) = 0.01;
+    sim.bc_handler.apply_to_fields(sim.fieldEn, FieldType::ELECTRIC, sim.domain);
+    sim.prepare_step(1);
+    sim.make_step(1);
+    check::equal(beam.get_total_num_of_particles(), 1, "the particle crossing the cylinder is removed");
+    check::equal(beam.step_state.boundary.at(Face::CYLINDER).lost_count, 1, "one absorbed marker");
+    for (int cell = 0; cell < beam.size(); ++cell)
+        for (const Particle& p : beam(cell))
+            check::vector(p.velocity, {0, speed, 0}, 2e-8, "wall work does not kick the distant marker");
+    Diagnostics energy(sim.species);
+    sim.diagnostic_values(energy);
+    check::require(energy.values.at("energyWallTransfer") > 1e-12, "the removed charge deposits wall current");
+    check::near(energy.values.at("totalLostEnergy") / mpw, 0.5 * speed * speed, 3e-7,
+                "particle energy at the hit includes only physical work");
+    check::near(energy.values.at("energyConserve"), 0, 5e-14, "plasma, field and wall close the energy budget");
+}
+
+void local_work_across_periodic_seam() {
+    nlohmann::json config = settings("ecsim_corr");
+    config["EnergyCorrection"] = "local";
+    config["CorrectorPasses"] = 1;
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Beam", 1, 1, 0.2, 1)})}};
+    char program[] = "local_work";
+    char* argv[] = {program};
+    SimulationEcsimCorr sim(config, particles, 1, argv);
+    sim.init();
+    ParticlesArray& beam = *sim.species.at("Beam");
+    beam.add_particle(Particle({3.98, 0.73, 2.1}, {0.35, 0.1, -0.2}));
+    beam.add_particle(Particle({1.03, 2.31, 1.3}, {-0.4, -0.23, 0.16}));
+    const Grid& grid = sim.domain.grid;
+    for (int i = 0; i < grid.size().x(); ++i)
+        for (int j = 0; j < grid.size().y(); ++j)
+            for (int k = 0; k < grid.size().z(); ++k) sim.fieldEn(i, j, k, 0) = 0.02 * grid.periodic_node_owner(j, 1);
+    sim.prepare_step(1);
+    sim.make_step(1);
+    check::equal(beam.get_total_num_of_particles(), 2, "the periodic seam keeps both markers");
+    Diagnostics energy(sim.species);
+    sim.diagnostic_values(energy);
+    check::near(energy.values.at("energyLocalWorkResidual"), 0, 1e-13, "local work equals folded grid work");
+    check::near(energy.values.at("energyConserve"), 0, 1e-12, "per-particle kinetic work closes the energy balance");
+}
+
 int main() {
     return check::run([] {
         Simulation default_simulation;
@@ -470,6 +532,11 @@ int main() {
             check::scenario(scheme + ": initial density uses the same charge shape as the step",
                             [&] { initial_density_uses_the_scheme_charge_shape(scheme); });
         }
+        for (int passes : {0, 1})
+            for (bool first_half : {true, false})
+                for (bool local : {false, true}) absorbed_work_stays_at_wall(passes, first_half, local);
+        check::scenario("Corr local work follows both halves of a periodically wrapped trajectory",
+                        local_work_across_periodic_seam);
         check::scenario("Corr velocity correction: electric work, invalid energy and unchanged failed state",
                         velocity_correction_adds_current_work_and_rejects_invalid_energy);
         check::scenario("Corr acceleration matches the instantaneous trajectory current for all Yee components",

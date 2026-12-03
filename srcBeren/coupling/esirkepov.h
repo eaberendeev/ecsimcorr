@@ -243,11 +243,11 @@ void deposit_segment_with_local_stencil(const Vector3R& from_world, const Vector
     deposit(first, last, false);
 }
 
-// Absorption tail beyond the cylinder in pieces of at most one cell per axis,
+// Absorption tail beyond the wall in pieces of at most one cell per axis,
 // each on its own four-node stencil, with the timestep normalization of the path.
 template <ShapeFunction ShapeFn, int Size, typename Deposit>
-void deposit_absorption_tail(const Vector3R& from_world, const Vector3R& to_world, const Domain& domain,
-                             const Deposit& deposit) {
+void deposit_split_segment(const Vector3R& from_world, const Vector3R& to_world, const Domain& domain,
+                           const Deposit& deposit) {
     const Vector3R span = domain.to_cell_coordinates(to_world - from_world);
     const double longest = span.abs_max();
     const int pieces = std::max(1, static_cast<int>(std::ceil(longest)));
@@ -266,15 +266,11 @@ void deposit_absorption_tail(const Vector3R& from_world, const Vector3R& to_worl
 // that stencil, rebase only that trajectory and scatter its local buffer.
 // Both legs of a reflected path retain the full timestep normalization:
 // charge differences cancel at the wall hit.
-template <ShapeFunction ShapeFn, int Size, typename Deposit>
-inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3R& start, const Particle& trial,
-                               const Domain& domain, const PathPolicy& policy, const Deposit& deposit) {
+template <ShapeFunction ShapeFn, int Size, typename Deposit, typename DepositTail>
+inline void visit_deposited_path(const Stencil3D<Size>& start_shape, const Vector3R& start,
+                                 const ParticleCurrentPath& path, const Domain& domain, const Deposit& deposit,
+                                 const DepositTail& deposit_tail) {
     static_assert(Size == 4, "trajectory deposition uses a common four-node envelope");
-    ParticleCurrentPath path{trial.coord, trial.coord, {}, false, false};
-    if (policy.active())
-        path = current_particle_path(start, trial, domain, policy, shape_support_radius<ShapeFn>());
-    if (policy.events && path.crossing.clipped)
-        policy.events->record(trial, {path.crossing.fate, path.crossing.face});
     const Vector3R turn = domain.to_cell_coordinates(path.turn);
     const bool turn_fits = stencil_support_fits<ShapeFn>(start_shape, turn);
     Stencil3D<Size> turn_shape;
@@ -282,7 +278,7 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
         turn_shape = make_stencil_at<ShapeFn, Size>(turn, start_shape.origin);
         deposit(start_shape, turn_shape, true);
     } else {
-        deposit_segment_with_local_stencil<ShapeFn, Size>(start, turn, domain, deposit);
+        deposit_split_segment<ShapeFn, Size>(start, path.turn, domain, deposit);
     }
     if (path.reflected) {
         const Vector3R end = domain.to_cell_coordinates(path.end);
@@ -290,11 +286,22 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
             const Stencil3D<Size> end_shape = make_stencil_at<ShapeFn, Size>(end, start_shape.origin);
             deposit(turn_shape, end_shape, true);
         } else {
-            deposit_segment_with_local_stencil<ShapeFn, Size>(path.turn, end, domain, deposit);
+            deposit_split_segment<ShapeFn, Size>(path.turn, path.end, domain, deposit);
         }
     } else if (path.tail) {
-        deposit_absorption_tail<ShapeFn, Size>(path.turn, path.end, domain, deposit);
+        deposit_split_segment<ShapeFn, Size>(path.turn, path.end, domain, deposit_tail);
     }
+}
+
+template <ShapeFunction ShapeFn, int Size, typename Deposit>
+inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3R& start, const Particle& trial,
+                               const Domain& domain, const PathPolicy& policy, const Deposit& deposit) {
+    ParticleCurrentPath path{trial.coord, trial.coord, {}, false, false};
+    if (policy.active())
+        path = current_particle_path(start, trial, domain, policy, shape_support_radius<ShapeFn>());
+    if (policy.events && path.crossing.clipped)
+        policy.events->record_path(trial, start, path);
+    visit_deposited_path<ShapeFn>(start_shape, start, path, domain, deposit, deposit);
 }
 
 template <ShapeFunction ShapeFn, int ShapeSize>
