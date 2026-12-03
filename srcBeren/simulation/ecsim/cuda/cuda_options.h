@@ -12,4 +12,11 @@ inline bool stage_enabled(const char* variable) {
 #endif
     return enabled;
 }
+
+// Some part of the ECSIM step runs on the device: the resident pipeline or a staged backend.
+inline bool any_stage_enabled() {
+    return envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false) || stage_enabled("BEREN_CUDA_RESPONSE") ||
+           stage_enabled("BEREN_CUDA_FIELD_SOLVER") || stage_enabled("BEREN_CUDA_PARTICLE_PUSH") ||
+           stage_enabled("BEREN_CUDA_TRAJECTORY");
+}
 }   // namespace ecsim_cuda

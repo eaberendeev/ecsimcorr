@@ -121,8 +121,8 @@ struct AddCorrection {
 
 constexpr int vector_threads = 256;
 
-unsigned vector_blocks(int size) {
-    return (std::size_t(size) + vector_threads - 1) / vector_threads;
+unsigned vector_blocks(std::size_t size) {
+    return (size + vector_threads - 1) / vector_threads;
 }
 
 __global__ void prepare_refinement(int rows, const double* residual, double divisor, float* rhs, float* correction) {
@@ -139,8 +139,8 @@ __global__ void apply_refinement(int rows, const double* x, const float* correct
         candidate[row] = x[row] + scale * correction[row];
 }
 
-__global__ void cast_matrix_values(int nonzeros, const double* input, float* output) {
-    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+__global__ void cast_matrix_values(std::size_t nonzeros, const double* input, float* output) {
+    const std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index < nonzeros)
         output[index] = static_cast<float>(input[index]);
 }
@@ -239,7 +239,7 @@ std::size_t refine(RefinementWorkspace& workspace, const Matrix<double>& full, c
 }   // namespace
 
 struct FieldSolver::Storage {
-    Storage(int size, int entries) : rows(size), nonzeros(entries), b(rows), x(rows), residual(rows), dot(rows) {
+    Storage(int size, std::size_t entries) : rows(size), nonzeros(entries), b(rows), x(rows), residual(rows), dot(rows) {
     }
 
     Storage(const DeviceCsr& csr, bool mixed_precision, bool device_backed)
@@ -264,17 +264,17 @@ struct FieldSolver::Storage {
             device_values = values.data();
         }
         full =
-            std::make_unique<Matrix<double>>(rows, nonzeros, row_offsets, column_indices, device_values, sparse.get());
+            std::make_unique<Matrix<double>>(rows, csr.nonzeros, row_offsets, column_indices, device_values, sparse.get());
         if (mixed_precision) {
             lower_values.reserve(nonzeros);
-            lower = std::make_unique<Matrix<float>>(rows, nonzeros, row_offsets, column_indices, lower_values.data(),
+            lower = std::make_unique<Matrix<float>>(rows, csr.nonzeros, row_offsets, column_indices, lower_values.data(),
                                                     sparse.get());
             refresh();
         }
     }
 
     Storage(const DeviceStencilPattern& pattern, const double* coefficients, bool mixed_precision)
-        : Storage(pattern.rows, pattern.rows * response_stencil_slots) {
+        : Storage(pattern.rows, std::size_t(pattern.rows) * response_stencil_slots) {
         device_values = coefficients;
         full = std::make_unique<Matrix<double>>(pattern, coefficients);
         if (mixed_precision) {
@@ -334,13 +334,13 @@ struct FieldSolver::Storage {
         columns.upload(padded_columns.data());
         values.reserve(padded);
         values.upload(padded_values.data());
-        nonzeros = static_cast<int>(padded);
+        nonzeros = padded;
         device_values = values.data();
-        full = std::make_unique<Matrix<double>>(rows, csr.nonzeros, nonzeros, slice_rows, offsets.data(),
+        full = std::make_unique<Matrix<double>>(rows, csr.nonzeros, static_cast<int>(padded), slice_rows, offsets.data(),
                                                 columns.data(), device_values, sparse.get());
         if (mixed_precision) {
             lower_values.reserve(padded);
-            lower = std::make_unique<Matrix<float>>(rows, csr.nonzeros, nonzeros, slice_rows, offsets.data(),
+            lower = std::make_unique<Matrix<float>>(rows, csr.nonzeros, static_cast<int>(padded), slice_rows, offsets.data(),
                                                     columns.data(), lower_values.data(), sparse.get());
             refresh();
         }
@@ -356,7 +356,8 @@ struct FieldSolver::Storage {
     }
 
     int rows;
-    int nonzeros;
+    // Stored matrix values: a slot-major stencil holds rows * slots, past the int range on large grids.
+    std::size_t nonzeros;
     SparseHandle sparse;
     DeviceBuffer<int> offsets;
     DeviceBuffer<int> columns;
