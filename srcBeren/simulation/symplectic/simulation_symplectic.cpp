@@ -458,12 +458,16 @@ void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
     advance_neutral_particles(dt_);
     field_flow();
     pending_dt_ = dt_;
-    for (const Species::value_type& entry : species) {
-        const SpeciesStepState& state = entry.second->step_state;
-        boundary_energy_ += state.injection_energy;
-        for (const std::pair<const Face, BoundaryStepEvents>& face : state.boundary)
-            boundary_energy_ -= face.second.lost_energy;
-    }
+    for (const Species::value_type& entry : species) boundary_energy_ += entry.second->step_state.injection_energy;
+    boundary_energy_ -= wall_losses();
+}
+
+double SimulationSymplectic::wall_losses() const {
+    double lost = 0;
+    for (const Species::value_type& entry : species)
+        for (const std::pair<const Face, BoundaryStepEvents>& face : entry.second->step_state.boundary)
+            lost += face.second.lost_energy;
+    return lost;
 }
 
 void SimulationSymplectic::field_flow() {
@@ -494,8 +498,9 @@ void SimulationSymplectic::synchronize() {
     RECORD_TIMER;
     if (pending_dt_ == 0)
         return;
-    const double pending = 0.5 * pending_dt_;
+    const double pending = 0.5 * pending_dt_, lost = wall_losses();
     particle_pass({{2, pending}, {1, pending}, {0, pending}});
+    boundary_energy_ -= wall_losses() - lost;
     pending_dt_ = 0;
     if (device_) {
         download_device_fields();

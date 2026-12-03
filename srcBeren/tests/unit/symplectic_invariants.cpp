@@ -8,6 +8,7 @@
 
 #include "coupling/gather.h"
 #include "diagnostics/DensityMeasurements.h"
+#include "diagnostics/Diagnostic.h"
 #include "io/field_io.h"
 #include "simulation/symplectic/simulation_symplectic.h"
 #include "simulation/symplectic/whitney_pic.h"
@@ -375,6 +376,28 @@ void open_wall_paths() {
     check::near(max_abs(sim->gauss_defect() - gauss), 0, 2e-14, "pending open flows keep interior Gauss nodes");
     check::near(symplectic::max_magnetic_divergence(sim->domain, sim->magnetic, &sim->bc_handler), 0, 1e-14,
                 "div B on solved cells");
+}
+
+// The pending Z-flow that synchronize() completes carries the particle through ZMIN:
+// the energy balance counts it as lost there too.
+void synchronize_losses() {
+    const nlohmann::json particles = nlohmann::json::array({check::species("Beam", -1, 2, 0.4, 1)});
+    const std::unique_ptr<SimulationSymplectic> sim = make_simulation(cylinder_settings(), particles);
+    ParticlesArray& beam = *sim->species.at("Beam");
+    clear(beam);
+    beam.add_particle(Particle({3.1, 3.2, 0.08}, {0.1, 0.1, -0.4}));
+    const double kinetic = beam.get_kinetic_energy();
+    Diagnostics before(sim->species);
+    sim->diagnostic_values(before);
+    sim->prepare_step(1);
+    sim->make_step(1);
+    check::equal(beam.get_total_num_of_particles(), int64_t{1}, "particle survives the step");
+    sim->synchronize();
+    check::equal(beam.get_total_num_of_particles(), int64_t{0}, "particle absorbed in synchronize");
+    Diagnostics after(sim->species);
+    sim->diagnostic_values(after);
+    check::near(after.values.at("energyError") - before.values.at("energyError"), 0, 1e-2 * kinetic,
+                "synchronize counts its wall losses");
 }
 
 // Buckets far from the walls take the batched path and buckets near them the clipped
@@ -994,6 +1017,7 @@ int main() {
         adjacent_floating_point_endpoints();
         periodic_initial_images();
         open_wall_paths();
+        synchronize_losses();
         open_interior_matches_periodic();
         coils_and_injection();
         exact_subflows();
