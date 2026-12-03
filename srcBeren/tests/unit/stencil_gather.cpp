@@ -99,6 +99,12 @@ void gather_fields() {
                 for (int d = 0; d < 3; ++d) expected[d] = constant ? d + 2.0 : affine(physical, d);
                 vector_near(interpolateE(electric, no, sh), expected, "electric affine reproduction");
                 vector_near(interpolateB(magnetic, no, sh), expected, "magnetic affine reproduction");
+                if constexpr (ST == ShapeType::Quadratic) {
+                    const Stencil3D<2> half = make_linear_stencil_at(
+                        coord, linear_half_shifted_origin(coord, checked_floor_index(coord)), Vector3R::Constant(0.5));
+                    vector_near(gather_quadratic_electric(electric, make_deposition_stencil<Shape2>(coord), half),
+                                expected, "compatible electric affine reproduction");
+                }
             }
         }
     }

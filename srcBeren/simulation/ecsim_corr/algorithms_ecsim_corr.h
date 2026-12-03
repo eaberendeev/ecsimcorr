@@ -51,8 +51,8 @@ inline void update_v_move_and_calc_current_impl(ParticlesArray& sp, const Field3
             const Vector3I shifted_origin = linear_half_shifted_origin(coord, point_origin);
             const Stencil3D<2> sh = make_linear_stencil_at(coord, shifted_origin, Vector3R::Constant(0.5));
             Vector3R E_p;
-            if constexpr (ShapeFn == ShapeKernel<ShapeType::Quadratic>::weight)
-                E_p = gather_quadratic_electric(fieldE, make_point_stencil<ShapeType::Quadratic>(coord), sh);
+            if constexpr (ShapeFn == Shape2)
+                E_p = gather_quadratic_electric(fieldE, start_shape, sh);
             else
                 E_p = interpolateE(fieldE, no, sh);
             const Vector3R B_p = interpolateB(fieldB, no, sh);
@@ -79,7 +79,7 @@ inline void update_v_move_and_calc_current_impl(ParticlesArray& sp, const Field3
     }
 }
 
-template <ShapeType ST = SHAPE>
+template <ShapeType ST>
 inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB, double dt,
                                    double half_dt, Field3d& fieldJ, double& predictor_power,
                                    const PathPolicy& policy = PathPolicy::none()) {
