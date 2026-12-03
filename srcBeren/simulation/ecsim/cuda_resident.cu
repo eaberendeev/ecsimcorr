@@ -1526,7 +1526,9 @@ __device__ void stage_response(ResponseLane& stage, int q, const ResponseSpecies
     Vector3I strides = grid.strides;
     if constexpr (Cached) {
         stencil.base = ind(1, 1, 1, 0, magnetic_cell_side, magnetic_cell_side, magnetic_cell_side, components);
-        strides = {magnetic_cell_side * magnetic_cell_side * components, magnetic_cell_side * components, components};
+        // Vector3I binds its arguments by reference: pass the constant as a value in device code.
+        strides = {magnetic_cell_side * magnetic_cell_side * components, magnetic_cell_side * components,
+                   static_cast<int>(components)};
     }
     const Vector3R field = species.half_qmdt * gather<true>(magnetic, stencil, strides);
     const double beta = species.macro_charge / (1.0 + field.squaredNorm());
