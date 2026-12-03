@@ -97,6 +97,19 @@ Stencil3D<ST == ShapeType::Linear ? 2 : 3> make_point_stencil(const Vector3R& co
     return make_stencil_at<ShapeKernel<ST>::weight, N>(coord, origin, shift);
 }
 
+// With quadratic charge, the short-path Esirkepov current of a component has
+// half-shifted linear weights along it and quadratic weights across it. Both
+// windows start at the half-shifted origin; the quadratic weights are read from
+// the four-node deposition stencil of the same point.
+template <int Component, int A>
+inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, int local) {
+    constexpr Axis axis = static_cast<Axis>(A);
+    if constexpr (A == Component)
+        return sh(local, axis);
+    else
+        return quadratic(sh.origin[A] - quadratic.origin[A] + local, axis);
+}
+
 // Four-node deposition envelope anchored to the particle's logical cell.
 inline Vector3I deposition_origin(const Vector3R& coord) {
     return checked_floor_index(coord, -1);

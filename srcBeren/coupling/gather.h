@@ -113,19 +113,6 @@ inline Vector3R interpolateB(const GridNodeView<const Field3d>& field, const Ste
             gather_linear_component<2>(field, sh, sh, no)};
 }
 
-// With quadratic charge, the short-path Esirkepov current of a component has
-// half-shifted linear weights along it and quadratic weights across it. Both
-// windows start at the half-shifted origin; the quadratic weights are read from
-// the four-node deposition stencil of the same point.
-template <int Component, int A>
-inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, int local) {
-    constexpr Axis axis = static_cast<Axis>(A);
-    if constexpr (A == Component)
-        return sh(local, axis);
-    else
-        return quadratic(sh.origin[A] - quadratic.origin[A] + local, axis);
-}
-
 template <int Component>
 inline double gather_quadratic_electric_component(const GridNodeView<const Field3d>& field,
                                                   const Stencil3D<4>& quadratic, const Stencil3D<2>& sh) {
