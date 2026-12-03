@@ -52,6 +52,14 @@ struct Input {
     const unsigned char* cylinder_nodes;
     // Bit f: the open walls remove the particles at face f.
     unsigned clip_faces;
+    // Rows of the storage divergence of E, one per storage node (MaxwellStencils::divE).
+    const int* div_e_offsets;
+    const int* div_e_columns;
+    const double* div_e_values;
+    // Per storage node: 1 inside the active range, where the field energies sum.
+    const unsigned char* energy_nodes;
+    // Per storage cell: 1 where the div B diagnostic looks (symplectic::magnetic_divergence_cells).
+    const unsigned char* divergence_cells;
     const double* electric;
     const double* magnetic;
     const double* kick_field;
@@ -61,6 +69,12 @@ struct Input {
 struct Flow {
     int axis;
     double dt;
+};
+
+struct FieldValues {
+    double electric_energy;       // 0.5 sum E^2 over the energy nodes
+    double magnetic_energy;       // 0.5 sum B^2 over the energy nodes
+    double magnetic_divergence;   // max abs(div B) over the divergence cells
 };
 
 struct Losses {
@@ -91,11 +105,13 @@ class State {
     void download_fields(double* electric, double* magnetic) const;
     void download_current(int species, double* current) const;
     void download_particles(int species, std::vector<Particle>& particles) const;
-    // Diagnostics without the particle snapshot: sum of 0.5 m mpw v_d^2 per component,
-    // and the Whitney nodal charge q mpw S of all species on every storage node, before
-    // the density boundary conditions.
+    // Diagnostics without the particle snapshot or the fields: sum of 0.5 m mpw v_d^2 per
+    // component; the Whitney nodal charge q mpw S of all species on every storage node,
+    // before the density boundary conditions; div E on every storage node.
     Vector3R kinetic_components(int species) const;
     void download_charge_density(double* density) const;
+    void download_electric_divergence(double* divergence) const;
+    FieldValues field_values() const;
 
    private:
     struct Storage;

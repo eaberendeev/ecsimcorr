@@ -1,10 +1,12 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <tuple>
 
+#include "diagnostics/Diagnostic.h"
 #include "simulation/symplectic/simulation_symplectic.h"
-#include "test_support.h"
+#include "tests/unit/test_support.h"
 
 // The device pass, field flow and walls against the host scheme: the same steps from
 // the same initial state must agree to rounding.
@@ -97,8 +99,16 @@ void compare_runs(const nlohmann::json& config, const nlohmann::json& species, i
                 for (const std::pair<const Face, BoundaryStepEvents>& face : entry.second->step_state.boundary)
                     lost[run] += face.second.lost_count;
         }
-    // The device deposits the nodal charge of the Gauss defect without a particle snapshot.
+    // The device measures the diagnostic values without copying the fields or the particles.
     check::near(max_abs(host->gauss_defect() - device->gauss_defect()), 0, 1e-11, label + ": Gauss defect");
+    Diagnostics host_values(host->species), device_values(device->species);
+    host->diagnostic_values(host_values);
+    device->diagnostic_values(device_values);
+    for (const char* key : {"energyFieldE", "energyFieldB", "energyTotal", "divB", "gaussError"}) {
+        const double expected = host_values.values.at(key);
+        check::near(device_values.values.at(key), expected, 1e-11 * std::max(1.0, std::abs(expected)),
+                    label + ": " + key);
+    }
     host->synchronize();
     device->synchronize();
     check::equal(lost[0], lost[1], label + ": wall losses");

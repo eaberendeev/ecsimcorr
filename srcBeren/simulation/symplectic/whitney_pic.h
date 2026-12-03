@@ -39,8 +39,11 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
 bool reaches_wall(const Domain& domain, const FieldBoundaryConditions& boundaries, const PathPolicy& walls,
                   const Vector3I& bucket_cell);
 
-// Maximum of abs(div B) over the cells; with nonperiodic boundaries, over the cells
-// whose faces are all solved.
+// 1 for the storage cells of the div B diagnostic: all cells with an upper neighbor on every
+// axis; with nonperiodic boundaries, only those whose faces are all solved.
+std::vector<unsigned char> magnetic_divergence_cells(const Domain& domain, const FieldBoundaryConditions* boundaries);
+
+// Maximum of abs(div B) over magnetic_divergence_cells.
 double max_magnetic_divergence(const Domain& domain, const Field3d& B,
                                const FieldBoundaryConditions* boundaries = nullptr);
 }   // namespace symplectic

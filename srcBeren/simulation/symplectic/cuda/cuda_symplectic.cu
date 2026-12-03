@@ -1,13 +1,17 @@
+#include <algorithm>
+#include <cub/block/block_reduce.cuh>
 #include <cub/device/device_scan.cuh>
+#include <cub/device/device_select.cuh>
 #include <stdexcept>
+#include <thrust/iterator/counting_iterator.h>
 #include <utility>
 
 #include "coupling/shape.h"
 #include "cuda_symplectic.h"
 #include "include/config.h"
 #include "particles/cylinder_path.h"
-#include "simulation/ecsim/cuda_memory.cuh"
-#include "simulation/ecsim/cuda_yee_stencil.h"
+#include "simulation/ecsim/cuda/cuda_memory.cuh"
+#include "simulation/ecsim/cuda/cuda_yee_stencil.h"
 
 namespace symplectic_cuda {
 namespace {
@@ -349,16 +353,14 @@ __device__ bool advance_open_axis(const Bucket& bucket, const PassArguments& arg
     return true;
 }
 
-// One block per storage cell: the kick, the flows and the deposits of its particles, with
-// the field patch of the bucket in shared memory. Each particle gets the key of its new
+// One block per occupied storage cell: the kick, the flows and the deposits of its particles,
+// with the field patch of the bucket in shared memory. Each particle gets the key of its new
 // storage cell, or -1 when a wall removed it.
 __global__ void __launch_bounds__(bucket_threads)
-    advance_buckets(ParticleView particles, const int* cell_begin, const PassArguments args, double* current, int* keys,
-                    DeviceLosses* losses, int* error) {
-    const int cell = blockIdx.x;
+    advance_buckets(ParticleView particles, const int* occupied, const int* cell_begin, const PassArguments args,
+                    double* current, int* keys, DeviceLosses* losses, int* error) {
+    const int cell = occupied[blockIdx.x];
     const int begin = cell_begin[cell], end = cell_begin[cell + 1];
-    if (begin == end)
-        return;
     const Mesh& mesh = args.mesh;
     const int storage[3] = {cell / (mesh.size[1] * mesh.size[2]), cell / mesh.size[2] % mesh.size[1],
                             cell % mesh.size[2]};
@@ -507,6 +509,62 @@ __global__ void deposit_linear_charge(ParticleView particles, int count, Mesh me
             }
 }
 
+// Gauss diagnostic: the divergence of E on every storage node.
+__global__ void divergence_rows(int rows, const int* offsets, const int* columns, const double* values,
+                                const double* field, double* divergence) {
+    const int row = thread_index();
+    if (row >= rows)
+        return;
+    double sum = 0.0;
+    for (int p = offsets[row]; p < offsets[row + 1]; ++p) sum += values[p] * field[columns[p]];
+    divergence[row] = sum;
+}
+
+// Sums of E^2 and B^2 and the bits of max abs(div B); the bits of non-negative doubles
+// order as the doubles.
+struct FieldReduction {
+    double electric, magnetic;
+    unsigned long long divergence_bits;
+};
+
+struct CombineFields {
+    __device__ FieldReduction operator()(FieldReduction left, FieldReduction right) const {
+        return {left.electric + right.electric, left.magnetic + right.magnetic,
+                left.divergence_bits > right.divergence_bits ? left.divergence_bits : right.divergence_bits};
+    }
+};
+
+// symplectic::max_magnetic_divergence and the field energies of the active range.
+__global__ void reduce_fields(Mesh mesh, const double* electric, const double* magnetic,
+                              const unsigned char* energy_nodes, const unsigned char* divergence_cells,
+                              FieldReduction* result) {
+    using Reduction = cub::BlockReduce<FieldReduction, threads>;
+    __shared__ Reduction::TempStorage temp;
+    const int node = thread_index();
+    FieldReduction contribution{};
+    if (node < mesh.size[0] * mesh.size[1] * mesh.size[2]) {
+        const int base = node / (mesh.size[1] * mesh.size[2]) * mesh.strides[0] +
+                         node / mesh.size[2] % mesh.size[1] * mesh.strides[1] + node % mesh.size[2] * mesh.strides[2];
+        if (energy_nodes[node] != 0)
+            for (int d = 0; d < 3; ++d) {
+                contribution.electric += electric[base + d] * electric[base + d];
+                contribution.magnetic += magnetic[base + d] * magnetic[base + d];
+            }
+        if (divergence_cells[node] != 0) {
+            double divergence = 0.0;
+            for (int d = 0; d < 3; ++d)
+                divergence += (magnetic[base + mesh.strides[d] + d] - magnetic[base + d]) / mesh.cell_size[d];
+            contribution.divergence_bits = static_cast<unsigned long long>(__double_as_longlong(fabs(divergence)));
+        }
+    }
+    const FieldReduction total = Reduction(temp).Reduce(contribution, CombineFields{});
+    if (threadIdx.x == 0) {
+        atomicAdd(&result->electric, total.electric);
+        atomicAdd(&result->magnetic, total.magnetic);
+        atomicMax(&result->divergence_bits, total.divergence_bits);
+    }
+}
+
 // The periodic fold of the current: every image adds its deposit to the owner.
 __global__ void fold_images(int count, const int* owner, double* current) {
     const int i = thread_index();
@@ -544,8 +602,10 @@ struct DeviceSpecies {
     std::size_t capacity = 0;
     bool sorted = false;
     DeviceBuffer<double> particles, spare;
-    // Particles of storage cell c: [cell_begin[c], cell_begin[c + 1]) after a sort.
-    DeviceBuffer<int> keys, cell_begin;
+    // Particles of storage cell c: [cell_begin[c], cell_begin[c + 1]) after a sort; the
+    // first occupied_count entries of occupied are the cells that hold any.
+    DeviceBuffer<int> keys, cell_begin, occupied;
+    int occupied_count = 0;
     DeviceBuffer<double> current;
     DeviceBuffer<DeviceLosses> losses;
     Losses host_losses;
@@ -572,11 +632,16 @@ struct State::Storage {
     int field_count;
     int cell_count;
     unsigned clip_faces;
-    DeviceBuffer<double> electric, magnetic, kick_field, external_magnetic, deposit;
+    // deposit: the current of one pass, and the scratch node field of a diagnostic.
+    DeviceBuffer<double> electric, magnetic, kick_field, external_magnetic, deposit, kinetic;
+    DeviceBuffer<FieldReduction> field_sums;
     DeviceBuffer<int> owner;
     DeviceBuffer<unsigned char> electric_mask, magnetic_mask, curl_e_flags, curl_b_flags, wall_buckets, cylinder_nodes;
+    DeviceBuffer<unsigned char> energy_nodes, divergence_cells;
+    DeviceBuffer<int> div_e_offsets, div_e_columns;
+    DeviceBuffer<double> div_e_values;
     YeeCurl curl_e, curl_b;
-    DeviceBuffer<int> heads, error;
+    DeviceBuffer<int> heads, error, selected;
     DeviceBuffer<unsigned char> scan_temp;
     std::vector<DeviceSpecies> species;
 
@@ -599,10 +664,18 @@ struct State::Storage {
         check(cudaMemset(sp.cell_begin.data(), 0, (cell_count + 1) * sizeof(int)), "clear CUDA cell counts");
         if (count > 0)
             count_keys<<<blocks(count), threads>>>(count, sp.keys.data(), sp.cell_begin.data());
-        std::size_t bytes = 0;
+        // The cells with a nonzero count, in storage order.
+        const thrust::counting_iterator<int> cells(0);
+        std::size_t select_bytes = 0, bytes = 0;
+        check(cub::DeviceSelect::Flagged(nullptr, select_bytes, cells, sp.cell_begin.data(), sp.occupied.data(),
+                                         selected.data(), cell_count),
+              "size CUDA cell selection");
         check(cub::DeviceScan::ExclusiveSum(nullptr, bytes, sp.cell_begin.data(), sp.cell_begin.data(), cell_count + 1),
               "size CUDA cell scan");
-        scan_temp.reserve(bytes);
+        scan_temp.reserve(std::max(select_bytes, bytes));
+        check(cub::DeviceSelect::Flagged(scan_temp.data(), select_bytes, cells, sp.cell_begin.data(),
+                                         sp.occupied.data(), selected.data(), cell_count),
+              "select CUDA cells");
         check(cub::DeviceScan::ExclusiveSum(scan_temp.data(), bytes, sp.cell_begin.data(), sp.cell_begin.data(),
                                             cell_count + 1),
               "scan CUDA cells");
@@ -613,6 +686,7 @@ struct State::Storage {
         sp.particles.swap(sp.spare);
         check(cudaMemcpy(&sp.count, sp.cell_begin.data() + cell_count, sizeof(int), cudaMemcpyDeviceToHost),
               "download CUDA particle count");
+        selected.download(&sp.occupied_count, 1);
         sp.sorted = true;
     }
 
@@ -646,6 +720,12 @@ State::State(const Input& input, const std::vector<SpeciesInput>& species) : sto
         Storage::upload(s.wall_buckets, input.wall_buckets, s.cell_count);
     if (input.cylinder_nodes != nullptr)
         Storage::upload(s.cylinder_nodes, input.cylinder_nodes, std::size_t(size[0]) * size[1]);
+    Storage::upload(s.energy_nodes, input.energy_nodes, s.cell_count);
+    Storage::upload(s.divergence_cells, input.divergence_cells, s.cell_count);
+    Storage::upload(s.div_e_offsets, input.div_e_offsets, s.cell_count + 1);
+    const int div_e_entries = input.div_e_offsets[s.cell_count];
+    Storage::upload(s.div_e_columns, input.div_e_columns, div_e_entries);
+    Storage::upload(s.div_e_values, input.div_e_values, div_e_entries);
 
     Vector3I periods;
     for (int axis = 0; axis < 3; ++axis)
@@ -660,6 +740,9 @@ State::State(const Input& input, const std::vector<SpeciesInput>& species) : sto
     s.curl_b = ecsim_cuda::yee_curl<-1>(input.mesh.strides, periods, input.mesh.cell_size, s.curl_b_flags.data());
 
     s.heads.reserve(s.cell_count);
+    s.selected.reserve(1);
+    s.kinetic.reserve(3);
+    s.field_sums.reserve(1);
     s.error.reserve(1);
     s.error.clear();
     s.species = std::vector<DeviceSpecies>(species.size());
@@ -672,6 +755,7 @@ State::State(const Input& input, const std::vector<SpeciesInput>& species) : sto
         sp.current.clear();
         sp.losses.reserve(1);
         sp.cell_begin.reserve(s.cell_count + 1);
+        sp.occupied.reserve(s.cell_count);
         append_particles(static_cast<int>(i), species[i].particles);
     }
 }
@@ -731,9 +815,10 @@ bool State::particle_pass(double kick_dt, const std::vector<Flow>& flows, double
         args.kinetic_scale = 0.5 * sp.mpw * sp.mass;
         s.deposit.clear();
         // The keys of the last sort: particles keep their slots in the pass.
-        advance_buckets<<<s.cell_count, bucket_threads>>>(view(sp.particles, sp.capacity), sp.cell_begin.data(), args,
-                                                          s.deposit.data(), sp.keys.data(), sp.losses.data(),
-                                                          s.error.data());
+        if (sp.occupied_count > 0)
+            advance_buckets<<<sp.occupied_count, bucket_threads>>>(
+                view(sp.particles, sp.capacity), sp.occupied.data(), sp.cell_begin.data(), args, s.deposit.data(),
+                sp.keys.data(), sp.losses.data(), s.error.data());
         fold_images<<<blocks(s.field_count), threads>>>(s.field_count, s.owner.data(), s.deposit.data());
         apply_current<<<blocks(s.field_count), threads>>>(s.field_count, s.owner.data(), s.electric_mask.data(),
                                                           s.deposit.data(), 1.0 / dt, s.electric.data(),
@@ -789,26 +874,43 @@ void State::download_current(int species, double* current) const {
 }
 
 Vector3R State::kinetic_components(int species) const {
-    const DeviceSpecies& sp = storage_->species[species];
-    DeviceBuffer<double> sums(3);
-    sums.clear();
+    Storage& s = *storage_;
+    const DeviceSpecies& sp = s.species[species];
+    s.kinetic.clear();
     if (sp.count > 0)
         kinetic_sums<<<blocks(sp.count), threads>>>(view(sp.particles, sp.capacity), sp.count, 0.5 * sp.mass * sp.mpw,
-                                                    sums.data());
+                                                    s.kinetic.data());
     double host[3];
-    sums.download(host, 3);
+    s.kinetic.download(host, 3);
     return {host[0], host[1], host[2]};
 }
 
 void State::download_charge_density(double* density) const {
-    const Storage& s = *storage_;
-    DeviceBuffer<double> charge(s.cell_count);
-    charge.clear();
+    Storage& s = *storage_;
+    s.deposit.clear();
     for (const DeviceSpecies& sp : s.species)
         if (sp.count > 0 && sp.charge != 0.0)
             deposit_linear_charge<<<blocks(sp.count), threads>>>(view(sp.particles, sp.capacity), sp.count, s.mesh,
-                                                                 sp.mpw * sp.charge, charge.data());
-    charge.download(density, s.cell_count);
+                                                                 sp.mpw * sp.charge, s.deposit.data());
+    s.deposit.download(density, s.cell_count);
+}
+
+void State::download_electric_divergence(double* divergence) const {
+    Storage& s = *storage_;
+    divergence_rows<<<blocks(s.cell_count), threads>>>(s.cell_count, s.div_e_offsets.data(), s.div_e_columns.data(),
+                                                       s.div_e_values.data(), s.electric.data(), s.deposit.data());
+    s.deposit.download(divergence, s.cell_count);
+}
+
+FieldValues State::field_values() const {
+    Storage& s = *storage_;
+    s.field_sums.clear();
+    reduce_fields<<<blocks(s.cell_count), threads>>>(s.mesh, s.electric.data(), s.magnetic.data(),
+                                                     s.energy_nodes.data(), s.divergence_cells.data(),
+                                                     s.field_sums.data());
+    FieldReduction sums;
+    s.field_sums.download(&sums, 1);
+    return {0.5 * sums.electric, 0.5 * sums.magnetic, __builtin_bit_cast(double, sums.divergence_bits)};
 }
 
 void State::download_particles(int species, std::vector<Particle>& particles) const {

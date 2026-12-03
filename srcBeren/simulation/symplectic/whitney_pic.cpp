@@ -428,35 +428,45 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
     return valid;
 }
 
-double max_magnetic_divergence(const Domain& domain, const Field3d& B, const FieldBoundaryConditions* boundaries) {
-    RECORD_TIMER;
+std::vector<unsigned char> magnetic_divergence_cells(const Domain& domain, const FieldBoundaryConditions* boundaries) {
     const Vector3I size = domain.size();
-    const Vector3R h = domain.cell_size();
-    double result = 0;
-
     bool periodic[3] = {true, true, true};
     if (boundaries)
         for (int axis = 0; axis < 3; ++axis) periodic[axis] = boundaries->is_periodic(axis);
     const bool masked = !periodic[0] || !periodic[1] || !periodic[2];
 
     // B_d(i) lies on the lower d-face of cell i; the last stored plane has no upper neighbor.
+    std::vector<unsigned char> cells(domain.total_size(), 0);
+#pragma omp parallel for collapse(3)
+    for (int i = 0; i < size.x() - 1; ++i)
+        for (int j = 0; j < size.y() - 1; ++j)
+            for (int k = 0; k < size.z() - 1; ++k) {
+                bool interior = true;
+                const Vector3I cell(i, j, k);
+                for (int d = 0; d < 3 && masked; ++d) {
+                    Vector3I upper = cell;
+                    ++upper[d];
+                    interior &= domain.is_inside_node_periodic(i, j, k, FieldType::MAGNETIC, d, periodic) &&
+                                domain.is_inside_node_periodic(upper.x(), upper.y(), upper.z(), FieldType::MAGNETIC, d,
+                                                               periodic);
+                }
+                cells[domain.sind(i, j, k)] = interior;
+            }
+    return cells;
+}
+
+double max_magnetic_divergence(const Domain& domain, const Field3d& B, const FieldBoundaryConditions* boundaries) {
+    RECORD_TIMER;
+    const Vector3I size = domain.size();
+    const Vector3R h = domain.cell_size();
+    const std::vector<unsigned char> cells = magnetic_divergence_cells(domain, boundaries);
+    double result = 0;
 #pragma omp parallel for collapse(3) reduction(max : result)
     for (int i = 0; i < size.x() - 1; ++i)
         for (int j = 0; j < size.y() - 1; ++j)
             for (int k = 0; k < size.z() - 1; ++k) {
-                if (masked) {
-                    bool interior = true;
-                    const Vector3I cell(i, j, k);
-                    for (int d = 0; d < 3; ++d) {
-                        Vector3I upper = cell;
-                        ++upper[d];
-                        interior &= domain.is_inside_node_periodic(i, j, k, FieldType::MAGNETIC, d, periodic) &&
-                                    domain.is_inside_node_periodic(upper.x(), upper.y(), upper.z(), FieldType::MAGNETIC,
-                                                                   d, periodic);
-                    }
-                    if (!interior)
-                        continue;
-                }
+                if (!cells[domain.sind(i, j, k)])
+                    continue;
                 const double divergence = (B(i + 1, j, k, 0) - B(i, j, k, 0)) / h.x() +
                                           (B(i, j + 1, k, 1) - B(i, j, k, 1)) / h.y() +
                                           (B(i, j, k + 1, 2) - B(i, j, k, 2)) / h.z();

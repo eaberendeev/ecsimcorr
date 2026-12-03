@@ -429,27 +429,32 @@ walls: 3.8e-6 of 0.276 at step 800 (before, the injected energy itself).
 ### Resident CUDA, 2026-12-03
 
 `BEREN_SYMPLECTIC_CUDA=1` (build with `ENABLE_CUDA=ON`) keeps the fields and the
-charged species on the device (`simulation/symplectic/cuda_symplectic.cu`). The
+charged species on the device (`simulation/symplectic/cuda/cuda_symplectic.cu`). The
 particles are coordinate planes sorted by storage cell; one block advances one
-bucket with its B, E and current patches in shared memory, as the host pass. Near
+occupied bucket with its B, E and current patches in shared memory, as the host pass. Near
 open walls a thread follows its particle flow by flow with the same clipping and
-absorption tail. A counting sort after each pass drops the absorbed particles and
-rebuckets the rest. The field flow uses the storage Yee curls of the resident ECSIM
+absorption tail. A counting sort after each pass drops the absorbed particles,
+rebuckets the rest and lists the occupied cells for the next pass. The field flow uses the storage Yee curls of the resident ECSIM
 with the wall masks of the host conditions. The host keeps the neutrals and the
-injection (uploaded each step). The kinetic energy and the nodal charge of the Gauss
-defect are measured on the device; fields and species currents are copied to the
-host at every diagnostic call, particles only when an output asks for a snapshot.
+injection (uploaded each step). The energies, div B, and div E and the nodal charge
+of the Gauss defect are measured on the device. Fields and species currents are
+copied to the host only for a step at which an output reads them
+(`IDiagnosticOutput::reads_fields`), particles only when an output asks for a snapshot.
 
-`tests/unit/symplectic_cuda.cpp` runs the same steps on host and device: a periodic
+`tests/unit/cuda/symplectic_cuda.cpp` runs the same steps on host and device: a periodic
 two-species plasma and the open cylinder with coils and injection (98 wall losses).
-Fields agree to 1e-15 of their scale; particles, currents and the Gauss defect to
-1e-11.
+Fields agree to 1e-15 of their scale; particles, currents, the Gauss defect and the
+diagnostic values to 1e-11.
 
 The trap above with the energy table every step, annenkov (Ryzen 3800X, 8 threads,
 against GTX 1660 Ti, whose FP64 rate is 1/32 of FP32):
 
 | 800 steps, 9.4e5 per species | Host | Device |
 |---|---|---|
-| Wall time | 33.1 s | 20.7 s |
+| Energy table every 50 steps, console summary every step | 33.1 s | 17.8 s |
+| Energy table every 50 steps | 24.9 s | 14.0 s |
 
-Both runs end with the same populations and energy error (3.764e-6).
+Both runs end with the same populations and energy error (3.764e-6). Copying the
+fields at every diagnostic call and one block per storage cell, empty or not, cost
+20.7 s and 16.3 s. The console summary still costs about 5 ms per step on the device:
+the Gauss defect finishes on the host (density conditions, wall mask, norms).

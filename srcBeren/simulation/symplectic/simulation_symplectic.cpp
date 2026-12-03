@@ -19,7 +19,7 @@
 #include "runtime/profiler.h"
 
 #ifdef BEREN_ENABLE_CUDA
-#include "cuda_symplectic.h"
+#include "simulation/symplectic/cuda/cuda_symplectic.h"
 #endif
 
 namespace {
@@ -189,6 +189,13 @@ void SimulationSymplectic::start_device() {
             clip_faces |= 1u << static_cast<int>(face);
     const std::vector<unsigned char> electric_mask = field_mask(domain, bc_handler, FieldType::ELECTRIC);
     const std::vector<unsigned char> magnetic_mask = field_mask(domain, bc_handler, FieldType::MAGNETIC);
+    const std::vector<unsigned char> divergence_cells = symplectic::magnetic_divergence_cells(domain, &bc_handler);
+    // field_energy sums the active range.
+    const IndexRange active = bc_handler.active_range(grid);
+    std::vector<unsigned char> energy_nodes(domain.total_size(), 0);
+    for (int i = active.start.x(); i < active.end.x(); ++i)
+        for (int j = active.start.y(); j < active.end.y(); ++j)
+            for (int k = active.start.z(); k < active.end.z(); ++k) energy_nodes[domain.sind(i, j, k)] = 1;
 
     std::vector<symplectic_cuda::SpeciesInput> inputs;
     device_species_.clear();
@@ -214,6 +221,11 @@ void SimulationSymplectic::start_device() {
                                        open_ ? wall_buckets.data() : nullptr,
                                        geom.use_cylinder ? cylinder_nodes.data() : nullptr,
                                        clip_faces,
+                                       stencils.divE.outerIndexPtr(),
+                                       stencils.divE.innerIndexPtr(),
+                                       stencils.divE.valuePtr(),
+                                       energy_nodes.data(),
+                                       divergence_cells.data(),
                                        electric.data().data(),
                                        magnetic.data().data(),
                                        kick_field_.data().data(),
@@ -319,9 +331,7 @@ Field3d SimulationSymplectic::gauss_defect() const {
     // The Whitney nodal charge is the Linear shape of the shared density deposit.
 #ifdef BEREN_ENABLE_CUDA
     if (device_) {
-        Field3d device_electric(domain.size(), 3);
-        device_->download_fields(device_electric.data().data(), nullptr);
-        spmv(maxwell.divE, device_electric, defect);
+        device_->download_electric_divergence(defect.data().data());
         Field3d charge(domain.size(), 1);
         device_->download_charge_density(charge.data().data());
         bc_handler.apply_to_fields(charge, FieldType::DENSITY, domain);
@@ -511,7 +521,20 @@ void SimulationSymplectic::diagnostic_values(Diagnostics& values) const {
     }
 #endif
     collect_per_species_diagnostics(values, species, kinetic_before, kinetic, lost, device_ ? &moments : nullptr);
-    const double e = field_energy(electric), b = field_energy(magnetic);
+    double e = 0, b = 0, divergence = 0;
+#ifdef BEREN_ENABLE_CUDA
+    if (device_) {
+        const symplectic_cuda::FieldValues device_values = device_->field_values();
+        e = device_values.electric_energy;
+        b = device_values.magnetic_energy;
+        divergence = device_values.magnetic_divergence;
+    } else
+#endif
+    {
+        e = field_energy(electric);
+        b = field_energy(magnetic);
+        divergence = symplectic::max_magnetic_divergence(domain, magnetic, &bc_handler);
+    }
     const double energy = kinetic + e + b;
     values.addValue("totalLostEnergy", lost);
     values.addValue("energyFieldE", e);
@@ -523,7 +546,7 @@ void SimulationSymplectic::diagnostic_values(Diagnostics& values) const {
     const Field3d defect = gauss_defect();
     values.addValue("gaussError", defect.data().lpNorm<Eigen::Infinity>());
     values.addValue("gaussDrift", (defect - gauss_initial_).data().lpNorm<Eigen::Infinity>());
-    values.addValue("divB", symplectic::max_magnetic_divergence(domain, magnetic, &bc_handler));
+    values.addValue("divB", divergence);
 }
 
 void SimulationSymplectic::make_diagnostic(int timestep) {
@@ -539,13 +562,17 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
 
     // The energies and the Gauss defect cost a pass over the particles each: measure them
     // only for a step whose values are written.
-    bool values_read = false;
-    for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_)
+    bool values_read = false, fields_read = false;
+    for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
         values_read = values_read || out->reads_values(timestep);
-    // The outputs read the fields and currents directly; the particles only on request.
+        fields_read = fields_read || out->reads_fields(timestep);
+    }
+    // The device copies its fields and currents for the outputs that read them, and the
+    // particles on request.
     std::function<void()> synchronize_particles;
     if (device_) {
-        download_device_fields();
+        if (fields_read)
+            download_device_fields();
         synchronize_particles = std::bind_front(&SimulationSymplectic::download_device_particles, this);
     }
     if (values_read)

@@ -18,6 +18,12 @@ class IDiagnosticOutput {
         return false;
     }
 
+    // The fields or the species currents are read at this step, directly or through the
+    // measurements. A scheme that keeps them on a device copies them only for such a step.
+    virtual bool reads_fields(int) const {
+        return true;
+    }
+
     // Continuity needs both endpoints of the selected step, before output time.
     virtual bool checks_charge_continuity(int) const {
         return false;

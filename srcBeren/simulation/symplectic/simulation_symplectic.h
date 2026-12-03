@@ -28,6 +28,9 @@ class SimulationSymplectic : public Simulation {
     // div E - rho with the Whitney nodal charge of every charged species.
     Field3d gauss_defect() const;
 
+    // Energies, Gauss defect and div B of the current state.
+    void diagnostic_values(Diagnostics& values) const;
+
     // Completes the pending particle flows of the last step, so that E, B, x and v all
     // belong to its time; adds their current to the species current of the step.
     void synchronize();
@@ -49,8 +52,6 @@ class SimulationSymplectic : public Simulation {
     void field_flow();
     // The E of the pending kick from the state after the field flow, as after a restart.
     void restore_kick_field();
-    // Energies, Gauss defect and div B of the current state.
-    void diagnostic_values(Diagnostics& values) const;
     // BEREN_SYMPLECTIC_CUDA: moves the fields and the charged particles to the device.
     void start_device();
     // Copies the device fields and species currents, or the charged particles, to the host.
