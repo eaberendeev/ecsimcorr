@@ -337,8 +337,9 @@ __global__ void mark_response_rows(int cell_count, const int* const* offsets, in
                 const int point = node[0] * grid.strides[0] + node[1] * grid.strides[1] + node[2] * grid.strides[2];
                 for (int component = 0; component < components; ++component) {
                     const int row = unknown[point + component];
+                    // Neighbouring cells share rows.
                     if (row >= 0)
-                        flags[row] = 1;
+                        atomicOr(flags + row, 1);
                 }
             }
 }
@@ -2110,7 +2111,7 @@ struct DeviceSpecies {
     void reserve(std::size_t count) {
         if (count <= capacity)
             return;
-        const std::size_t next = std::min<std::size_t>(max_resident_particles, std::max(count, 2 * capacity));
+        const std::size_t next = std::min<std::size_t>(max_resident_particles, std::max(count, capacity + capacity / 4));
         DeviceBuffer<double> grown(particle_planes * next);
         for (int plane = 0; plane < particle_planes && capacity != 0; ++plane)
             check(cudaMemcpy(grown.data() + plane * next, particles.data() + plane * capacity,
@@ -2357,7 +2358,9 @@ struct ResidentState::Storage {
             response_fp32.clear();
         }
         // Entry of every CSR position in the device layout of the predictor pattern.
-        std::vector<int> entries(compact_predictor ? 0 : nonzeros);
+        // Index of every CSR entry in the matrix values; slot-major indices pass the int range.
+        constexpr std::size_t unmapped = std::numeric_limits<std::size_t>::max();
+        std::vector<std::size_t> entries(compact_predictor ? 0 : nonzeros);
         if (stencil) {
             const std::vector<int>& row_layout = input.response_columns->row_layout;
             std::vector<int> layout(unknown_count);
@@ -2365,7 +2368,7 @@ struct ResidentState::Storage {
             for (int row = 0; row < unknown_count; ++row)
                 layout[row] = row_layout[row] < 0 ? row_layout[row] : explicit_rows++;
             std::vector<int> columns(std::size_t(response_stencil_slots) * explicit_rows, -1);
-            std::fill(entries.begin(), entries.end(), -1);
+            std::fill(entries.begin(), entries.end(), unmapped);
             int mapped = 0;
             for (int row = 0; row < unknown_count; ++row) {
                 const int begin = input.response_offsets[row], length = input.response_offsets[row + 1] - begin;
@@ -2377,7 +2380,7 @@ struct ResidentState::Storage {
                         continue;
                     ++mapped;
                     if (!compact_predictor) {
-                        entries[begin + position] = slot * unknown_count + row;
+                        entries[begin + position] = std::size_t(slot) * unknown_count + row;
                     } else if (active_response && mask_compact_response) {
                         packed_mask[std::size_t(slot) * unknown_count + row] =
                             input.boundary.response_mask[begin + position];
@@ -2390,7 +2393,7 @@ struct ResidentState::Storage {
                             input.response_csr_columns[begin + position];
                 }
             }
-            if (mapped != nonzeros || std::find(entries.begin(), entries.end(), -1) != entries.end())
+            if (mapped != nonzeros || std::find(entries.begin(), entries.end(), unmapped) != entries.end())
                 throw std::logic_error("Resident CUDA predictor pattern has entries outside the regular stencil");
             stencil_layout.upload(layout.data());
             stencil_columns.reserve(columns.size());

@@ -472,8 +472,7 @@ void SimulationEcsimBase::init_smoothing() {
     const double center = config.value("center", 0.5);
     if (passes > 0 && system_config.value("Scheme", std::string()) != "ecsim_corr")
         throw std::invalid_argument("FieldSmoothing is implemented for ecsim_corr only");
-    if (passes > 0 && (envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false) ||
-                       envOptions::getenvParsed<bool>("BEREN_ECSIM_CUDA", false)))
+    if (passes > 0 && ecsim_cuda::any_stage_enabled())
         throw std::invalid_argument("FieldSmoothing is not implemented for the CUDA backends yet");
     Field3d scale(domain.size(), 3), offset(domain.size(), 3);
     scale.data().setOnes();
