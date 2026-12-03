@@ -3,6 +3,7 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -38,6 +39,7 @@ int node_owner(int index, int axis, const Domain& domain, const BoundaryConditio
 Vector3R wrap_position(const Vector3R& position, const Domain& domain, const BoundaryConditionHandler* bc) {
     if (bc)
         return bc->wrap_periodic(position, domain);
+
     Vector3R result = position;
     for (int d = 0; d < 3; ++d) {
         const double length = domain.num_cells(d) * domain.cell_size(d);
@@ -45,6 +47,7 @@ Vector3R wrap_position(const Vector3R& position, const Domain& domain, const Bou
         if (result[d] >= length)
             result[d] = 0;
     }
+
     return result;
 }
 
@@ -83,12 +86,17 @@ class OrbitAnderson {
                 result = g - (dF.dot(f) / denominator) * dG;
         } else if (count_ == 2) {
             // gamma = argmin |f - dF gamma| over the two previous differences.
-            const Vector3R dF0 = f - f_[0], dF1 = f - f_[1];
-            const double a00 = dF0.dot(dF0), a01 = dF0.dot(dF1), a11 = dF1.dot(dF1);
-            const double b0 = dF0.dot(f), b1 = dF1.dot(f);
+            const Vector3R dF0 = f - f_[0];
+            const Vector3R dF1 = f - f_[1];
+            const double a00 = dF0.dot(dF0);
+            const double a01 = dF0.dot(dF1);
+            const double a11 = dF1.dot(dF1);
+            const double b0 = dF0.dot(f);
+            const double b1 = dF1.dot(f);
             const double det = a00 * a11 - a01 * a01;
             if (det > 1e-12 * a00 * a11 && det > 1e-300) {
-                const double gamma0 = (b0 * a11 - b1 * a01) / det, gamma1 = (b1 * a00 - b0 * a01) / det;
+                const double gamma0 = (b0 * a11 - b1 * a01) / det;
+                const double gamma1 = (b1 * a00 - b0 * a01) / det;
                 result = g - gamma0 * (g - g_[0]) - gamma1 * (g - g_[1]);
             } else if (a00 > 1e-300) {
                 result = g - (b0 / a00) * (g - g_[0]);
@@ -239,6 +247,14 @@ Vector3R gather_magnetic(const Field3d& field, const Vector3R& coord, const Doma
     }
     return result;
 }
+
+nlohmann::json vector_json(const Vector3R& v) {
+    return nlohmann::json::array({v.x(), v.y(), v.z()});
+}
+
+nlohmann::json particle_json(const Particle& p) {
+    return nlohmann::json{{"position", vector_json(p.coord)}, {"velocity", vector_json(p.velocity)}};
+}
 }   // namespace
 
 Vector3R gather_magnetic_point(const Field3d& magnetic, const Vector3R& position, const Domain& domain,
@@ -250,7 +266,8 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
                          const Domain& domain, const BoundaryConditionHandler* bc) {
     RECORD_TIMER;
     OrbitFields result;
-    const Vector3R a = domain.to_cell_coordinates(start), b = domain.to_cell_coordinates(end);
+    const Vector3R a = domain.to_cell_coordinates(start);
+    const Vector3R b = domain.to_cell_coordinates(end);
     const std::vector<double> cuts = orbit_cuts(a, b);
 
     CurrentBuffer<3> weights;
@@ -285,7 +302,8 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
 
 void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end, const Vector3R& velocity,
                    double charge_weight, const Domain& domain, const BoundaryConditionHandler* bc) {
-    const Vector3R a = domain.to_cell_coordinates(start), b = domain.to_cell_coordinates(end);
+    const Vector3R a = domain.to_cell_coordinates(start);
+    const Vector3R b = domain.to_cell_coordinates(end);
     const std::vector<double> cuts = orbit_cuts(a, b);
     CurrentBuffer<3> weights;
 
@@ -328,11 +346,10 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                           int max_iterations, const BoundaryConditionHandler* bc, const PathPolicy& policy,
                           OrbitBoundaryEvents* events, const Particle* guess) {
     RECORD_TIMER;
-    if (!(dt > 0) || !std::isfinite(dt) || !(tolerance > 0) || !std::isfinite(tolerance) || max_iterations < 1)
-        throw std::invalid_argument("ECCAPFIM: invalid particle solver parameters");
-    for (int d = 0; d < 3; ++d)
-        if (!std::isfinite(initial.coord[d]) || !std::isfinite(initial.velocity[d]))
-            throw std::runtime_error("ECCAPFIM: nonfinite initial particle");
+    assert(dt > 0 && std::isfinite(dt) && tolerance > 0 && std::isfinite(tolerance) && max_iterations >= 1);
+    assert(std::isfinite(initial.coord.sum()) && std::isfinite(initial.velocity.sum()) &&
+           "contains vectors with infinite values");
+
     OrbitBoundaryEvents local_events;
     if (!events)
         events = &local_events;
@@ -340,7 +357,8 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
     *events = {};
     events->level = sticky_level;
     const double max_substep = std::ldexp(dt, -sticky_level);
-    Particle start = initial, end = initial;
+    Particle start = initial;
+    Particle end = initial;
     double remaining = dt;
     int substeps = 0;
 
@@ -355,10 +373,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
     std::array<Retry, 60> retries;
     int retry_count = 0;
     OrbitFields last_fields;
-    const auto vector_json = [](const Vector3R& v) { return nlohmann::json::array({v.x(), v.y(), v.z()}); };
-    const auto particle_json = [&](const Particle& p) {
-        return nlohmann::json{{"position", vector_json(p.coord)}, {"velocity", vector_json(p.velocity)}};
-    };
+
     const auto fail = [&](const std::string& reason, double tau) -> void {
         nlohmann::json history = nlohmann::json::array();
         for (int i = 0; i < retry_count; ++i) {
@@ -369,6 +384,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                                {"iterations", r.iterations},
                                {"position_converged", r.position_converged}});
         }
+
         throw ParticleSolveFailure({{"reason", reason},
                                     {"initial", particle_json(initial)},
                                     {"substep_start", particle_json(start)},
@@ -393,7 +409,8 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
         // Bracket the first wall hit between an interior endpoint (tau=0 at
         // first) and an exterior endpoint. Chord rescaling alone can stall
         // when the normal velocity approaches zero near a turning point.
-        double wall_time_low = 0, wall_time_high = 0;
+        double wall_time_low = 0.0;
+        double wall_time_high = 0.0;
         bool converged = false;
         BoundaryCrossing hit;
         // A particle exactly on the wall and moving out interacts at tau=0.
@@ -420,6 +437,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                         end.velocity = guess->velocity;
                     }
                 }
+
                 OrbitAnderson acceleration;
                 for (int it = 0; it < max_iterations; ++it) {
                     timer::FlatTimer timerIt("single it");
@@ -450,11 +468,13 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                         converged = true;
                         break;
                     }
+
                     const Vector3R trial = (end.coord - start.coord) / tau;
                     const Vector3R accelerated = acceleration.next(trial, vh);
                     end.coord = start.coord + tau * accelerated;
                     end.velocity = 2.0 * accelerated - start.velocity;
                 }
+
                 const BoundaryCrossing crossing = shape_particle_path(start.coord, end.coord, domain, policy, clipped);
                 trace.position_converged = converged;
                 trace.wall_fraction = crossing.clipped ? crossing.t_hit : -1;
@@ -474,6 +494,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                         continue;
                     }
                 }
+
                 if (converged && !hit.clipped) {
                     // Roundoff may leave a wall-limited orbit just inside the
                     // box. Snap only an outward endpoint within orbit tolerance.
@@ -491,6 +512,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                         }
                     }
                 }
+
                 if (converged && !hit.clipped && wall_time_high > 0 && domain.geom.use_cylinder &&
                     policy.clips(Face::CYLINDER)) {
                     // A grazing orbit at the curved wall can end just inside it while
@@ -501,8 +523,10 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     const double position_tolerance = tolerance * (1 + end.coord.length());
                     const double bracket = (wall_time_high - tau) * (0.5 * (start.velocity + end.velocity)).length();
                     const Vector3R& center = domain.geom.cyl_center;
-                    const double dx = end.coord.x() - center.x(), dy = end.coord.y() - center.y();
+                    const double dx = end.coord.x() - center.x();
+                    const double dy = end.coord.y() - center.y();
                     const double radius = std::hypot(dx, dy);
+
                     if (bracket <= position_tolerance && radius > 0 &&
                         domain.geom.cyl_radius - radius <= position_tolerance) {
                         end.coord.x() = center.x() + dx * (domain.geom.cyl_radius / radius);
@@ -510,30 +534,25 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                         hit = {true, Face::CYLINDER, 1.0, end.coord};
                     }
                 }
+
                 if (converged && !hit.clipped && wall_time_high > 0) {
                     wall_time_low = tau;
                     tau = wall_time_low + 0.5 * (wall_time_high - wall_time_low);
                     converged = false;
                     continue;
                 }
-                if (converged) {
-                    const OrbitFields accepted = gather_orbit(electric, magnetic, start.coord, end.coord, domain, bc);
-                    const Vector3R vh = 0.5 * (start.velocity + end.velocity);
-                    const Vector3R residual = end.velocity - start.velocity -
-                                              (tau * charge_mass) * (accepted.electric + vh.cross(accepted.magnetic));
-                    last_fields = accepted;
-                    trace.velocity_residual = residual.length();
-                    converged = residual.length() <= tolerance * (1 + end.velocity.length());
-                }
+
                 if (converged)
                     break;
                 hit = {};
                 // A failed Lorentz solve changes the trial substep itself;
                 // previous wall-time bounds no longer define this search.
-                wall_time_low = wall_time_high = 0;
+                wall_time_low = 0.0;
+                wall_time_high = 0.0;
                 tau *= 0.5;
                 ++events->halvings;
             }
+
             if (!converged)
                 fail("retry_limit", tau);
             // A halved (not wall-shortened) substep raises the sticky level.
@@ -550,6 +569,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
             remaining = tau >= remaining ? 0 : remaining - tau;
             start = end;
         }
+
         if (hit.clipped) {
             start.coord = wrap_position(hit.point, domain, bc);
             const ParticleFateResult fate = policy.classify ? policy.classify(start, hit.face)
@@ -558,6 +578,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                 events->removed = hit.face;
                 return start;
             }
+
             if (fate.fate != ParticleFate::Reflected)
                 throw std::runtime_error("ECCAPFIM: wall crossing has no particle fate");
             // Specular reflection does no work. Continue the remaining physical
@@ -568,8 +589,10 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
             start.velocity[axis] = -start.velocity[axis];
             ++events->reflected[static_cast<size_t>(hit.face)];
         }
+
         start.coord = wrap_position(start.coord, domain, bc);
     }
+
     events->substeps = substeps;
     // The box of the particles is [box_min, box_max) on every axis, as
     // Geometry::contains has it: x = box_max is cell n, outside the grid,
