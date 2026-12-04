@@ -58,7 +58,8 @@ SimulationEccapfim::Vector SimulationEccapfim::coupled_residual(const Vector& st
 
     // F_E = E_h - E^n + dt/2 (J - curl_B B_h),
     // F_B = B_h - B^n + dt/2 curl_E E_h.
-    // `fieldJ` holds the current of the particle iterate.
+    // `fieldJ` already contains the kinetic current and curl(M) for the
+    // drift-kinetic backend.
     Field3d residual_e = fieldEp - fieldE + (0.5 * dt_) * (fieldJ - (maxwell.curlB * fieldBHalf));
     Field3d residual_b = fieldBHalf - fieldB + (0.5 * dt_) * (maxwell.curlE * fieldEp);
     algorithmsECCAPFIM::copy_periodic_nodes(residual_e, domain, &bc_handler);
