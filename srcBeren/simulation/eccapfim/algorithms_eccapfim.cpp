@@ -526,33 +526,34 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     }
                 }
 
-                if (converged && !hit.clipped && wall_time_high > 0 && domain.geom.use_cylinder &&
-                    policy.clips(Face::CYLINDER)) {
-                    // A grazing orbit at the curved wall can end just inside it while
-                    // the next longer trial crosses it far from its end: bisection
-                    // never brings the end to the wall. Once the bracket is within
-                    // the orbit tolerance, the interior end within that tolerance
-                    // of the wall is put on it radially, as the flat faces snap.
+                if (converged && !hit.clipped && wall_time_high > 0) {
                     const double position_tolerance = tolerance * (1 + end.coord.length());
                     const double bracket = (wall_time_high - tau) * (0.5 * (start.velocity + end.velocity)).length();
-                    const Vector3R& center = domain.geom.cyl_center;
-                    const double dx = end.coord.x() - center.x();
-                    const double dy = end.coord.y() - center.y();
-                    const double radius = std::hypot(dx, dy);
-
-                    if (bracket <= position_tolerance && radius > 0 &&
-                        domain.geom.cyl_radius - radius <= position_tolerance) {
-                        end.coord.x() = center.x() + dx * (domain.geom.cyl_radius / radius);
-                        end.coord.y() = center.y() + dy * (domain.geom.cyl_radius / radius);
-                        hit = {true, Face::CYLINDER, 1.0, end.coord};
+                    if (bracket > position_tolerance) {
+                        wall_time_low = tau;
+                        tau = wall_time_low + 0.5 * (wall_time_high - wall_time_low);
+                        converged = false;
+                        continue;
                     }
-                }
 
-                if (converged && !hit.clipped && wall_time_high > 0) {
-                    wall_time_low = tau;
-                    tau = wall_time_low + 0.5 * (wall_time_high - wall_time_low);
-                    converged = false;
-                    continue;
+                    // The bracket is within the orbit tolerance, yet the interior
+                    // end is not on the wall: the implicit orbit jumps across it
+                    // (a grazing orbit at the curved wall, or a gyrating orbit at
+                    // a plate whose longer trials leave through the face near the
+                    // start). An end within the tolerance of the cylinder is put
+                    // on it radially, as the flat faces snap; any other interior
+                    // orbit is kept as a substep and the next one starts from it.
+                    if (domain.geom.use_cylinder && policy.clips(Face::CYLINDER)) {
+                        const Vector3R& center = domain.geom.cyl_center;
+                        const double dx = end.coord.x() - center.x();
+                        const double dy = end.coord.y() - center.y();
+                        const double radius = std::hypot(dx, dy);
+                        if (radius > 0 && domain.geom.cyl_radius - radius <= position_tolerance) {
+                            end.coord.x() = center.x() + dx * (domain.geom.cyl_radius / radius);
+                            end.coord.y() = center.y() + dy * (domain.geom.cyl_radius / radius);
+                            hit = {true, Face::CYLINDER, 1.0, end.coord};
+                        }
+                    }
                 }
 
                 if (converged)
