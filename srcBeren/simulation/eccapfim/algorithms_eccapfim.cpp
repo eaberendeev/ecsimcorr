@@ -133,7 +133,7 @@ bool orbit_within_limit(const Vector3R& start, const Vector3R& end, const Domain
 // crosses a half-integer plane, with 0 and 1, sorted. The buffer is kept per
 // thread: a particle loop allocates nothing.
 const std::vector<double>& orbit_cuts(const Vector3R& start, const Vector3R& end) {
-    std::vector<double> cuts{0.0, 1.0};
+    thread_local std::vector<double> cuts{0.0, 1.0};
     for (int d = 0; d < 3; ++d) {
         const double lo = std::min(start[d], end[d]);
         const double hi = std::max(start[d], end[d]);
@@ -151,7 +151,6 @@ const std::vector<double>& orbit_cuts(const Vector3R& start, const Vector3R& end
 }
 
 Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentBuffer<3>& weights) {
-    RECORD_TIMER;
     const Vector3R midpoint = 0.5 * (start + end);
     Vector3I center;
     for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(midpoint[d] + 0.5));
@@ -202,7 +201,6 @@ Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentB
 
 Vector3R gather_magnetic(const Field3d& field, const Vector3R& coord, const Domain& domain,
                          const BoundaryConditionHandler* bc) {
-    RECORD_TIMER;
     const Vector3R r = domain.to_cell_coordinates(coord);
     Vector3R result{0, 0, 0};
     for (int c = 0; c < 3; ++c) {
@@ -252,7 +250,6 @@ Vector3R gather_magnetic_point(const Field3d& magnetic, const Vector3R& position
 
 OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const Vector3R& start, const Vector3R& end,
                          const Domain& domain, const BoundaryConditionHandler* bc) {
-    RECORD_TIMER;
     OrbitFields result;
     const Vector3R a = domain.to_cell_coordinates(start);
     const Vector3R b = domain.to_cell_coordinates(end);
@@ -343,7 +340,6 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                           double charge_mass, double charge_weight, double dt, const Domain& domain, double tolerance,
                           int max_iterations, const BoundaryConditionHandler* bc, const PathPolicy& policy,
                           OrbitBoundaryEvents* events, const Particle* guess) {
-    RECORD_TIMER;
     assert(dt > 0 && std::isfinite(dt) && tolerance > 0 && std::isfinite(tolerance) && max_iterations >= 1);
     assert(std::isfinite(initial.coord.sum()) && std::isfinite(initial.velocity.sum()) &&
            "contains vectors with infinite values");
@@ -438,7 +434,6 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
 
                 OrbitAnderson acceleration;
                 for (int it = 0; it < max_iterations; ++it) {
-                    timer::FlatTimer timerIt("single it");
                     // Trial orbits can cross a wall. Gather only up to that wall;
                     // shorten tau below and solve the Lorentz equation again.
                     shape_particle_path(start.coord, end.coord, domain, policy, clipped);
@@ -542,6 +537,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
 
                 if (converged)
                     break;
+
                 hit = {};
                 // A failed Lorentz solve changes the trial substep itself;
                 // previous wall-time bounds no longer define this search.
