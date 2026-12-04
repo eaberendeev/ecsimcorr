@@ -198,9 +198,13 @@ class SimulationEccapfim : public Simulation {
     // deposition and not stored. Defined in eccapfim_mass_deposit.h.
     template <typename Points, typename Point, typename Response>
     void deposit_mass_source(int cells, const Points& points, const Point& point, const Response& response);
-    // Adds W T W^T for a particle at `position`: W_c are the point weights of
-    // E_c on the Yee grid (S1 along c, S2 across c), as in the orbit kernels.
-    void deposit_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response);
+    // Adds W T W^T of the points grouped by grid cell (begin: prefix sum over
+    // the cells, entries: (marker cell, index)) cell by cell: W_c are the point
+    // weights of E_c on the Yee grid, S1 along c and S2 (Across = 3, as in the
+    // orbit kernels) or S1 (Across = 2, mass_matrix_shape "linear") across c.
+    template <int Across, typename Point, typename Response>
+    void deposit_mass_cells(const std::vector<int64_t>& begin, std::vector<std::pair<int, int>>& entries,
+                            const Point& point, const Response& response);
     // Physical cell of a response point, x-major.
     int mass_cell(const Vector3R& position) const;
     // Physical cells grouped by color: cells of one color are at least four
@@ -224,8 +228,11 @@ class SimulationEccapfim : public Simulation {
     bool mass_matrix_every_iteration_ = false;
     bool mass_matrix_check_ = false;
     double mass_matrix_check_epsilon_ = 1e-7;   // relative difference step of the check
-    bool mass_matrix_at_end_ = false;           // xpic: latest end position; default: orbit midpoint
-    bool mass_matrix_lu_ = false;               // sparse LU instead of GMRES
+    // mass_matrix_shape "linear": S1 instead of S2 across the components, a
+    // narrower preconditioner than the orbit weights ("orbit", default).
+    bool mass_matrix_linear_ = false;
+    bool mass_matrix_at_end_ = false;   // xpic: latest end position; default: orbit midpoint
+    bool mass_matrix_lu_ = false;       // sparse LU instead of GMRES
     std::string mass_preconditioner_name_ = "auto";
     YeeStencilMatrix::Preconditioner mass_preconditioner_kind_ = YeeStencilMatrix::Preconditioner::BlockJacobi;
     double mass_matrix_tolerance_ = 1e-2;
