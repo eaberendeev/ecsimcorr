@@ -122,6 +122,22 @@ class OrbitAnderson {
     int count_ = 0;
 };
 
+struct PrecomputedIndices {
+    PrecomputedIndices(const Vector3I& first, const Domain& domain, const BoundaryConditionHandler* bc) {
+        for (int d = 0; d < 3; ++d) {
+            for (int n = 0; n < 3; ++n) {
+                ixs[d][n] = node_owner(first[d] + n, d, domain, bc);
+            }
+        }
+    }
+
+    int operator()(int i, int j) const {
+        return ixs[i][j];
+    }
+
+    int ixs[3][3];
+};
+
 // Longest orbit, in cells per axis, that orbit_cuts splits. Longer trial
 // orbits come only from a diverging iteration and are rejected before.
 constexpr double kMaxOrbitCells = 1e5;
@@ -218,12 +234,7 @@ Vector3R gather_magnetic(const Field3d& field, const Vector3R& coord, const Doma
         }
 
         const Stencil3D<3> shape = make_stencil_at<Shape2, 3>(shifted, center - Vector3I::Constant(1));
-        int idx[3][3];
-        for (int d = 0; d < 3; ++d) {
-            for (int n = 0; n < 3; ++n) {
-                idx[d][n] = node_owner(shape.origin[d] + n, d, domain, bc);
-            }
-        }
+        const PrecomputedIndices ixs(shape.origin, domain, bc);
 
         double sum = 0.0;
         for (int i = 0; i < 3; ++i) {
@@ -231,7 +242,7 @@ Vector3R gather_magnetic(const Field3d& field, const Vector3R& coord, const Doma
                 const double w_xy = shape(i, Axis::X) * shape(j, Axis::Y);
                 for (int k = 0; k < 3; ++k) {
                     const double w_xyz = w_xy * shape(k, Axis::Z);
-                    sum += w_xyz * field(idx[0][i], idx[1][j], idx[2][k], c);
+                    sum += w_xyz * field(ixs(0, i), ixs(1, j), ixs(2, k), c);
                 }
             }
         }
@@ -268,20 +279,13 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
         const Vector3I first = fill_orbit_weights(r0, rn, weights);
         const double fraction = cuts[s] - cuts[s - 1];
 
-        int ixs[3];
-        int iys[3];
-        int izs[3];
-        for (int i = 0; i < 3; ++i) {
-            ixs[i] = node_owner(first.x() + i, X, domain, bc);
-            iys[i] = node_owner(first.y() + i, Y, domain, bc);
-            izs[i] = node_owner(first.z() + i, Z, domain, bc);
-        }
+        const PrecomputedIndices ixs(first, domain, bc);
 
         double sums[3]{};
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
                 for (int k = 0; k < 3; ++k) {
-                    const double* e = &electric(ixs[i], iys[j], izs[k], 0);
+                    const double* e = &electric(ixs(0, i), ixs(1, j), ixs(2, k), 0);
                     if (i < 2)
                         sums[0] += weights(i, j, k, 0) * e[0];
                     if (j < 2)
@@ -315,20 +319,13 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
         const Vector3I first = fill_orbit_weights(r0, rn, weights);
         const Vector3R value = (charge_weight * (cuts[s] - cuts[s - 1])) * velocity;
 
-        int ixs[3];
-        int iys[3];
-        int izs[3];
-        for (int i = 0; i < 3; ++i) {
-            ixs[i] = node_owner(first.x() + i, X, domain, bc);
-            iys[i] = node_owner(first.y() + i, Y, domain, bc);
-            izs[i] = node_owner(first.z() + i, Z, domain, bc);
-        }
+        const PrecomputedIndices ixs(first, domain, bc);
 
-        for (int n = 0; n < 3; ++n) {
-            for (int m = 0; m < 3; ++m) {
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
                 for (int k = 0; k < 3; ++k) {
                     for (int c = 0; c < 3; ++c) {
-                        current(ixs[n], iys[m], izs[k], c) += value[c] * weights(n, m, k, c);
+                        current(ixs(0, i), ixs(1, j), ixs(2, k), c) += value[c] * weights(i, j, k, c);
                     }
                 }
             }
@@ -342,14 +339,15 @@ void deposit_charge(Field3d& density, const Vector3R& position, double charge_we
     Vector3I center;
     for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(r[d] + 0.5));
     const Stencil3D<3> shape = make_stencil_at<Shape2, 3>(r, center - Vector3I::Constant(1));
+
+    const PrecomputedIndices ixs(shape.origin, domain, bc);
+
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j)
             for (int k = 0; k < 3; ++k) {
-                const Vector3I index = shape.origin + Vector3I(i, j, k);
                 const double value = charge_weight * shape(i, Axis::X) * shape(j, Axis::Y) * shape(k, Axis::Z);
 #pragma omp atomic update
-                density(node_owner(index.x(), 0, domain, bc), node_owner(index.y(), 1, domain, bc),
-                        node_owner(index.z(), 2, domain, bc), 0) += value;
+                density(ixs(0, i), ixs(1, j), ixs(2, k), 0) += value;
             }
 }
 
