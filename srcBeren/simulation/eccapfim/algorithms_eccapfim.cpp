@@ -228,9 +228,10 @@ Vector3R gather_magnetic(const Field3d& field, const Vector3R& coord, const Doma
         double sum = 0.0;
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
+                const double w_xy = shape(i, Axis::X) * shape(j, Axis::Y);
                 for (int k = 0; k < 3; ++k) {
-                    const double w = shape(i, Axis::X) * shape(j, Axis::Y) * shape(k, Axis::Z);
-                    sum += w * field(idx[0][i], idx[1][j], idx[2][k], c);
+                    const double w_xyz = w_xy * shape(k, Axis::Z);
+                    sum += w_xyz * field(idx[0][i], idx[1][j], idx[2][k], c);
                 }
             }
         }
@@ -258,7 +259,7 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
     OrbitFields result;
     const Vector3R a = domain.to_cell_coordinates(start);
     const Vector3R b = domain.to_cell_coordinates(end);
-    const std::vector<double> cuts = orbit_cuts(a, b);
+    const std::vector<double>& cuts = orbit_cuts(a, b);
 
     CurrentBuffer<3> weights;
 
@@ -276,14 +277,25 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
             izs[i] = node_owner(first.z() + i, Z, domain, bc);
         }
 
-        for (int n = 0; n < 3; ++n) {
-            for (int m = 0; m < 3; ++m) {
+        double sums[3]{};
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
                 for (int k = 0; k < 3; ++k) {
-                    for (int c = 0; c < 3; ++c)
-                        result.electric[c] += fraction * weights(n, m, k, c) * electric(ixs[n], iys[m], izs[k], c);
+                    const double* e = &electric(ixs[i], iys[j], izs[k], 0);
+                    if (i < 2)
+                        sums[0] += weights(i, j, k, 0) * e[0];
+                    if (j < 2)
+                        sums[1] += weights(i, j, k, 1) * e[1];
+                    if (k < 2)
+                        sums[2] += weights(i, j, k, 2) * e[2];
                 }
             }
         }
+
+        for (int i = 0; i < 3; ++i) {
+            result.electric[i] += fraction * sums[i];
+        }
+
         const double t = 0.5 * (cuts[s] + cuts[s - 1]);
         result.magnetic += fraction * gather_magnetic(magnetic, start + t * (end - start), domain, bc);
     }
@@ -294,7 +306,7 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
                    double charge_weight, const Domain& domain, const BoundaryConditionHandler* bc) {
     const Vector3R a = domain.to_cell_coordinates(start);
     const Vector3R b = domain.to_cell_coordinates(end);
-    const std::vector<double> cuts = orbit_cuts(a, b);
+    const std::vector<double>& cuts = orbit_cuts(a, b);
     CurrentBuffer<3> weights;
 
     for (size_t s = 1; s < cuts.size(); ++s) {
@@ -346,8 +358,9 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                           int max_iterations, const BoundaryConditionHandler* bc, const PathPolicy& policy,
                           OrbitBoundaryEvents* events, const Particle* guess) {
     assert(dt > 0 && std::isfinite(dt) && tolerance > 0 && std::isfinite(tolerance) && max_iterations >= 1);
-    assert(std::isfinite(initial.coord.sum()) && std::isfinite(initial.velocity.sum()) &&
-           "contains vectors with infinite values");
+    for (int d = 0; d < 3; ++d)
+        if (!std::isfinite(initial.coord[d]) || !std::isfinite(initial.velocity[d]))
+            throw std::runtime_error("ECCAPFIM: nonfinite initial particle");
 
     OrbitBoundaryEvents local_events;
     if (!events)
