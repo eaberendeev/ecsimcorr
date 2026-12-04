@@ -17,15 +17,11 @@ struct Stencil3D {
     }
 
     double& operator()(int local, Axis axis) {
-        assert(local >= 0 && local < N);
-        assert(static_cast<int>(axis) >= 0 && static_cast<int>(axis) < 3);
-        return weights[static_cast<int>(axis) * N + local];
+        return this->operator()(local, static_cast<int>(axis));
     }
 
     const double& operator()(int local, Axis axis) const {
-        assert(local >= 0 && local < N);
-        assert(static_cast<int>(axis) >= 0 && static_cast<int>(axis) < 3);
-        return weights[static_cast<int>(axis) * N + local];
+        return this->operator()(local, static_cast<int>(axis));
     }
 
     double& operator()(int local, int axis) {
