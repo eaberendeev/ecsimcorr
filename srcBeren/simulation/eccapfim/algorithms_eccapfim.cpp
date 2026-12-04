@@ -80,7 +80,8 @@ class OrbitAnderson {
         const Vector3R f = g - x;
         Vector3R result = g;
         if (count_ == 1) {
-            const Vector3R dF = f - f_[0], dG = g - g_[0];
+            const Vector3R dF = f - f_[0];
+            const Vector3R dG = g - g_[0];
             const double denominator = dF.dot(dF);
             if (denominator > 1e-300)
                 result = g - (dF.dot(f) / denominator) * dG;
@@ -102,8 +103,10 @@ class OrbitAnderson {
                 result = g - (b0 / a00) * (g - g_[0]);
             }
         }
+
         if (!std::isfinite(result.x()) || !std::isfinite(result.y()) || !std::isfinite(result.z()))
             result = g;
+
         // Keep the newest pair first.
         f_[1] = f_[0];
         g_[1] = g_[0];
@@ -114,7 +117,8 @@ class OrbitAnderson {
     }
 
    private:
-    Vector3R f_[2], g_[2];
+    Vector3R f_[2];
+    Vector3R g_[2];
     int count_ = 0;
 };
 
@@ -133,7 +137,8 @@ bool orbit_within_limit(const Vector3R& start, const Vector3R& end, const Domain
 // crosses a half-integer plane, with 0 and 1, sorted. The buffer is kept per
 // thread: a particle loop allocates nothing.
 const std::vector<double>& orbit_cuts(const Vector3R& start, const Vector3R& end) {
-    thread_local std::vector<double> cuts{0.0, 1.0};
+    thread_local std::vector<double> cuts;
+    cuts.assign({0.0, 1.0});
     for (int d = 0; d < 3; ++d) {
         const double lo = std::min(start[d], end[d]);
         const double hi = std::max(start[d], end[d]);
