@@ -22,7 +22,7 @@ step, with its allocations, out of the profile.
 | Option | Values | Default |
 |---|---|---|
 | `-type` | `dense`, `sparse`, `mixed`, `cylinder`, `cylinder-sparse`, `mirror` | `dense` |
-| `-scheme` | `ecsim`, `ecsim_corr`, `symplectic`, `eccapfim` | `ecsim_corr` |
+| `-scheme` | `ecsim`, `ecsim_corr`, `symplectic`, `eccapfim`, `drift_kinetic`, `hybrid_kinetic` | `ecsim_corr` |
 | `-collisions` | 1: Coulomb e–e, i–i, e–i, ln Λ = 15 | 0 |
 | `-neutrals` | 1: add neutral hydrogen with the same PPC | 0 |
 | `-ionization` | 1: electron impact ionization of H, `physical_only` (adds neutrals) | 0 |
@@ -40,7 +40,9 @@ The fully implicit schemes run without collisions and neutrals, with the
 solver settings of the production mirror runs (`docs/eccapfim.md`): coupled
 E, B solve, mass-matrix preconditioner, Anderson, `inexact_orbits` 0.1,
 `coupled_rtol` 1e-6; an unconverged step stops the run (no `accept_rtol`),
-so timings compare solves of the same accuracy. `eccapfim` takes every type.
+so timings compare solves of the same accuracy. `eccapfim` takes every type;
+`drift_kinetic` (all species guiding centres) and `hybrid_kinetic`
+(guiding-centre electrons, kinetic ions) need the field of `mirror`.
 
 ## Machine classes
 
@@ -92,9 +94,10 @@ n0 = 10¹³ cm⁻³, ion mass 100, `sigma` 5 for both species, coils at z = L/4
 and 3L/4 with radius 0.6 of the smaller transverse size (the current scales
 with the radius), plasma column of radius 0.2 of that size and length L/3
 in the middle. It ignores the machine grid: use `-cells` for a larger trap and
-`-threads` for the thread count. The profile tree splits a step into
-`solve_fields_anderson`, `coupled_residual` (particle pushes),
-`apply_right_preconditioner` (mass-matrix GMRES) and
+`-threads` for the thread count. On stark (EPYC 7773X, 32 threads) the hybrid
+run with 64 PPC and dt = 20 took about 20 s per step; the profile tree splits a step into
+`solve_fields_anderson`, `coupled_residual` (particle and guiding-centre
+pushes), `apply_right_preconditioner` (mass-matrix GMRES) and
 `rebuild_mass_matrix`.
 
 Start with `sparse`, then `mixed`, then `dense`. Repeat each run at least
