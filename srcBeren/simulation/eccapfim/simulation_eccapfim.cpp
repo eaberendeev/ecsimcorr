@@ -116,6 +116,10 @@ void SimulationEccapfim::init() {
         throw std::invalid_argument("Eccapfim.mass_matrix_point must be orbit_midpoint or orbit_end");
     mass_matrix_at_end_ = mass_point == "orbit_end";
     mass_matrix_samples_ = mass_matrix_at_end_ ? 1 : cfg.value("mass_matrix_samples", 1);
+    const std::string mass_shape = cfg.value("mass_matrix_shape", std::string("orbit"));
+    if (mass_shape != "orbit" && mass_shape != "linear")
+        throw std::invalid_argument("Eccapfim.mass_matrix_shape must be orbit or linear");
+    mass_matrix_linear_ = mass_shape == "linear";
     if (mass_matrix_samples_ < 1)
         throw std::invalid_argument("Eccapfim.mass_matrix_samples must be >= 1");
     const std::string mass_solver = cfg.value("mass_matrix_solver", std::string("gmres"));

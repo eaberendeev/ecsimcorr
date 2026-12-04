@@ -9,96 +9,9 @@
 #include <vector>
 
 #include "algorithms_eccapfim.h"
-#include "coupling/shape.h"
 #include "eccapfim_mass_deposit.h"
 #include "runtime/profiler.h"
 #include "simulation_eccapfim.h"
-
-namespace {
-// Point weights of the Yee electric field in grid units r. Along axis a the
-// component E_a lives on the half-integer nodes, with linear S1 on two of
-// them; the other components live on the integer nodes, with quadratic S2 on
-// three. The weight of E_c at the node first<c>(a) + n_a is the product over
-// the axes of weight<c>(a, n_a).
-struct ElectricWeights {
-    int along_first[3];
-    int across_first[3];
-    double along[3][2];
-    double across[3][3];
-
-    explicit ElectricWeights(const Vector3R& r) {
-        for (int a = 0; a < 3; ++a) {
-            along_first[a] = static_cast<int>(std::floor(r[a] - 0.5));
-            for (int n = 0; n < 2; ++n) along[a][n] = Shape(r[a] - (along_first[a] + n + 0.5));
-            across_first[a] = static_cast<int>(std::floor(r[a] + 0.5)) - 1;
-            for (int n = 0; n < 3; ++n) across[a][n] = Shape2(r[a] - (across_first[a] + n));
-        }
-    }
-
-    template <int C>
-    static constexpr int width(int a) {
-        return a == C ? 2 : 3;
-    }
-
-    template <int C>
-    int first(int a) const {
-        return a == C ? along_first[a] : across_first[a];
-    }
-
-    template <int C>
-    double weight(int a, int n) const {
-        return a == C ? along[a][n] : across[a][n];
-    }
-};
-
-// Adds t W_C2 to the row `row` of E_C1 at `node`, as contiguous runs along z.
-template <int C1, int C2>
-void add_row_block(YeeStencilMatrix& matrix, int row, const int node[3], const ElectricWeights& w, double t) {
-    for (int i = 0; i < ElectricWeights::width<C2>(0); ++i)
-        for (int j = 0; j < ElectricWeights::width<C2>(1); ++j) {
-            double* run = matrix.slot_run(row, C1, C2, w.first<C2>(0) + i - node[0], w.first<C2>(1) + j - node[1],
-                                          w.first<C2>(2) - node[2], ElectricWeights::width<C2>(2));
-            const double txy = t * w.weight<C2>(0, i) * w.weight<C2>(1, j);
-            for (int k = 0; k < ElectricWeights::width<C2>(2); ++k) run[k] += txy * w.weight<C2>(2, k);
-        }
-}
-
-// Adds the rows of E_C1: row node weight times (T_C1,c2 W_c2) for c2 = x, y, z.
-// `row_of(node, C1)` is the matrix row of E_C1 at `node`, or -1 if it has no
-// plasma response.
-template <int C1, typename RowOf>
-void add_component_rows(YeeStencilMatrix& matrix, const RowOf& row_of, const ElectricWeights& w,
-                        const Eigen::Matrix3d& response) {
-    for (int i = 0; i < ElectricWeights::width<C1>(0); ++i)
-        for (int j = 0; j < ElectricWeights::width<C1>(1); ++j)
-            for (int k = 0; k < ElectricWeights::width<C1>(2); ++k) {
-                const int node[3] = {w.first<C1>(0) + i, w.first<C1>(1) + j, w.first<C1>(2) + k};
-                const int row = row_of(node, C1);
-                if (row < 0)
-                    continue;
-                const double row_weight = w.weight<C1>(0, i) * w.weight<C1>(1, j) * w.weight<C1>(2, k);
-                add_row_block<C1, 0>(matrix, row, node, w, row_weight * response(C1, 0));
-                add_row_block<C1, 1>(matrix, row, node, w, row_weight * response(C1, 1));
-                add_row_block<C1, 2>(matrix, row, node, w, row_weight * response(C1, 2));
-            }
-}
-}   // namespace
-
-// Adds W T W^T of one particle. Rows lie on nodes cell-1 .. cell+2 of the
-// particle cell, so particles of cells four apart never share a row.
-void SimulationEccapfim::deposit_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response) {
-    const ElectricWeights w(domain.to_cell_coordinates(position));
-    // A node behind a wall (the S2 weights of a particle next to it reach
-    // there) has no row; a Dirichlet row keeps the identity of the Maxwell
-    // operator.
-    const auto row_of = [&](const int node[3], int component) {
-        const int row = reduced_dof(node[0] + GHOST_CELLS, node[1] + GHOST_CELLS, node[2] + GHOST_CELLS, component);
-        return row >= 0 && electric_free_[row] != 0 ? row : -1;
-    };
-    add_component_rows<0>(stencil_operator_, row_of, w, response);
-    add_component_rows<1>(stencil_operator_, row_of, w, response);
-    add_component_rows<2>(stencil_operator_, row_of, w, response);
-}
 
 void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
