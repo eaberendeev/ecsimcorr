@@ -107,6 +107,8 @@ void SimulationEcsimCorr::refine_predicted_field() {
 SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::push_velocities_and_solve_endpoint_field() {
     SecondHalfStepResults second_half_step = advance_velocities_and_deposit_second_half_current();
     collect_current(fieldJe);
+    if (emission_current_.capacity() != 0)
+        fieldJe += emission_current_;
     solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
     return second_half_step;
@@ -195,12 +197,29 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 
     if (check_continuity) {
         const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
-        continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
+        // rho^n already holds the secondaries the birth current brings in.
+        const Field3d particle_current = emission_current_.capacity() != 0 ? fieldJe - emission_current_ : fieldJe;
+        continuity_ = measure_charge_continuity(*charge_before, charge_after, particle_current, maxwell.divE, dt);
     }
 
     // Secondaries did not contribute to this step's current/response.
     // Make them visible to endpoint diagnostics and the next step.
+    deposit_emission_current();
     bc_handler.flush_species(species);
+}
+
+// The endpoint solve of the step that emits does not see the secondaries;
+// their birth current enters the next one, so div E catches up one step later.
+void SimulationEcsimCorr::deposit_emission_current() {
+    RECORD_TIMER;
+    Field3d current(domain.size(), 3);
+    current.setZero();
+    if (!deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current)) {
+        emission_current_ = Field3d();
+        return;
+    }
+    bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+    emission_current_ = std::move(current);
 }
 
 void SimulationEcsimCorr::prepare_diagnostic_currents() {

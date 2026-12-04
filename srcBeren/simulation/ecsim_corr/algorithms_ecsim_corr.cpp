@@ -1,8 +1,10 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "coupling/esirkepov.h"
 #include "diagnostics/Diagnostic.h"
 #include "fields/solverSLE.h"
+#include "particles/particle_path.h"
 #include "runtime/log_macros.h"
 #include "simulation_ecsim_corr.h"
 
@@ -74,4 +76,63 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
                                                                     solution, solution);
     field_system.prolong(solution, rhs, En);
     LOG_STEP("  corr solver error=" << err << "\n");
+}
+
+namespace {
+
+// End of the absorbed path of a particle that left through the wall at birth;
+// false when birth is not on a wall face.
+bool wall_birth_path_start(const Vector3R& birth, const Domain& domain, double support_radius, Vector3R& start) {
+    const Vector3R& box_min = domain.geom.box_min;
+    const Vector3R& box_max = domain.geom.box_max;
+    const double tolerance = 1e-9 * domain.cell_size().abs_max();
+    constexpr std::array<Face, 3> lower{Face::XMIN, Face::YMIN, Face::ZMIN};
+    constexpr std::array<Face, 3> upper{Face::XMAX, Face::YMAX, Face::ZMAX};
+    start = birth;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (std::abs(birth[axis] - box_min[axis]) <= tolerance) {
+            extend_absorbed_path_end(lower[axis], domain, start);
+            return true;
+        }
+        if (std::abs(birth[axis] - box_max[axis]) <= tolerance) {
+            extend_absorbed_path_end(upper[axis], domain, start);
+            return true;
+        }
+    }
+    if (!domain.geom.use_cylinder)
+        return false;
+    const Vector3R& center = domain.geom.cyl_center;
+    if (std::abs(std::hypot(birth.x() - center.x(), birth.y() - center.y()) - domain.geom.cyl_radius) > tolerance)
+        return false;
+    start = cylinder_absorbed_path_end(domain, birth, support_radius);
+    return true;
+}
+
+}   // namespace
+
+bool deposit_wall_birth_current(const std::unordered_map<std::string, std::vector<Particle>>& secondaries,
+                                const std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& species,
+                                const Domain& domain, double dt, Field3d& fieldJ) {
+    RECORD_TIMER;
+    constexpr ShapeFunction shape = ShapeKernel<SHAPE_CH>::weight;
+    constexpr int SMAX = 4;
+    bool deposited = false;
+    for (const std::pair<const std::string, std::vector<Particle>>& entry : secondaries) {
+        const ParticlesArray& sp = *species.at(entry.first);
+        const Vector3R q = (sp.charge() * sp.mpw() / (6 * dt)) * domain.cell_size();
+        for (const Particle& particle : entry.second) {
+            Vector3R start;
+            if (!wall_birth_path_start(particle.coord, domain, shape_support_radius<shape>(), start))
+                continue;
+            deposited = true;
+            deposit_absorption_tail<shape, SMAX>(start, particle.coord, domain,
+                                                 [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
+                                                     CurrentBuffer<SMAX> buffer;
+                                                     buffer.zero();
+                                                     decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
+                                                     flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
+                                                 });
+        }
+    }
+    return deposited;
 }

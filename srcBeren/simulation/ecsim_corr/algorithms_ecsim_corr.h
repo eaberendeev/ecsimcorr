@@ -1,5 +1,10 @@
 #pragma once
 
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include "coupling/current.h"
 #include "coupling/gather.h"
 #include "particles/boris_pusher.h"
@@ -85,3 +90,13 @@ inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, co
     update_v_move_and_calc_current_impl<ShapeKernel<ST>::weight, ShapeKernel<ST>::deposit_half_width>(
         sp, fieldE, fieldB, dt, half_dt, fieldJ, predictor_power, policy);
 }
+
+// Current of the secondaries born on a wall (SecondaryEmissionModel with
+// "position": "wall"): each one is an absorbed particle run backwards, from the
+// end of the absorbed path beyond the face to its birth point, so the charge
+// the wall took leaves it again. Normalized by dt like the averaged Corr
+// current. Secondaries born off the wall carry no current. Returns false and
+// leaves fieldJ untouched when no secondary is on a wall.
+bool deposit_wall_birth_current(const std::unordered_map<std::string, std::vector<Particle>>& secondaries,
+                                const std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& species,
+                                const Domain& domain, double dt, Field3d& fieldJ);

@@ -209,6 +209,11 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
         return pathPolicy_;
     }
 
+    // Secondaries waiting for flush_species, by product species.
+    const std::unordered_map<std::string, std::vector<Particle>>& pending_secondaries() const {
+        return emitter.other_species_particles();
+    }
+
    private:
     // Pointees belong to conditions_; moving the handler preserves their addresses.
     std::vector<ParticleBoundaryCondition*> particle_conditions_;

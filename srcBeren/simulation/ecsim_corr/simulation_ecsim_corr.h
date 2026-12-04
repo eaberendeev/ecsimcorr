@@ -69,6 +69,11 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     SecondHalfStepResults push_velocities_and_solve_endpoint_field();
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
+    void deposit_emission_current();
+
+    // Birth current of the secondaries emitted on the walls in the previous
+    // step, added to this step's endpoint solve; empty when none was emitted.
+    Field3d emission_current_;
 };
 
 #endif
