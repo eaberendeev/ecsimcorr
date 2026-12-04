@@ -31,6 +31,7 @@ set(UNIT_TESTS
     field_solve
     symplectic_invariants
     halton_loading
+    eccapfim_kernels
     coulomb_invariants
     kernel_invariants
     particle_motion
