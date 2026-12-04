@@ -147,7 +147,7 @@ void YeeStencilMatrix::reset() {
 
 void YeeStencilMatrix::multiply(const Vector& x, Vector& y) const {
     y.resize(rows_);
-    spmv(compressed_, x, y);
+    spmv(partitioned_, x, y);
 }
 
 void YeeStencilMatrix::compress() {
@@ -199,6 +199,7 @@ void YeeStencilMatrix::factor(Preconditioner preconditioner) {
             "YeeStencilMatrix: circulant preconditioner needs periodic axes or conducting wall pairs");
     preconditioner_ = preconditioner;
     compress();
+    partitioned_ = ThreadPartitionedSparseMatrix<double>(compressed_);
     if (preconditioner != Preconditioner::Circulant)
         factor_block_jacobi();
     if (preconditioner != Preconditioner::BlockJacobi)
