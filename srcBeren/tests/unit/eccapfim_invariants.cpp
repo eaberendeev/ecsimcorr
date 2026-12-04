@@ -404,43 +404,87 @@ struct MassProbe : SimulationEccapfim {
     }
 };
 
-void mass_matrix_response() {
+// Particles of one cell in the same and in different halves of it (one dense
+// block per set of first nodes), and in other cells.
+std::unique_ptr<MassProbe> mass_probe(const std::string& shape) {
     nlohmann::json config = settings();
     config["NumCellsX"] = 8;
     config["NumCellsY"] = 8;
     config["NumCellsZ"] = 8;
     config["Dt"] = 1.0;
-    config["Eccapfim"] = {{"preconditioner", "mass_matrix"}, {"particle_tolerance", 1e-14}};
+    config["Eccapfim"] = {
+        {"preconditioner", "mass_matrix"}, {"particle_tolerance", 1e-14}, {"mass_matrix_shape", shape}};
     const nlohmann::json cfg =
         nlohmann::json{{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
     char name[] = "eccapfim_invariants";
     char* argv[] = {name};
-    MassProbe sim(config, cfg, 1, argv);
-    sim.init();
-    for (int p = 0; p < sim.fieldBInit.capacity(); p += 3) {
-        sim.fieldBInit[p] = 0.3;
-        sim.fieldBInit[p + 1] = -0.2;
-        sim.fieldBInit[p + 2] = 0.7;
+    std::unique_ptr<MassProbe> sim = std::make_unique<MassProbe>(config, cfg, 1, argv);
+    sim->init();
+    for (int p = 0; p < sim->fieldBInit.capacity(); p += 3) {
+        sim->fieldBInit[p] = 0.3;
+        sim->fieldBInit[p + 1] = -0.2;
+        sim->fieldBInit[p + 2] = 0.7;
     }
+    for (const Vector3R& r : {Vector3R(3.3, 4.1, 2.7), Vector3R(3.1, 4.4, 2.9), Vector3R(3.8, 4.6, 2.2),
+                              Vector3R(3.6, 4.2, 2.6), Vector3R(5.5, 1.2, 6.9), Vector3R(0.2, 7.7, 0.4)})
+        sim->species.at("Electrons")->add_particle(Particle(r, {0, 0, 0}));
+    sim->start();
+    return sim;
+}
 
-    sim.species.at("Electrons")->add_particle(Particle({3.3, 4.1, 2.7}, {0, 0, 0}));
-    sim.start();
+void mass_matrix_response() {
+    std::unique_ptr<MassProbe> probe = mass_probe("orbit");
+    MassProbe& sim = *probe;
     const Operator mass = sim.mass();
     Field3d electric(sim.domain.size(), 3);
-    electric.setZero();
-    const Eigen::VectorXd base = sim.current(electric);
     const double eps = 1e-6;
+    // Central difference: its O(eps^2) error leaves the roundoff.
+    const auto current = [&](int i, int j, int k, int c, double value) {
+        electric.setZero();
+        electric(i + GHOST_CELLS, j + GHOST_CELLS, k + GHOST_CELLS, c) = value;
+        algorithmsECCAPFIM::copy_periodic_nodes(electric, sim.domain);
+        return sim.current(electric);
+    };
     for (int c = 0; c < 3; ++c)
-        for (const Vector3I node : {Vector3I(3, 4, 3), Vector3I(2, 4, 3), Vector3I(4, 5, 2)}) {
-            electric.setZero();
-            electric(node.x() + GHOST_CELLS, node.y() + GHOST_CELLS, node.z() + GHOST_CELLS, c) = eps;
-            algorithmsECCAPFIM::copy_periodic_nodes(electric, sim.domain);
-            const Eigen::VectorXd response = ((0.5 * sim.dt_ / eps) * (sim.current(electric) - base)).eval();
-            const Eigen::VectorXd column = mass.col(sim.dof(node.x(), node.y(), node.z(), c));
-            check::near((response - column).norm(), 0, 1e-8 * std::max(1.0, response.norm()),
-                        "mass-matrix column equals the frozen-orbit current response");
-        }
+        for (int i = 0; i < 8; ++i)
+            for (int j = 0; j < 8; ++j)
+                for (int k = 0; k < 8; ++k) {
+                    const Eigen::VectorXd response =
+                        ((0.25 * sim.dt_ / eps) * (current(i, j, k, c, eps) - current(i, j, k, c, -eps))).eval();
+                    const Eigen::VectorXd column = mass.col(sim.dof(i, j, k, c));
+                    check::near((response - column).norm(), 0, 1e-8 * std::max(1.0, response.norm()),
+                                "mass-matrix column equals the frozen-orbit current response");
+                }
     sim.finalize();
+}
+
+// The linear preconditioner spreads the same 3x3 responses over fewer nodes:
+// the sums over the component blocks agree with the orbit weights.
+void linear_mass_matrix() {
+    std::unique_ptr<MassProbe> orbit = mass_probe("orbit");
+    std::unique_ptr<MassProbe> linear = mass_probe("linear");
+    const Operator orbit_mass = orbit->mass();
+    const Operator linear_mass = linear->mass();
+    // Component block sums and the count of nonzero entries.
+    const auto summarize = [](const Operator& mass, Eigen::Matrix3d& sum) {
+        sum.setZero();
+        int nonzero = 0;
+        for (int outer = 0; outer < mass.outerSize(); ++outer)
+            for (Operator::InnerIterator it(mass, outer); it; ++it) {
+                sum(it.row() % 3, it.col() % 3) += it.value();
+                nonzero += it.value() != 0.0;
+            }
+        return nonzero;
+    };
+    Eigen::Matrix3d orbit_sum;
+    Eigen::Matrix3d linear_sum;
+    const int orbit_nonzero = summarize(orbit_mass, orbit_sum);
+    const int linear_nonzero = summarize(linear_mass, linear_sum);
+    check::require(linear_nonzero < orbit_nonzero / 2, "linear mass matrix is narrower");
+    check::near((orbit_sum - linear_sum).norm(), 0, 1e-12 * orbit_sum.norm(), "component sums of the mass matrices");
+    check::require(orbit_sum.norm() > 0, "particles enter the mass matrix");
+    orbit->finalize();
+    linear->finalize();
 }
 
 // `cells`: grid size; one-cell axes (a column along z) have a trivial
@@ -672,6 +716,7 @@ int main() {
         check::scenario("ECCAPFIM cylinder, er0 and damping energy balance", cylinder_er0_damping_balance);
         cold_plasma();
         check::scenario("ECCAPFIM mass matrix equals frozen-orbit response", mass_matrix_response);
+        check::scenario("ECCAPFIM linear mass-matrix preconditioner", linear_mass_matrix);
         check::scenario("ECCAPFIM mass-matrix preconditioners", [] { mass_matrix_preconditioners(Vector3I(6, 5, 7)); });
         check::scenario("ECCAPFIM mass-matrix preconditioners on a 1 x 1 x 8 column",
                         [] { mass_matrix_preconditioners(Vector3I(1, 1, 8)); });

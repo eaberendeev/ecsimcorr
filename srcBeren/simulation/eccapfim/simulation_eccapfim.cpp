@@ -116,6 +116,10 @@ void SimulationEccapfim::init() {
         throw std::invalid_argument("Eccapfim.mass_matrix_point must be orbit_midpoint or orbit_end");
     mass_matrix_at_end_ = mass_point == "orbit_end";
     mass_matrix_samples_ = mass_matrix_at_end_ ? 1 : cfg.value("mass_matrix_samples", 1);
+    const std::string mass_shape = cfg.value("mass_matrix_shape", std::string("orbit"));
+    if (mass_shape != "orbit" && mass_shape != "linear")
+        throw std::invalid_argument("Eccapfim.mass_matrix_shape must be orbit or linear");
+    mass_matrix_linear_ = mass_shape == "linear";
     if (mass_matrix_samples_ < 1)
         throw std::invalid_argument("Eccapfim.mass_matrix_samples must be >= 1");
     const std::string mass_solver = cfg.value("mass_matrix_solver", std::string("gmres"));
@@ -988,25 +992,6 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
                       {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler,
                        diagnostic_density_shape(), extra_moment_sources()},
                       outputs_);
-    if (failure_dump_) {
-        for (const nlohmann::json& output :
-             system_config.value("diagnostics", nlohmann::json::object()).value("outputs", nlohmann::json::array())) {
-            const int interval = output.value("interval", 0);
-            if (output.value("type", std::string()) == "recovery" && interval > 0 && timestep % interval == 0) {
-                nlohmann::json checkpoint{{"step", timestep},
-                                          {"time", timestep * dt_},
-                                          {"dt", dt_},
-                                          {"phase", "accepted state after collisions"},
-                                          {"rng_state_saved", false}};
-                for (const Species::value_type& entry : species)
-                    checkpoint["particle_counts"][entry.first] = entry.second->get_total_num_of_particles();
-                std::ofstream file;
-                file.exceptions(std::ios::failbit | std::ios::badbit);
-                file.open("Recovery/checkpoint.json");
-                file << checkpoint.dump(2) << '\n';
-            }
-        }
-    }
 }
 
 void SimulationEccapfim::finalize() {
