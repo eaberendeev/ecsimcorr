@@ -13,58 +13,90 @@
 #include "runtime/profiler.h"
 #include "simulation_eccapfim.h"
 
+namespace {
+// Point weights of the Yee electric field in grid units r. Along axis a the
+// component E_a lives on the half-integer nodes, with linear S1 on two of
+// them; the other components live on the integer nodes, with quadratic S2 on
+// three. The weight of E_c at the node first<c>(a) + n_a is the product over
+// the axes of weight<c>(a, n_a).
+struct ElectricWeights {
+    int along_first[3];
+    int across_first[3];
+    double along[3][2];
+    double across[3][3];
+
+    explicit ElectricWeights(const Vector3R& r) {
+        for (int a = 0; a < 3; ++a) {
+            along_first[a] = static_cast<int>(std::floor(r[a] - 0.5));
+            for (int n = 0; n < 2; ++n) along[a][n] = Shape(r[a] - (along_first[a] + n + 0.5));
+            across_first[a] = static_cast<int>(std::floor(r[a] + 0.5)) - 1;
+            for (int n = 0; n < 3; ++n) across[a][n] = Shape2(r[a] - (across_first[a] + n));
+        }
+    }
+
+    template <int C>
+    static constexpr int width(int a) {
+        return a == C ? 2 : 3;
+    }
+
+    template <int C>
+    int first(int a) const {
+        return a == C ? along_first[a] : across_first[a];
+    }
+
+    template <int C>
+    double weight(int a, int n) const {
+        return a == C ? along[a][n] : across[a][n];
+    }
+};
+
+// Adds t W_C2 to the row `row` of E_C1 at `node`, as contiguous runs along z.
+template <int C1, int C2>
+void add_row_block(YeeStencilMatrix& matrix, int row, const int node[3], const ElectricWeights& w, double t) {
+    for (int i = 0; i < ElectricWeights::width<C2>(0); ++i)
+        for (int j = 0; j < ElectricWeights::width<C2>(1); ++j) {
+            double* run = matrix.slot_run(row, C1, C2, w.first<C2>(0) + i - node[0], w.first<C2>(1) + j - node[1],
+                                          w.first<C2>(2) - node[2]);
+            const double txy = t * w.weight<C2>(0, i) * w.weight<C2>(1, j);
+            for (int k = 0; k < ElectricWeights::width<C2>(2); ++k) run[k] += txy * w.weight<C2>(2, k);
+        }
+}
+
+// Adds the rows of E_C1: row node weight times (T_C1,c2 W_c2) for c2 = x, y, z.
+// `row_of(node, C1)` is the matrix row of E_C1 at `node`, or -1 if it has no
+// plasma response.
+template <int C1, typename RowOf>
+void add_component_rows(YeeStencilMatrix& matrix, const RowOf& row_of, const ElectricWeights& w,
+                        const Eigen::Matrix3d& response) {
+    for (int i = 0; i < ElectricWeights::width<C1>(0); ++i)
+        for (int j = 0; j < ElectricWeights::width<C1>(1); ++j)
+            for (int k = 0; k < ElectricWeights::width<C1>(2); ++k) {
+                const int node[3] = {w.first<C1>(0) + i, w.first<C1>(1) + j, w.first<C1>(2) + k};
+                const int row = row_of(node, C1);
+                if (row < 0)
+                    continue;
+                const double row_weight = w.weight<C1>(0, i) * w.weight<C1>(1, j) * w.weight<C1>(2, k);
+                add_row_block<C1, 0>(matrix, row, node, w, row_weight * response(C1, 0));
+                add_row_block<C1, 1>(matrix, row, node, w, row_weight * response(C1, 1));
+                add_row_block<C1, 2>(matrix, row, node, w, row_weight * response(C1, 2));
+            }
+}
+}   // namespace
+
 // Adds W T W^T of one particle. Rows lie on nodes cell-1 .. cell+2 of the
 // particle cell, so particles of cells four apart never share a row.
 void SimulationEccapfim::deposit_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response) {
-    // E_c at (i + 1/2, j, k) for c = x, and cyclic: linear weights along c on
-    // half-integer nodes and quadratic weights across c on integer nodes. The
-    // weight of E_c is the product w[c][0][i] w[c][1][j] w[c][2][k] on the
-    // nodes first[c] + (i, j, k).
-    const Vector3R r = domain.to_cell_coordinates(position);
-    int first[3][3];
-    int width[3][3];
-    double w[3][3][3] = {};
-
-    for (int c = 0; c < 3; ++c)
-        for (int a = 0; a < 3; ++a) {
-            if (a == c) {
-                first[c][a] = static_cast<int>(std::floor(r[a] - 0.5));
-                width[c][a] = 2;
-                for (int n = 0; n < 2; ++n) w[c][a][n] = Shape(r[a] - (first[c][a] + n + 0.5));
-            } else {
-                first[c][a] = static_cast<int>(std::floor(r[a] + 0.5)) - 1;
-                width[c][a] = 3;
-                for (int n = 0; n < 3; ++n) w[c][a][n] = Shape2(r[a] - (first[c][a] + n));
-            }
-        }
-
-    for (int c1 = 0; c1 < 3; ++c1)
-        for (int i = 0; i < width[c1][0]; ++i)
-            for (int j = 0; j < width[c1][1]; ++j)
-                for (int k = 0; k < width[c1][2]; ++k) {
-                    const double row_weight = w[c1][0][i] * w[c1][1][j] * w[c1][2][k];
-                    if (row_weight == 0.0)
-                        continue;
-                    const int node[3] = {first[c1][0] + i, first[c1][1] + j, first[c1][2] + k};
-                    const int row =
-                        reduced_dof(node[0] + GHOST_CELLS, node[1] + GHOST_CELLS, node[2] + GHOST_CELLS, c1);
-                    // Constrained rows keep the identity of the Maxwell operator.
-                    if (row < 0 || electric_free_[row] == 0)
-                        continue;
-                    for (int c2 = 0; c2 < 3; ++c2) {
-                        const double t = response(c1, c2) * row_weight;
-                        if (t == 0.0)
-                            continue;
-                        const int oz = first[c2][2] - node[2];
-                        for (int i2 = 0; i2 < width[c2][0]; ++i2)
-                            for (int j2 = 0; j2 < width[c2][1]; ++j2) {
-                                double* run = stencil_operator_.slot_run(row, c1, c2, first[c2][0] + i2 - node[0],
-                                                                         first[c2][1] + j2 - node[1], oz);
-                                const double txy = t * w[c2][0][i2] * w[c2][1][j2];
-                                for (int k2 = 0; k2 < width[c2][2]; ++k2) run[k2] += txy * w[c2][2][k2];
-                            }
-                    }
-                }
+    const ElectricWeights w(domain.to_cell_coordinates(position));
+    // A node behind a wall (the S2 weights of a particle next to it reach
+    // there) has no row; a Dirichlet row keeps the identity of the Maxwell
+    // operator.
+    const auto row_of = [&](const int node[3], int component) {
+        const int row = reduced_dof(node[0] + GHOST_CELLS, node[1] + GHOST_CELLS, node[2] + GHOST_CELLS, component);
+        return row >= 0 && electric_free_[row] != 0 ? row : -1;
+    };
+    add_component_rows<0>(stencil_operator_, row_of, w, response);
+    add_component_rows<1>(stencil_operator_, row_of, w, response);
+    add_component_rows<2>(stencil_operator_, row_of, w, response);
 }
 
 void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
@@ -80,19 +112,17 @@ void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
         const double q = sp.charge();
         const double m = sp.mass();
         const double mpw = sp.mpw();
-        MassSource source;
-        source.cells = state.trial.capacity();
-        source.points = [&](int cell) { return static_cast<int>(state.trial(cell).size()) * mass_matrix_samples_; };
         // The orbit kernels average E along x^n -> x^{n+1}: the response is
         // spread over the chord, sampled at mass_matrix_samples points (1: the
         // midpoint). Orbits split by wall events are rare and use it too.
-        source.point = [&](int cell, int index) {
+        const auto points = [&](int cell) { return static_cast<int>(state.trial(cell).size()) * mass_matrix_samples_; };
+        const auto point = [&](int cell, int index) {
             const int p = index / mass_matrix_samples_;
-            const Vector3R point =
+            const Vector3R position =
                 mass_matrix_point(sp(cell)[p].coord, state.trial(cell)[p].coord, index % mass_matrix_samples_);
-            return algorithmsECCAPFIM::wrap_position(point, domain, &bc_handler);
+            return algorithmsECCAPFIM::wrap_position(position, domain, &bc_handler);
         };
-        source.response = [&](int, int, const Vector3R& position) {
+        const auto response = [&](const Vector3R& position) {
             const Vector3R B = algorithmsECCAPFIM::gather_magnetic_point(magnetic, position, domain, &bc_handler);
             const Vector3R beta = B * (0.5 * dt_ * q / m);
             const double denom = 1.0 + beta.squaredNorm();
@@ -105,7 +135,7 @@ void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
                 a * (1 + beta.z() * beta.z());
             return T;
         };
-        deposit_mass_source(source);
+        deposit_mass_source(state.trial.capacity(), points, point, response);
     }
 }
 
@@ -152,50 +182,6 @@ std::vector<std::vector<int>> SimulationEccapfim::mass_color_groups() const {
                 groups[(color[0][i] * colors[1] + color[1][j]) * colors[2] + color[2][k]].push_back(
                     (i * n.y() + j) * n.z() + k);
     return groups;
-}
-
-void SimulationEccapfim::deposit_mass_source(const MassSource& source) {
-    RECORD_TIMER;
-    const Vector3I n = domain.num_cells();
-    const int cells = n.x() * n.y() * n.z();
-
-    // Points per grid cell, then their (marker cell, index) grouped by grid cell.
-    std::vector<int64_t> begin(cells + 1, 0);
-#pragma omp parallel for schedule(dynamic, 16)
-    for (int cell = 0; cell < source.cells; ++cell)
-        for (int index = 0; index < source.points(cell); ++index) {
-            const int target = mass_cell(source.point(cell, index));
-#pragma omp atomic update
-            ++begin[target + 1];
-        }
-    std::partial_sum(begin.begin(), begin.end(), begin.begin());
-
-    std::vector<int64_t> next(begin.begin(), begin.end() - 1);
-    std::vector<std::pair<int, int>> entries(begin.back());
-#pragma omp parallel for schedule(dynamic, 16)
-    for (int cell = 0; cell < source.cells; ++cell)
-        for (int index = 0; index < source.points(cell); ++index) {
-            const int target = mass_cell(source.point(cell, index));
-            int64_t slot;
-#pragma omp atomic capture
-            slot = next[target]++;
-            entries[slot] = {cell, index};
-        }
-
-    // Each grid cell is one task; its points are sorted for a reproducible sum.
-    for (const std::vector<int>& group : mass_color_groups()) {
-#pragma omp parallel for schedule(dynamic, 1)
-        for (size_t g = 0; g < group.size(); ++g) {
-            const int target = group[g];
-            const std::vector<std::pair<int, int>>::iterator first = entries.begin() + begin[target];
-            const std::vector<std::pair<int, int>>::iterator last = entries.begin() + begin[target + 1];
-            std::sort(first, last);
-            for (std::vector<std::pair<int, int>>::iterator e = first; e != last; ++e) {
-                const Vector3R position = source.point(e->first, e->second);
-                deposit_particle_mass(position, source.response(e->first, e->second, position));
-            }
-        }
-    }
 }
 
 // A = maxwell_ + (dt/2) M_p in the fixed particle pattern; GMRES with node

@@ -64,7 +64,7 @@ void SimulationEccapfim::init() {
         }
 
         if (entry.contains("electron_reflection")) {
-            const std::function<void(const nlohmann::json&)> check_face = [](const nlohmann::json& params) {
+            const auto check_face = [](const nlohmann::json& params) {
                 const std::string face = params.at("face").get<std::string>();
                 if (face != "ZMIN" && face != "ZMAX")
                     throw std::invalid_argument("ECCAPFIM electron_reflection requires a Z face");
@@ -225,7 +225,7 @@ void SimulationEccapfim::init_operators() {
     unknown_range_ = bc_handler.active_range(domain.grid);
     const Vector3I n = unknown_range_.end - unknown_range_.start;
     const int g = GHOST_CELLS;
-    const std::function<int(int)> reduced_index = [&](int full) {
+    const auto reduced_index = [&](int full) {
         int index[3];
         for (int d = 0; d < 3; ++d)
             index[d] = algorithmsECCAPFIM::node_owner(domain.pos_vind(full, d) - g, d, domain, &bc_handler) -
@@ -254,7 +254,7 @@ void SimulationEccapfim::init_operators() {
     // Restrict the Yee I - M, M = -dt^2/4 curlB curlE on storage, to independent
     // nodes. Zero Dirichlet DOFs have identity rows and no free-row columns.
     // Thus operator, RHS and nonlinear current impose the same E_b = 0.
-    const std::function<bool(int)> physical = [&](int full) {
+    const auto physical = [&](int full) {
         bool inside = true;
         for (int d = 0; d < 3; ++d) {
             const int i = domain.pos_vind(full, d);
@@ -593,7 +593,7 @@ void SimulationEccapfim::solve_electric_field() {
     RECORD_TIMER;
     const Field3d magnetic = fieldB + fieldBInit;   // Lorentz force uses B^n + B_external.
     const Vector rhs = pack(fieldE + (0.5 * dt_) * (maxwell.curlB * fieldB)).cwiseProduct(electric_free_);
-    const std::function<Vector(const Vector&)> residual = [&](const Vector& electric) -> Vector {
+    const auto residual = [&](const Vector& electric) -> Vector {
         if (!electric.allFinite())
             throw std::runtime_error("ECCAPFIM: nonfinite field iterate");
         unpack(electric, fieldEp);

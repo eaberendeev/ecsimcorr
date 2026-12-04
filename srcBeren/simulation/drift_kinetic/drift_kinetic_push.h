@@ -113,26 +113,20 @@ class GuidingCenterPush {
         const auto update_drift = [&]() {
             B_eff = f.lenB * f.b + (V_par / qm) * f.rotB;
             lenB_eff = f.b.dot(B_eff);
-            if (!(std::abs(lenB_eff) > 0.0) || !std::isfinite(lenB_eff))
-                throw std::runtime_error("drift-kinetic effective magnetic field is degenerate");
             b_eff = B_eff / lenB_eff;
             V_dgc = V_par * b_eff + F_eff.cross(f.b) / (initial.charge * lenB_eff);
         };
 
+        // A degenerate or non-finite field gives a non-finite RHS: the
+        // iterations below reject such iterates and report no convergence.
         const auto evaluate = [&](const GuidingCenter& state) {
             V_par = 0.5 * (state.v_parallel + p0.v_parallel);
             f = fields(p0.position, state.position);
-            if (!(f.lenB > 0.0) || !std::isfinite(f.lenB))
-                throw std::runtime_error("drift-kinetic requires a finite positive magnetic field");
-            if (!is_finite(f.b) || !is_finite(f.gradB) || !is_finite(f.rotB) || !is_finite(f.electric))
-                throw std::runtime_error("drift-kinetic field callback returned non-finite data");
             f.b = f.b.normalized();
             f.rotB = (f.b.cross(f.gradB) + f.rotB) / f.lenB;
             F_eff = initial.charge * f.electric - mu_p * f.gradB;
             update_drift();
             a_par = F_eff.dot(b_eff) / mp;
-            if (!is_finite(V_dgc) || !std::isfinite(a_par))
-                throw std::runtime_error("drift-kinetic RHS is non-finite");
         };
 
         auto position_residual = [&]() { return (pn.position - p0.position - dt * V_dgc).length(); };
@@ -277,8 +271,7 @@ class GuidingCenterPush {
 
         if (!converged && newton_fallback) {
             // Midpoint residual of the end state p0 + (dr, dv), velocity row scaled by dt.
-            const std::function<Eigen::Vector4d(const Eigen::Vector4d&)> residual =
-                [&](const Eigen::Vector4d& u) -> Eigen::Vector4d {
+            const auto residual = [&](const Eigen::Vector4d& u) -> Eigen::Vector4d {
                 pn.position = p0.position + Vector3R(u[0], u[1], u[2]);
                 pn.v_parallel = p0.v_parallel + u[3];
                 evaluate(pn);

@@ -281,7 +281,7 @@ void YeeStencilMatrix::factor_circulant() {
         }
     }
 
-    const std::function<std::vector<std::complex<double>>(int)> phase = [](int n) {
+    const auto phase = [](int n) {
         std::vector<std::complex<double>> e(n * 5);   // exp(2 pi i k o / n) for o = -2..2
         for (int k = 0; k < n; ++k)
             for (int o = -2; o <= 2; ++o) e[k * 5 + o + 2] = std::polar(1.0, 2.0 * M_PI * k * o / n);

@@ -791,17 +791,15 @@ void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
         const double q = sp.charge();
         const double m = sp.mass();
         const double w = sp.weight();
-        MassSource mass_source;
-        mass_source.cells = sp.size();
-        mass_source.points = [&](int cell) { return static_cast<int>(sp(cell).size()) * mass_matrix_samples_; };
-        mass_source.point = [&](int cell, int index) {
+        const auto points = [&](int cell) { return static_cast<int>(sp(cell).size()) * mass_matrix_samples_; };
+        const auto point = [&](int cell, int index) {
             const int p = index / mass_matrix_samples_;
             const Vector3R point =
                 mass_matrix_point(start(cell)[p].position, sp(cell)[p].position, index % mass_matrix_samples_);
             return bc_handler.wrap_periodic(point, domain);
         };
         // A centre at a magnetic null has no drift response.
-        mass_source.response = [&](int, int, const Vector3R& position) {
+        const auto response = [&](const Vector3R& position) {
             Eigen::Matrix3d T = Eigen::Matrix3d::Zero();
             const Vector3R B = coupling_->magnetic_at(magnetic, position);
             const double lenB = B.length();
@@ -816,7 +814,7 @@ void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
                 a * b.z() * b.x() + c * b.y(), a * b.z() * b.y() - c * b.x(), a * b.z() * b.z();
             return T;
         };
-        deposit_mass_source(mass_source);
+        deposit_mass_source(sp.size(), points, point, response);
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include <Eigen/IterativeLinearSolvers>
 #include <Eigen/SparseLU>
+#include <algorithm>
 #include <amgcl/adapter/eigen.hpp>
 #include <amgcl/amg.hpp>
 #include <amgcl/backend/builtin.hpp>
@@ -9,9 +10,12 @@
 #include <amgcl/make_solver.hpp>
 #include <amgcl/relaxation/spai0.hpp>
 #include <amgcl/solver/cg.hpp>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
+#include <utility>
 #include <vector>
 
 AMGCL_USE_EIGEN_VECTORS_WITH_BUILTIN_BACKEND();
@@ -22,6 +26,7 @@ AMGCL_USE_EIGEN_VECTORS_WITH_BUILTIN_BACKEND();
 #include "diagnostics/IDiagnosticOutput.h"
 #include "diagnostics/SpeciesMomentSource.h"
 #include "fields/Damping.h"
+#include "runtime/profiler.h"
 #include "simulation/ecsim/field_system.h"
 #include "simulation/simulation.h"
 #include "yee_stencil_matrix.h"
@@ -229,20 +234,14 @@ class SimulationEccapfim : public Simulation {
     // their latest trial orbits and `magnetic` the full field of the iterate.
     virtual void assemble_mass_matrix(const Field3d& magnetic);
 
-    // Response points of one population of markers: `points(cell)` of them in
-    // a storage cell of the markers, `point(cell, index)` the wrapped position
-    // of one, `response(cell, index, position)` its (dt/2) dJ/dE.
-    struct MassSource {
-        int cells = 0;
-        std::function<int(int)> points;
-        std::function<Vector3R(int, int)> point;
-        std::function<Eigen::Matrix3d(int, int, const Vector3R&)> response;
-    };
-
-    // Adds the points of `source`: they are counted per grid cell (prefix sum)
-    // and deposited cell by cell in colored, race-free passes; the response
-    // is computed at deposition and not stored.
-    void deposit_mass_source(const MassSource& source);
+    // Adds the (dt/2) dJ/dE of one population of markers stored in `cells`
+    // cells: `points(cell)` response points in a storage cell, `point(cell,
+    // index)` the wrapped position of one, `response(position)` its 3x3 tensor.
+    // The points are counted per grid cell (prefix sum) and deposited cell by
+    // cell in colored, race-free passes; the response is computed at
+    // deposition and not stored.
+    template <typename Points, typename Point, typename Response>
+    void deposit_mass_source(int cells, const Points& points, const Point& point, const Response& response);
     // Adds W T W^T for a particle at `position`: W_c are the point weights of
     // E_c on the Yee grid (S1 along c, S2 across c), as in the orbit kernels.
     void deposit_particle_mass(const Vector3R& position, const Eigen::Matrix3d& response);
@@ -289,3 +288,49 @@ class SimulationEccapfim : public Simulation {
     double damping_energy_ = 0;   // field energy removed by the layers before this step
     int current_timestep_ = 0;
 };
+
+template <typename Points, typename Point, typename Response>
+void SimulationEccapfim::deposit_mass_source(int cells, const Points& points, const Point& point,
+                                             const Response& response) {
+    RECORD_TIMER;
+    const Vector3I n = domain.num_cells();
+    const int grid_cells = n.x() * n.y() * n.z();
+
+    // Points per grid cell, then their (marker cell, index) grouped by grid cell.
+    std::vector<int64_t> begin(grid_cells + 1, 0);
+#pragma omp parallel for schedule(dynamic, 16)
+    for (int cell = 0; cell < cells; ++cell)
+        for (int index = 0; index < points(cell); ++index) {
+            const int target = mass_cell(point(cell, index));
+#pragma omp atomic update
+            ++begin[target + 1];
+        }
+    std::partial_sum(begin.begin(), begin.end(), begin.begin());
+
+    std::vector<int64_t> next(begin.begin(), begin.end() - 1);
+    std::vector<std::pair<int, int>> entries(begin.back());
+#pragma omp parallel for schedule(dynamic, 16)
+    for (int cell = 0; cell < cells; ++cell)
+        for (int index = 0; index < points(cell); ++index) {
+            const int target = mass_cell(point(cell, index));
+            int64_t slot;
+#pragma omp atomic capture
+            slot = next[target]++;
+            entries[slot] = {cell, index};
+        }
+
+    // Each grid cell is one task; its points are sorted for a reproducible sum.
+    for (const std::vector<int>& group : mass_color_groups()) {
+#pragma omp parallel for schedule(dynamic, 1)
+        for (size_t g = 0; g < group.size(); ++g) {
+            const int target = group[g];
+            const std::vector<std::pair<int, int>>::iterator first = entries.begin() + begin[target];
+            const std::vector<std::pair<int, int>>::iterator last = entries.begin() + begin[target + 1];
+            std::sort(first, last);
+            for (std::vector<std::pair<int, int>>::iterator e = first; e != last; ++e) {
+                const Vector3R position = point(e->first, e->second);
+                deposit_particle_mass(position, response(position));
+            }
+        }
+    }
+}

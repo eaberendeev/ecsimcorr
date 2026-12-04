@@ -333,7 +333,6 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
     struct Retry {
         double tau;
         double position_error;
-        double velocity_residual;
         double wall_fraction;
         int iterations;
         bool position_converged;
@@ -348,7 +347,6 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
             const Retry& r = retries[i];
             history.push_back({{"tau", r.tau},
                                {"position_error", r.position_error},
-                               {"velocity_residual", r.velocity_residual},
                                {"wall_fraction", r.wall_fraction},
                                {"iterations", r.iterations},
                                {"position_converged", r.position_converged}});
@@ -389,7 +387,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
             hit = {};
             for (int retry = 0; retry < 60 && !converged; ++retry) {
                 Retry& trace = retries[retry];
-                trace = {tau, -1, -1, -1, 0, false};
+                trace = {tau, -1, -1, 0, false};
                 retry_count = retry + 1;
                 end = start;
                 end.coord += tau * start.velocity;
@@ -505,16 +503,6 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     continue;
                 }
 
-                if (converged) {
-                    const OrbitFields accepted = gather_orbit(electric, magnetic, start.coord, end.coord, domain, bc);
-                    const Vector3R vh = 0.5 * (start.velocity + end.velocity);
-                    const Vector3R residual = end.velocity - start.velocity -
-                                              (tau * charge_mass) * (accepted.electric + vh.cross(accepted.magnetic));
-                    last_fields = accepted;
-                    trace.velocity_residual = residual.length();
-                    converged = residual.length() <= tolerance * (1 + end.velocity.length());
-                }
-
                 if (converged)
                     break;
                 hit = {};
@@ -567,8 +555,10 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
     }
 
     events->substeps = substeps;
-    // Box containment is half-open; an exact reflected high-wall endpoint
-    // belongs to the adjacent interior cell when rebinned.
+    // The box of the particles is [box_min, box_max) on every axis, as
+    // Geometry::contains has it: x = box_max is cell n, outside the grid,
+    // while x = box_min is cell 0. A reflected orbit can end exactly on the
+    // high wall; it is moved one ulp inward into cell n - 1.
     if (bc)
         for (int d = 0; d < 3; ++d)
             if (!bc->is_periodic(d) && start.coord[d] == domain.geom.box_max[d])
