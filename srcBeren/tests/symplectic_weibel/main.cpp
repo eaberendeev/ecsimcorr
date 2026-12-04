@@ -84,6 +84,8 @@ int main(int argc, char** argv) {
             }
             if (step % interval != 0 && step != last)
                 continue;
+            // Energy and particle moments of the complete step.
+            sim.synchronize();
             sim.make_diagnostic(step);
             const double wb = sim.field_energy(sim.magnetic), we = sim.field_energy(sim.electric);
             double kinetic = 0;
