@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 #include <array>
+#include <cassert>
 #include <complex>
 #include <functional>
 #include <vector>
@@ -55,11 +56,15 @@ class YeeStencilMatrix {
 
     // Values of row `row` (component c1) at the columns of component c2 on the
     // node offsets (ox, oy, oz + n) from the row node, n = 0 .. width - 1: a
-    // contiguous run along z. The offsets are unwrapped offsets of the two
+    // contiguous run along z (asserted to lie in the pattern). The offsets are unwrapped offsets of the two
     // weights. Not synchronized: callers keep rows disjoint. Disabled slots
     // (constrained columns) may be written; clear_disabled() zeroes them.
-    double* slot_run(int row, int c1, int c2, int ox, int oy, int oz) {
+    double* slot_run(int row, int c1, int c2, int ox, int oy, int oz, [[maybe_unused]] int width) {
         const Box& box = boxes_[c1][c2];
+        assert(row >= 0 && row < rows_);
+        assert(ox >= box.lo[0] && ox < box.lo[0] + box.width[0]);
+        assert(oy >= box.lo[1] && oy < box.lo[1] + box.width[1]);
+        assert(oz >= box.lo[2] && oz + width <= box.lo[2] + box.width[2]);
         return &values_[static_cast<size_t>(row) * kSlots + box.base +
                         ((ox - box.lo[0]) * box.width[1] + (oy - box.lo[1])) * box.width[2] + (oz - box.lo[2])];
     }

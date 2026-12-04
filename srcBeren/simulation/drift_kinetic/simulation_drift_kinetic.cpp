@@ -12,6 +12,7 @@
 #include "particles/particle_path.h"
 #include "runtime/profiler.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
+#include "simulation/eccapfim/eccapfim_mass_deposit.h"
 #include "utils/containers.h"
 #include "utils/util.h"
 

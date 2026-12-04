@@ -119,6 +119,17 @@ class OrbitAnderson {
     int count_ = 0;
 };
 
+// Longest orbit, in cells per axis, that orbit_cuts splits. Longer trial
+// orbits come only from a diverging iteration and are rejected before.
+constexpr double kMaxOrbitCells = 1e5;
+
+bool orbit_within_limit(const Vector3R& start, const Vector3R& end, const Domain& domain) {
+    for (int d = 0; d < 3; ++d)
+        if (!(std::abs(end[d] - start[d]) < kMaxOrbitCells * domain.cell_size(d)))
+            return false;
+    return true;
+}
+
 // Parameters t in [0, 1] of the orbit start -> end (cell coordinates) where it
 // crosses a half-integer plane, with 0 and 1, sorted. The buffer is kept per
 // thread: a particle loop allocates nothing.
@@ -129,7 +140,7 @@ const std::vector<double>& orbit_cuts(const Vector3R& start, const Vector3R& end
         assert(std::isfinite(start[d]) && std::isfinite(end[d]));
         const double lo = std::min(start[d], end[d]);
         const double hi = std::max(start[d], end[d]);
-        assert(hi - lo < 1e5);
+        assert(hi - lo < kMaxOrbitCells);
         const double inverse = 1.0 / (end[d] - start[d]);
         for (double plane = std::floor(lo - 0.5) + 1.5; plane < hi; plane += 1) {
             const double t = (plane - start[d]) * inverse;
@@ -410,6 +421,10 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     // Trial orbits can cross a wall. Gather only up to that wall;
                     // shorten tau below and solve the Lorentz equation again.
                     shape_particle_path(start.coord, end.coord, domain, policy, clipped);
+                    // A non-finite or runaway trial is not gathered: the solve
+                    // fails and the substep is halved.
+                    if (!orbit_within_limit(start.coord, clipped, domain))
+                        break;
                     const OrbitFields fields = gather_orbit(electric, magnetic, start.coord, clipped, domain, bc);
                     last_fields = fields;
                     trace.iterations = it + 1;

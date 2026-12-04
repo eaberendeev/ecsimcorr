@@ -10,6 +10,7 @@
 
 #include "algorithms_eccapfim.h"
 #include "coupling/shape.h"
+#include "eccapfim_mass_deposit.h"
 #include "runtime/profiler.h"
 #include "simulation_eccapfim.h"
 
@@ -56,7 +57,7 @@ void add_row_block(YeeStencilMatrix& matrix, int row, const int node[3], const E
     for (int i = 0; i < ElectricWeights::width<C2>(0); ++i)
         for (int j = 0; j < ElectricWeights::width<C2>(1); ++j) {
             double* run = matrix.slot_run(row, C1, C2, w.first<C2>(0) + i - node[0], w.first<C2>(1) + j - node[1],
-                                          w.first<C2>(2) - node[2]);
+                                          w.first<C2>(2) - node[2], ElectricWeights::width<C2>(2));
             const double txy = t * w.weight<C2>(0, i) * w.weight<C2>(1, j);
             for (int k = 0; k < ElectricWeights::width<C2>(2); ++k) run[k] += txy * w.weight<C2>(2, k);
         }

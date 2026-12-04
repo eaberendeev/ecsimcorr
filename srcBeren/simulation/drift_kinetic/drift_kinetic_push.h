@@ -117,16 +117,26 @@ class GuidingCenterPush {
             V_dgc = V_par * b_eff + F_eff.cross(f.b) / (initial.charge * lenB_eff);
         };
 
-        // A degenerate or non-finite field gives a non-finite RHS: the
-        // iterations below reject such iterates and report no convergence.
+        // Returns false for a non-finite iterate or RHS (degenerate field). The
+        // fields are not interpolated at a non-finite position; the RHS is then
+        // NaN, so every residual test below fails and the push reports no
+        // convergence.
         const auto evaluate = [&](const GuidingCenter& state) {
             V_par = 0.5 * (state.v_parallel + p0.v_parallel);
+            if (!is_finite(state.position) || !std::isfinite(state.v_parallel)) {
+                const double nan = std::numeric_limits<double>::quiet_NaN();
+                V_dgc = Vector3R(nan, nan, nan);
+                a_par = nan;
+                return false;
+            }
+
             f = fields(p0.position, state.position);
             f.b = f.b.normalized();
             f.rotB = (f.b.cross(f.gradB) + f.rotB) / f.lenB;
             F_eff = initial.charge * f.electric - mu_p * f.gradB;
             update_drift();
             a_par = F_eff.dot(b_eff) / mp;
+            return is_finite(V_dgc) && std::isfinite(a_par);
         };
 
         auto position_residual = [&]() { return (pn.position - p0.position - dt * V_dgc).length(); };
@@ -134,7 +144,8 @@ class GuidingCenterPush {
         auto residual_ok = [&](double FRk, double FVk) {
             const double r_scale = dt * atol_ + rtol_ * (dt * V_dgc.length());
             const double v_scale = atol_ + rtol_ * (std::abs(V_par) + std::abs(dt * a_par));
-            return FRk <= r_scale && FVk <= v_scale;
+            // A non-finite scale (inf <= inf) must not pass.
+            return std::isfinite(r_scale) && std::isfinite(v_scale) && FRk <= r_scale && FVk <= v_scale;
         };
         auto absolute_ok = [&]() { return residual_ok(position_residual(), velocity_residual()); };
         auto previous_ok = [&]() {
@@ -154,7 +165,8 @@ class GuidingCenterPush {
 
         if (!use_aitken) {
             for (iterations = 0; iterations < max_iterations_; ++iterations) {
-                evaluate(pn);
+                if (!evaluate(pn))
+                    break;
                 const bool ok = has_prev ? previous_ok() : absolute_ok();
                 if (ok) {
                     converged = true;

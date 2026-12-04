@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -52,6 +53,25 @@ void uniform_parallel_motion() {
     check::near(result.state.position.z(), initial.position.z() + 0.4 * 0.3, 1e-13, "parallel drift");
     check::near(result.state.v_parallel, 0.4, 1e-13, "parallel velocity is constant");
     check::near(result.state.mu, 0.2, 0.0, "magnetic moment is constant");
+}
+
+// The field callback returns a NaN electric field beyond z = 0.05 (as an
+// interpolation outside the grid may): the push must fail (Picard, Aitken and
+// the Newton fallback) without interpolating at a non-finite position.
+void nonfinite_field_fails_without_nonfinite_gather() {
+    for (const bool aitken : {false, true}) {
+        bool nonfinite_gather = false;
+        const auto fields = [&](const Vector3R& start, const Vector3R& end) {
+            nonfinite_gather = nonfinite_gather || !driftKinetic::is_finite(start) || !driftKinetic::is_finite(end);
+            const double ez = end.z() > 0.05 ? std::numeric_limits<double>::quiet_NaN() : 0.0;
+            return Fields{Vector3R(0, 0, ez), 1.0, Vector3R(0, 0, 1), Vector3R(0, 0, 0), Vector3R(0, 0, 0)};
+        };
+        GuidingCenterPush push;
+        push.set_tolerances(1e-14, 1e-13, 50);
+        const PushResult result = push.push(particle(Vector3R(0, 0, 0), 1.0, 0.1), 0.3, fields, aitken);
+        check::require(!result.converged, "non-finite field: push reports no convergence");
+        check::require(!nonfinite_gather, "fields are not interpolated at a non-finite position");
+    }
 }
 
 void parallel_electric_acceleration() {
@@ -1392,6 +1412,8 @@ int main() {
     return check::run([] {
         check::scenario("Guiding-center uniform-B parallel motion", uniform_parallel_motion);
         check::scenario("Guiding-center parallel electric acceleration", parallel_electric_acceleration);
+        check::scenario("Guiding-center non-finite field fails without a non-finite gather",
+                        nonfinite_field_fails_without_nonfinite_gather);
         check::scenario("Guiding-center stiff parallel well: Newton fallback", stiff_parallel_well);
         check::scenario("Guiding-center E-cross-B drift", electric_cross_magnetic_drift);
         check::scenario("Guiding-center mirror energy invariant", mirror_energy_invariant);
