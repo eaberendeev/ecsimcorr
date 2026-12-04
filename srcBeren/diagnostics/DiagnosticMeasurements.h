@@ -30,6 +30,29 @@ struct DiagnosticSources {
 enum class TotalGridQuantity { ChargeDensity, Current };
 inline constexpr std::array<const char*, 6> second_moment_names{"Prr", "Ppp", "Pzz", "Prp", "Prz", "Pzp"};
 
+// Velocity distribution of one species in a spatial box.
+struct HistogramAxis {
+    double min = 0.0;
+    double max = 0.0;
+    int bins = 0;
+};
+
+struct DistributionRequest {
+    // vx_vy, vz_vxy (v_z, |v_xy|), vr_vphi (cylindrical about the axis of the moments).
+    std::string projection;
+    std::array<HistogramAxis, 2> axes;
+    // Markers with region_min <= r < region_max.
+    Vector3R region_min;
+    Vector3R region_max;
+};
+
+// f(a, b) = (sum of marker weights in the bin) / (da db), row-major in (a, b);
+// sum f da db is the weight of the markers in the box within the axis ranges.
+struct Distribution {
+    DistributionRequest request;
+    std::vector<double> values;
+};
+
 struct ProbeSample {
     // Total E/B, self E/B, prescribed E/B, in the existing probe column order.
     std::array<Vector3R, 6> fields;
@@ -50,6 +73,8 @@ class DiagnosticMeasurements {
     void request_spectrum(const std::string& species);
     void request_total(TotalGridQuantity quantity, const SliceIndices& planes);
     void request_probe(const Vector3R& point, const std::vector<std::string>& species);
+    // `key` distinguishes several requests for one species.
+    void request_distribution(const std::string& species, const std::string& key, const DistributionRequest& request);
     void calculate();
 
     const std::array<FieldSlices, 6>& second_moment(const std::string& species) const;
@@ -58,6 +83,7 @@ class DiagnosticMeasurements {
     const FieldSlices& density_slices(const std::string& species) const;
     const FieldSlices& total(TotalGridQuantity quantity) const;
     const ProbeSample& probe(const Vector3R& point) const;
+    const Distribution& distribution(const std::string& species, const std::string& key) const;
 
    private:
     using Point = std::array<double, 3>;
@@ -75,8 +101,10 @@ class DiagnosticMeasurements {
     std::map<std::string, FieldSlices> density_slices_;
     std::array<FieldSlices, 2> totals_;
     std::map<Point, ProbeSample> probes_;
+    std::map<std::pair<std::string, std::string>, Distribution> distributions_;   // requests, then results
     void require_requests_open() const;
     void require_ready() const;
+    void calculate_distribution(const std::string& species, Distribution& result) const;
 };
 
 void write_diagnostics(int timestep, const Diagnostics& values, DiagnosticSources sources,
