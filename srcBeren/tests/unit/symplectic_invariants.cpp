@@ -444,6 +444,29 @@ void coils_and_injection() {
     check::require(std::abs(momentum[0] - momentum[1]) > 1e-6, "coil field enters the Whitney magnetic path integral");
 }
 
+// er0 on ZMIN prescribes the plate Ex/Ey: they stay at the prescribed values
+// while B evolves, instead of gaining dt * Er0 every step.
+void er0_plate_stays_prescribed() {
+    nlohmann::json cfg = cylinder_settings();
+    cfg["Boundary_conditions"] = nlohmann::json::parse(R"([{"open":[{"face":"CYLINDER"},{"face":"ZMAX"}]},
+        {"er0":{"face":"ZMIN","profile":"cosine","r0":1.25,"width":1.0,"potential_drop":0.1,"mode":"solv"}}])");
+    const std::unique_ptr<SimulationSymplectic> sim =
+        make_simulation(cfg, nlohmann::json::array({check::species("Beam", -1, 1, 1, 1)}));
+    const std::vector<ElectricDirichletEntry>& plate = sim->bc_handler.electric_dirichlet(sim->domain);
+    double peak = 0;
+    for (const ElectricDirichletEntry& entry : plate) peak = std::max(peak, std::abs(entry.value));
+    check::require(peak > 0, "er0 prescribes a nonzero plate field");
+    for (int step = 1; step <= 4; ++step) {
+        sim->prepare_step(step);
+        sim->make_step(step);
+    }
+    sim->synchronize();
+    double error = 0;
+    for (const ElectricDirichletEntry& entry : plate) error = std::max(error, std::abs(sim->electric[entry.row] - entry.value));
+    check::near(error, 0, 1e-14 * peak, "plate field stays at the prescribed values");
+    check::require(max_abs(sim->magnetic) > 0, "the plate field drives B in the volume");
+}
+
 // The scheme state with a single macro-particle.
 struct State {
     Field3d e, b;
@@ -996,6 +1019,7 @@ int main() {
         open_wall_paths();
         open_interior_matches_periodic();
         coils_and_injection();
+        er0_plate_stays_prescribed();
         exact_subflows();
         fused_steps(0.2);
         poisson_map(0.04);

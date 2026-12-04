@@ -241,10 +241,14 @@ void SimulationSymplectic::apply_curl(const ThreadPartitionedSparseMatrix<double
         bc_handler.apply_to_fields(scratch_, result, domain);
 }
 
+// The wall conditions apply to E itself, not to its increment: er0 writes the
+// prescribed plate values, which must not be added every step.
 void SimulationSymplectic::magnetic_flow(double dt) {
     RECORD_TIMER;
-    apply_curl(maxwell.curlB, magnetic, FieldType::ELECTRIC);
+    spmv(maxwell.curlB, magnetic, scratch_);
     blas::axpby(dt, scratch_, 1.0, electric);
+    if (open_)
+        bc_handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
 }
 
 void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
@@ -284,8 +288,10 @@ void SimulationSymplectic::field_flow() {
 void SimulationSymplectic::restore_kick_field() {
     RECORD_TIMER;
     // From the end state, E - dt/2 curlB B is the E between the two HB.
-    apply_curl(maxwell.curlB, magnetic, FieldType::ELECTRIC);
+    spmv(maxwell.curlB, magnetic, scratch_);
     blas::axpby(1.0, electric, -0.5 * pending_dt_, scratch_);
+    if (open_)
+        bc_handler.apply_to_fields(scratch_, FieldType::ELECTRIC, domain);
     kick_field_ = scratch_;
 }
 
