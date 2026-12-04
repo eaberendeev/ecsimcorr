@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "include/types.h"
+#include "utils/thread_partitioned_matrix.h"
 
 // Linear operator on the reduced E unknowns with the fixed coupling pattern
 // of one particle: E_c uses S1 along c and S2 across c, so the product of the
@@ -108,6 +109,9 @@ class YeeStencilMatrix {
     // Nonzero slots of the current values in CSR form: rows without plasma
     // keep only the Maxwell couplings, a small part of the 235 slots.
     Operator compressed_;
+    // The compressed operator split by rows between the threads, each part in
+    // memory first touched by its thread: the products of the GMRES solve.
+    ThreadPartitionedSparseMatrix<double> partitioned_;
     void compress();
     void factor_block_jacobi();
     void apply_block_jacobi(const Vector& x, Vector& y) const;
