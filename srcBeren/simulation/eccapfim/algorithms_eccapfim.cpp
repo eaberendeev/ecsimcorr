@@ -180,6 +180,10 @@ Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentB
     const Stencil3D<3> start_shape = make_stencil_at<Shape2, 3>(start, origin);
     const Stencil3D<3> end_shape = make_stencil_at<Shape2, 3>(end, origin);
     const Stencil3D<2> midpoint_shape = make_stencil_at<Shape, 2>(midpoint - Vector3R::Constant(0.5), origin);
+
+    // Esirkepov transverse factors with a linear longitudinal factor at the midpoint: quadratic charge -> edge current.
+    // Across an axis a the factor pair is (end_a, 2 * end_b + start_b) + (start_a, 2 * start_b + end_b) / 6.
+
     weights.zero();
 
     double buf0[3];
