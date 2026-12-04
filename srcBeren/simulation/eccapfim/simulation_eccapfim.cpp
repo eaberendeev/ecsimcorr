@@ -982,25 +982,6 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         timestep, diag,
         {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
         outputs_);
-    if (failure_dump_) {
-        for (const nlohmann::json& output :
-             system_config.value("diagnostics", nlohmann::json::object()).value("outputs", nlohmann::json::array())) {
-            const int interval = output.value("interval", 0);
-            if (output.value("type", std::string()) == "recovery" && interval > 0 && timestep % interval == 0) {
-                nlohmann::json checkpoint{{"step", timestep},
-                                          {"time", timestep * dt_},
-                                          {"dt", dt_},
-                                          {"phase", "accepted state after collisions"},
-                                          {"rng_state_saved", false}};
-                for (const Species::value_type& entry : species)
-                    checkpoint["particle_counts"][entry.first] = entry.second->get_total_num_of_particles();
-                std::ofstream file;
-                file.exceptions(std::ios::failbit | std::ios::badbit);
-                file.open("Recovery/checkpoint.json");
-                file << checkpoint.dump(2) << '\n';
-            }
-        }
-    }
 }
 
 void SimulationEccapfim::finalize() {
