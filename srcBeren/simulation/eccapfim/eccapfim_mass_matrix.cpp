@@ -121,6 +121,7 @@ void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     }
 
     mass_matrix_ready_ = true;
+    mass_matrix_step_ = current_timestep_;
 }
 
 // Built once per step at the first use; the solvers clear the flag at every

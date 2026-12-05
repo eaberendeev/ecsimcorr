@@ -109,6 +109,9 @@ void SimulationEccapfim::init() {
                                     " requires preconditioner=mass_matrix");
     coupled_history_ = cfg.value("coupled_history", 30);
     mass_matrix_every_iteration_ = cfg.value("mass_matrix_every_iteration", false);
+    mass_matrix_every_steps_ = cfg.value("mass_matrix_every_steps", 10);
+    if (mass_matrix_every_steps_ < 1)
+        throw std::invalid_argument("Eccapfim.mass_matrix_every_steps must be >= 1");
     mass_matrix_check_ = cfg.value("mass_matrix_check", false);
     mass_matrix_check_epsilon_ = cfg.value("mass_matrix_check_epsilon", 1e-7);
     const std::string mass_point = cfg.value("mass_matrix_point", std::string("orbit_midpoint"));
@@ -787,8 +790,11 @@ void SimulationEccapfim::make_step(int timestep) {
     // x^n and v^n remain unchanged while Eh, particle orbits and J are iterated.
     if (iteration_log_)
         std::cout << "ECCAPFIM_BEGIN step=" << timestep << std::endl;
-    // The mass matrix belongs to this step: particles and B have moved.
-    mass_matrix_ready_ = false;
+    // The mass matrix is rebuilt every `mass_matrix_every_steps` steps: it is
+    // only a preconditioner, so a lagged one changes the iterations, not the
+    // converged solution.
+    if (timestep - mass_matrix_step_ >= mass_matrix_every_steps_)
+        mass_matrix_ready_ = false;
     residual_evaluations_ = 0;
     mass_solve_iterations_ = 0;
     begin_nonlinear_step();

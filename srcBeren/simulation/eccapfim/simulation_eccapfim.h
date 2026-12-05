@@ -226,6 +226,8 @@ class SimulationEccapfim : public Simulation {
     bool use_mass_matrix_ = false;
     bool mass_matrix_ready_ = false;
     bool mass_matrix_every_iteration_ = false;
+    int mass_matrix_every_steps_ = 10;   // steps between rebuilds of the mass matrix
+    int mass_matrix_step_ = 0;           // step of the last rebuild
     bool mass_matrix_check_ = false;
     double mass_matrix_check_epsilon_ = 1e-7;   // relative difference step of the check
     // mass_matrix_shape "linear": S1 instead of S2 across the components, a
