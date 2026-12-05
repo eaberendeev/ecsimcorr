@@ -112,3 +112,48 @@ inline Vector3R interpolateB(const GridNodeView<const Field3d>& field, const Ste
     return {gather_linear_component<0>(field, no, sh, sh), gather_linear_component<1>(field, sh, no, sh),
             gather_linear_component<2>(field, sh, sh, no)};
 }
+
+// With quadratic charge, the short-path Esirkepov current of a component has
+// half-shifted linear weights along it and quadratic weights across it. Both
+// windows start at the half-shifted origin; the quadratic weights are read from
+// the four-node deposition stencil of the same point.
+template <int Component, int A>
+inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, int local) {
+    constexpr Axis axis = static_cast<Axis>(A);
+    if constexpr (A == Component)
+        return sh(local, axis);
+    else
+        return quadratic(sh.origin[A] - quadratic.origin[A] + local, axis);
+}
+
+template <int Component>
+inline double gather_quadratic_electric_component(const GridNodeView<const Field3d>& field,
+                                                  const Stencil3D<4>& quadratic, const Stencil3D<2>& sh) {
+    constexpr int nx = Component == 0 ? 2 : 3;
+    constexpr int ny = Component == 1 ? 2 : 3;
+    constexpr int nz = Component == 2 ? 2 : 3;
+    const int i = sh.origin.x(), j = sh.origin.y(), k = sh.origin.z();
+    double result = 0.0;
+    for (int x = 0; x < nx; ++x) {
+        double plane = 0.0;
+        for (int y = 0; y < ny; ++y) {
+            double row = 0.0;
+            for (int z = 0; z < nz; ++z)
+                row +=
+                    quadratic_electric_weight<Component, 2>(quadratic, sh, z) * field(i + x, j + y, k + z, Component);
+            plane += quadratic_electric_weight<Component, 1>(quadratic, sh, y) * row;
+        }
+        result += quadratic_electric_weight<Component, 0>(quadratic, sh, x) * plane;
+    }
+    return result;
+}
+
+// quadratic is the deposition stencil of the point (origin one node below its cell).
+inline Vector3R gather_quadratic_electric(const GridNodeView<const Field3d>& field, const Stencil3D<4>& quadratic,
+                                          const Stencil3D<2>& sh) {
+    for ([[maybe_unused]] Axis axis : {Axis::X, Axis::Y, Axis::Z})
+        assert(sh.origin[axis] - quadratic.origin[axis] == 0 || sh.origin[axis] - quadratic.origin[axis] == 1);
+    return {gather_quadratic_electric_component<0>(field, quadratic, sh),
+            gather_quadratic_electric_component<1>(field, quadratic, sh),
+            gather_quadratic_electric_component<2>(field, quadratic, sh)};
+}
