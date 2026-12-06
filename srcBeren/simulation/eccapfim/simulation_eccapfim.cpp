@@ -148,6 +148,10 @@ void SimulationEccapfim::init() {
     coupled_atol_ = cfg.value("coupled_atol", 1e-10);
     coupled_rtol_ = cfg.value("coupled_rtol", 1e-10);
     coupled_max_outer_ = cfg.value("coupled_max_outer", 100);
+    anderson_stall_ = cfg.value("anderson_stall", 10);
+    fallback_max_outer_ = cfg.value("fallback_max_outer", 10);
+    if (anderson_stall_ < 0 || fallback_max_outer_ < 1)
+        throw std::invalid_argument("Eccapfim.anderson_stall must be >= 0 and fallback_max_outer >= 1");
     accept_rtol_ = cfg.value("accept_rtol", 0.0);
     if (!std::isfinite(accept_rtol_) || accept_rtol_ < 0)
         throw std::invalid_argument("Eccapfim.accept_rtol must be >= 0");

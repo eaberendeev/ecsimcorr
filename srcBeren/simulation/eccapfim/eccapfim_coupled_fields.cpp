@@ -237,7 +237,8 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
 // P = [[I + dt/2 M, -dt/2 curl_B], [dt/2 curl_E, I]]; then x^A minimizes the
 // linearized residual over the history of iterates. Every candidate is judged
 // by the full nonlinear residual, i.e. by a complete particle push.
-bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm) {
+bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm,
+                                             int max_outer) {
     RECORD_TIMER;
     constexpr double gamma_a = 2.0;
     constexpr double epsilon_b = 0.1;
@@ -251,7 +252,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
     std::vector<Vector> history_f;
     std::vector<double> history_norm;
     int restart_count = 0;
-    for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
+    for (int outer = 0; outer <= max_outer; ++outer) {
         nonlinear_iterations = outer;
         if (mass_matrix_every_iteration_ && last_evaluated != state) {
             residual = coupled_residual(state);
@@ -260,7 +261,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
 
         nonlinear_residual = residual.norm();
         if (orbit_tolerance_ > 0.0 &&
-            (nonlinear_residual <= target || outer == coupled_max_outer_ || restart_count >= restart_after)) {
+            (nonlinear_residual <= target || outer == max_outer || restart_count >= restart_after)) {
             orbit_tolerance_ = 0.0;
             residual = coupled_residual(state);
             last_evaluated = state;
@@ -282,7 +283,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
             throw std::runtime_error("ECCAPFIM: nonfinite coupled residual");
         if (nonlinear_residual <= target)
             break;
-        if (outer == coupled_max_outer_)
+        if (outer == max_outer)
             break;
 
         history_x.push_back(state);
@@ -430,6 +431,9 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
     Vector previous_g;
     double best_norm = std::numeric_limits<double>::infinity();
     double previous_norm = initial_norm;
+    // Residual and iteration of the last halving of the best residual.
+    double progress_norm = initial_norm;
+    int progress_outer = 0;
     for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
         nonlinear_iterations = outer;
         nonlinear_residual = std::sqrt(blas::squaredNorm(residual));
@@ -472,7 +476,12 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
             throw std::runtime_error("ECCAPFIM: nonfinite coupled residual");
         if (nonlinear_residual <= target)
             return true;
-        if (outer == coupled_max_outer_)
+        if (nonlinear_residual <= 0.5 * progress_norm) {
+            progress_norm = nonlinear_residual;
+            progress_outer = outer;
+        }
+
+        if (outer == coupled_max_outer_ || (anderson_stall_ > 0 && outer - progress_outer >= anderson_stall_))
             break;
         if (mass_matrix_every_iteration_)
             mass_matrix_ready_ = false;
@@ -557,13 +566,13 @@ void SimulationEccapfim::solve_fields_coupled() {
             std::cout << "ECCAPFIM: Anderson did not converge at step " << current_timestep_ << ", residual "
                       << nonlinear_residual << "; continuing with NGMRES" << std::endl;
             const int anderson_iterations = nonlinear_iterations;
-            const bool converged = solve_fields_ngmres(state, residual, initial_norm);
+            const bool converged = solve_fields_ngmres(state, residual, initial_norm, fallback_max_outer_);
             nonlinear_iterations += anderson_iterations;
             if (!converged)
                 accept_or_throw("coupled field solve", initial_norm);
         }
     } else if (coupled_solver_ == CoupledSolver::Ngmres) {
-        if (!solve_fields_ngmres(state, residual, initial_norm))
+        if (!solve_fields_ngmres(state, residual, initial_norm, coupled_max_outer_))
             accept_or_throw("coupled NGMRES field solve", initial_norm);
     } else {
         solve_fields_newton_krylov(state, residual);
