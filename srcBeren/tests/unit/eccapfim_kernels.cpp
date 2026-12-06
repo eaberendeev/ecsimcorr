@@ -220,15 +220,13 @@ void wall_orbits() {
                 check::near(end.coord.x(), std::fmod(initial.coord.x() + 0.2 * initial.velocity.x(), 2.8), 1e-13,
                             "absorbed orbit ends at hit time, including periodic x seam");
             }
-            // The z-integrated current equals q times the net displacement / full dt; an
-            // absorbed charge is carried on half a cell past the wall, off the solved nodes.
+            // The z-integrated current equals q times the actual net displacement / full dt.
             const IndexRange range = sim->bc_handler.active_range(domain.grid);
             double jz = 0;
             for (int i = range.start.x(); i < range.end.x(); ++i)
                 for (int j = range.start.y(); j < range.end.y(); ++j)
                     for (int k = range.start.z(); k < range.end.z(); ++k) jz += current(i, j, k, Z);
-            const double tail = reflecting ? 0 : sign * 0.5 * domain.cell_size(Z);
-            check::near(dt * jz, -0.7 * (end.coord.z() + tail - initial.coord.z()), 1e-13,
+            check::near(dt * jz, -0.7 * (end.coord.z() - initial.coord.z()), 1e-13,
                         "wall orbit uses full-step current normalization");
         }
 
@@ -284,10 +282,9 @@ void accelerated_wall_orbits() {
                 check::near(end.velocity.z(), sign * (reflecting ? -hit_speed + acceleration * rest : hit_speed), 2e-11,
                             "velocity at absorption or after reflected remaining time");
                 const IndexRange range = sim->bc_handler.active_range(domain.grid);
-                check::near(0.5 * 0.7 * (end.velocity.squaredNorm() - initial.velocity.squaredNorm()) + event.tail_work,
+                check::near(0.5 * 0.7 * (end.velocity.squaredNorm() - initial.velocity.squaredNorm()),
                             dt * dot_product_sum(electric, current, range), 2e-11,
-                            "wall orbit kinetic change and tail work equal electric current work");
-                check::require(reflecting || std::abs(event.tail_work) > 1e-3, "absorption tail does work");
+                            "wall orbit kinetic change equals electric current work");
             }
         }
 
@@ -339,27 +336,23 @@ void decelerating_wall_orbits() {
             check::require(event.reflected[static_cast<size_t>(face)] == (reflecting ? 1 : 0),
                            "decelerating wall reflection count");
             const IndexRange range = sim->bc_handler.active_range(domain.grid);
-            check::near(0.5 * 0.7 * (end.velocity.squaredNorm() - initial.velocity.squaredNorm()) + event.tail_work,
+            check::near(0.5 * 0.7 * (end.velocity.squaredNorm() - initial.velocity.squaredNorm()),
                         dt * dot_product_sum(electric, current, range), 2e-13,
-                        "decelerating wall kinetic change and tail work equal deposited electric work");
-            // A reflected path keeps its endpoint charge. The current of an absorbed
-            // one ends half a cell past the wall, so the removed particle leaves no
-            // charge on the interior nodes (its charge is on the wall node and beyond).
+                        "decelerating wall kinetic change equals deposited electric work");
+            // Keep the endpoint charge at the wall before applying the
+            // absorbing sink; reflected paths retain their endpoint charge.
             Field3d before(domain.size(), 1);
             Field3d after(domain.size(), 1);
             before.setZero();
             after.setZero();
             algorithmsECCAPFIM::deposit_charge(before, initial.coord, -0.7, domain, &sim->bc_handler);
-            if (reflecting)
-                algorithmsECCAPFIM::deposit_charge(after, end.coord, -0.7, domain, &sim->bc_handler);
+            algorithmsECCAPFIM::deposit_charge(after, end.coord, -0.7, domain, &sim->bc_handler);
             const int ghost = GHOST_CELLS;
             Vector3I nodes = domain.num_cells();
             ++nodes[Z];
-            const int first_z = reflecting ? 0 : 1;
-            const int last_z = reflecting ? nodes.z() : nodes.z() - 1;
             for (int i = 0; i < nodes.x(); ++i)
                 for (int j = 0; j < nodes.y(); ++j)
-                    for (int k = first_z; k < last_z; ++k) {
+                    for (int k = 0; k < nodes.z(); ++k) {
                         const Vector3I node = Vector3I(i, j, k) + Vector3I::Constant(ghost);
                         double divergence = 0;
                         for (int d = 0; d < 3; ++d) {
