@@ -6,41 +6,6 @@
 #include "runtime/profiler.h"
 #include "simulation/boundary_conditions.h"
 
-// Signed radial field in normalized units: integral Er dr = -potential_drop.
-double Er0Condition::radial_field(double radius) const {
-    if (profile_ == Er0Profile::Step)
-        return radius >= inner_radius_ && radius <= inner_radius_ + width_ ? -potential_drop_ / width_ : 0.0;
-    if (profile_ == Er0Profile::Plateau) {
-        // Flat Er = -drop/r0 on [width, r0] with cosine ramps of length width at r = 0 and r = r0;
-        // the ramps integrate to width/2 each, so the full drop is kept.
-        if (radius <= 0.0 || radius >= r0_ + width_)
-            return 0.0;
-        const double plateau = -potential_drop_ / r0_;
-        if (radius < width_)
-            return 0.5 * plateau * (1.0 + std::cos(std::numbers::pi * (radius - width_) / width_));
-        if (radius <= r0_)
-            return plateau;
-        return 0.5 * plateau * (1.0 + std::cos(std::numbers::pi * (radius - r0_) / width_));
-    }
-    if (profile_ == Er0Profile::Reversed) {
-        // Two cosine rings of width each, touching at r0: the inner one carries
-        // -drop, the outer +drop, so Er changes sign at r0 and the core sits at
-        // the wall potential; the extremum of the potential is at r0.
-        const double inner = radius - (r0_ - 0.5 * width_);
-        const double outer = radius - (r0_ + 0.5 * width_);
-        const double ring = -potential_drop_ / width_;
-        if (std::abs(inner) < 0.5 * width_)
-            return -ring * (1.0 + std::cos(2.0 * std::numbers::pi * inner / width_));
-        if (std::abs(outer) < 0.5 * width_)
-            return ring * (1.0 + std::cos(2.0 * std::numbers::pi * outer / width_));
-        return 0.0;
-    }
-    const double offset = radius - r0_;
-    if (std::abs(offset) >= 0.5 * width_)
-        return 0.0;
-    return -potential_drop_ / width_ * (1.0 + std::cos(2.0 * std::numbers::pi * offset / width_));
-}
-
 namespace {
 
 // Integral of (1 + cos(2 pi (s - centre) / width)) over [from, to] clipped to the ring |s - centre| < width / 2.
@@ -59,13 +24,16 @@ double clipped_length(double from, double to, double lo, double hi) {
 
 }  // namespace
 
-// Integral of radial_field from radius to infinity, so Er = -d(potential)/dr and the wall sits at zero.
+// Integral of the radial field Er from radius to infinity, so Er = -d(potential)/dr and the wall sits
+// at zero. Each profile carries the full potential_drop.
 double Er0Condition::potential(double radius) const {
-    const double inf = std::numeric_limits<double>::infinity();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    // Step: Er = -drop/width on [inner_radius, inner_radius + width].
     if (profile_ == Er0Profile::Step)
         return -potential_drop_ / width_ * clipped_length(radius, inf, inner_radius_, inner_radius_ + width_);
     if (profile_ == Er0Profile::Plateau) {
-        // The ramps are halves of cosine rings of width 2 * width centred at width and r0.
+        // Flat Er = -drop/r0 on [width, r0] with cosine ramps of length width at r = 0 and r = r0;
+        // the ramps are halves of cosine rings of width 2 * width centred at width and r0.
         const double plateau = -potential_drop_ / r0_;
         const double from = std::max(radius, 0.0);
         return plateau * (0.5 * cosine_ring_integral(from, width_, width_, 2.0 * width_) +
@@ -73,10 +41,14 @@ double Er0Condition::potential(double radius) const {
                           0.5 * cosine_ring_integral(std::max(from, r0_), inf, r0_, 2.0 * width_));
     }
     if (profile_ == Er0Profile::Reversed) {
+        // Two cosine rings of width each, touching at r0: the inner one carries
+        // -drop, the outer +drop, so Er changes sign at r0 and the core sits at
+        // the wall potential; the extremum of the potential is at r0.
         const double ring = -potential_drop_ / width_;
         return ring * (cosine_ring_integral(radius, inf, r0_ + 0.5 * width_, width_) -
                        cosine_ring_integral(radius, inf, r0_ - 0.5 * width_, width_));
     }
+    // Cosine: one cosine ring of width centred at r0.
     return -potential_drop_ / width_ * cosine_ring_integral(radius, inf, r0_, width_);
 }
 
@@ -123,8 +95,8 @@ void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, con
                         const double yy = pos.y() - center_y;
                         const double half_x = (d == 0) ? 0.5 * h : 0.0;
                         const double half_y = (d == 1) ? 0.5 * h : 0.0;
-                        value = -(potential(std::hypot(xx + half_x, yy + half_y)) -
-                                  potential(std::hypot(xx - half_x, yy - half_y))) /
+                        value = (potential(std::hypot(xx - half_x, yy - half_y)) -
+                                 potential(std::hypot(xx + half_x, yy + half_y))) /
                                 h;
                     }
                     built.push_back({domain.vind(i, j, k, d), value});
