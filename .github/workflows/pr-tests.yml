@@ -31,6 +31,8 @@ jobs:
     name: CPU performance comparison
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      report: ${{ steps.benchmark.outputs.report }}
     steps:
       - name: Check out the proposed merge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,7 +54,76 @@ jobs:
           cmake --build build --parallel 2 --target beren3d
 
       - name: Compare ECSIM-Corr step times
+        id: benchmark
         shell: bash
         run: |
+          report="$RUNNER_TEMP/cpu-performance.md"
           python3 .github/scripts/compare_cpu_performance.py benchmark-base/build/beren3d build/beren3d |
-            tee -a "$GITHUB_STEP_SUMMARY"
+            tee "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'report<<BEREN_CPU_PERFORMANCE_EOF'
+            cat "$report"
+            echo 'BEREN_CPU_PERFORMANCE_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+  pr-report:
+    name: Post PR check results
+    needs: [cpu-tests, cpu-benchmarks]
+    # Fork and Dependabot runs report through the Checks tab.
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          TEST_RESULT: ${{ needs.cpu-tests.result }}
+          BENCHMARK_RESULT: ${{ needs.cpu-benchmarks.result }}
+          BENCHMARK_REPORT: ${{ needs.cpu-benchmarks.outputs.report }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const eventPR = context.payload.pull_request;
+            const issue = { owner, repo, issue_number: eventPR.number };
+            const { data: currentPR } = await github.rest.pulls.get({
+              owner, repo, pull_number: eventPR.number,
+            });
+            if (currentPR.state !== 'open' || currentPR.head.sha !== eventPR.head.sha) {
+              return;
+            }
+
+            const marker = '<!-- beren-pr-checks -->';
+            const status = {
+              success: '✅ Passed',
+              failure: '❌ Failed',
+              skipped: '➖ Skipped',
+              cancelled: '⚪ Cancelled',
+            };
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = [
+              marker,
+              '## PR checks',
+              '',
+              `- CPU unit and regression tests · ${status[process.env.TEST_RESULT]}`,
+              `- CPU performance comparison · ${status[process.env.BENCHMARK_RESULT]}`,
+              '',
+              `[Workflow run and logs](${runUrl}) · \`${eventPR.head.sha.slice(0, 7)}\``,
+              '',
+              process.env.BENCHMARK_REPORT,
+            ].join('\n').trimEnd();
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...issue, per_page: 100,
+            });
+            const previous = comments.find(comment =>
+              comment.user.login === 'github-actions[bot]' && comment.body.startsWith(marker)
+            );
+            if (previous) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: previous.id, body,
+              });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
