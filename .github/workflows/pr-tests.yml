@@ -26,3 +26,33 @@ jobs:
 
       - name: Build and run tests
         run: cmake --build build --parallel 2 --target run_tests
+
+  cpu-benchmarks:
+    name: CPU performance comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the base revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: benchmark-base
+          persist-credentials: false
+
+      - name: Build both Release binaries
+        run: |
+          cmake -S benchmark-base/srcBeren -B benchmark-base/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build benchmark-base/build --parallel 2 --target beren3d
+          cmake -S srcBeren -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 2 --target beren3d
+
+      - name: Compare ECSIM-Corr step times
+        shell: bash
+        run: |
+          python3 .github/scripts/compare_cpu_performance.py benchmark-base/build/beren3d build/beren3d |
+            tee -a "$GITHUB_STEP_SUMMARY"
