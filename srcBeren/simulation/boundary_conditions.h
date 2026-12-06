@@ -154,7 +154,6 @@ class Er0Condition : public OpenBoundaryCondition {
     // кольца в предписанных Ex/Ey. Результат кешируется (домен неизменен).
     void collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) const;
 
-    double radial_field(double radius) const;
     // Potential with Er = -d(potential)/dr, zero outside the profile.
     double potential(double radius) const;
 
