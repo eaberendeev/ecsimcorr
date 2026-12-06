@@ -766,6 +766,8 @@ void SimulationEccapfim::throw_unconverged(const std::string& solver, double tol
 
 void SimulationEccapfim::accept_particles(ParticleIterations& states) {
     RECORD_TIMER;
+    const IndexRange range = bc_handler.active_range(domain.grid);
+    bool absorbed = false;
     for (ParticleIterations::value_type& entry : states) {
         ParticleIteration& state = entry.second;
         ParticlesArray& sp = *state.species;
@@ -775,10 +777,15 @@ void SimulationEccapfim::accept_particles(ParticleIterations& states) {
             for (size_t p = 0; p < state.trial(cell).size(); ++p) {
                 const Particle& particle = state.trial(cell)[p];
                 const algorithmsECCAPFIM::OrbitBoundaryEvents& event = state.events(cell)[p];
-                if (event.removed != Face::UNAVAILABLE)
-                    sp.step_state.add_loss(
-                        event.removed, get_energy_particle(particle.velocity, sp.mass(), sp.mpw()) + event.tail_work);
-                else
+                if (event.removed != Face::UNAVAILABLE) {
+                    // In cell order, so the energy each impulse removes is exact and reproducible.
+                    const double field_energy = algorithmsECCAPFIM::remove_absorbed_charge(
+                        fieldEn, electric_mask_, range, particle.coord, event.removed, sp.charge() * sp.mpw(), domain,
+                        &bc_handler);
+                    absorbed = true;
+                    sp.step_state.add_loss(event.removed,
+                                           get_energy_particle(particle.velocity, sp.mass(), sp.mpw()) + field_energy);
+                } else
                     sp.add_particle(particle);
                 for (size_t f = 0; f < event.reflected.size(); ++f)
                     if (event.reflected[f] != 0)
@@ -786,6 +793,9 @@ void SimulationEccapfim::accept_particles(ParticleIterations& states) {
             }
         sp.currentOnGrid = state.current;
     }
+
+    if (absorbed)
+        algorithmsECCAPFIM::copy_periodic_nodes(fieldEn, domain, &bc_handler);
 }
 
 void SimulationEccapfim::make_step(int timestep) {
