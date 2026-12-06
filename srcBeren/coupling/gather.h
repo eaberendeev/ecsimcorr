@@ -117,33 +117,34 @@ inline Vector3R interpolateB(const GridNodeView<const Field3d>& field, const Ste
 // half-shifted linear weights along it and quadratic weights across it. Both
 // windows start at the half-shifted origin; the quadratic weights are read from
 // the four-node deposition stencil of the same point.
-template <int Component, int A>
-inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, int local) {
-    constexpr Axis axis = static_cast<Axis>(A);
-    if constexpr (A == Component)
+template <bool along>
+inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, Axis axis, int local) {
+    if constexpr (along)
         return sh(local, axis);
     else
-        return quadratic(sh.origin[A] - quadratic.origin[A] + local, axis);
+        return quadratic(sh.origin[axis] - quadratic.origin[axis] + local, axis);
 }
 
-template <int Component>
+template <int component>
 inline double gather_quadratic_electric_component(const GridNodeView<const Field3d>& field,
                                                   const Stencil3D<4>& quadratic, const Stencil3D<2>& sh) {
-    constexpr int nx = Component == 0 ? 2 : 3;
-    constexpr int ny = Component == 1 ? 2 : 3;
-    constexpr int nz = Component == 2 ? 2 : 3;
-    const int i = sh.origin.x(), j = sh.origin.y(), k = sh.origin.z();
+    constexpr int nx = component == 0 ? 2 : 3;
+    constexpr int ny = component == 1 ? 2 : 3;
+    constexpr int nz = component == 2 ? 2 : 3;
+    const int i = sh.origin.x();
+    const int j = sh.origin.y();
+    const int k = sh.origin.z();
     double result = 0.0;
     for (int x = 0; x < nx; ++x) {
         double plane = 0.0;
         for (int y = 0; y < ny; ++y) {
             double row = 0.0;
             for (int z = 0; z < nz; ++z)
-                row +=
-                    quadratic_electric_weight<Component, 2>(quadratic, sh, z) * field(i + x, j + y, k + z, Component);
-            plane += quadratic_electric_weight<Component, 1>(quadratic, sh, y) * row;
+                row += quadratic_electric_weight<component == 2>(quadratic, sh, Axis::Z, z) *
+                       field(i + x, j + y, k + z, component);
+            plane += quadratic_electric_weight<component == 1>(quadratic, sh, Axis::Y, y) * row;
         }
-        result += quadratic_electric_weight<Component, 0>(quadratic, sh, x) * plane;
+        result += quadratic_electric_weight<component == 0>(quadratic, sh, Axis::X, x) * plane;
     }
     return result;
 }
