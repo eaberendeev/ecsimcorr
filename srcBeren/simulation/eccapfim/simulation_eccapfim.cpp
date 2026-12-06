@@ -776,7 +776,8 @@ void SimulationEccapfim::accept_particles(ParticleIterations& states) {
                 const Particle& particle = state.trial(cell)[p];
                 const algorithmsECCAPFIM::OrbitBoundaryEvents& event = state.events(cell)[p];
                 if (event.removed != Face::UNAVAILABLE)
-                    sp.step_state.add_loss(event.removed, get_energy_particle(particle.velocity, sp.mass(), sp.mpw()));
+                    sp.step_state.add_loss(
+                        event.removed, get_energy_particle(particle.velocity, sp.mass(), sp.mpw()) + event.tail_work);
                 else
                     sp.add_particle(particle);
                 for (size_t f = 0; f < event.reflected.size(); ++f)

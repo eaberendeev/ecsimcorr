@@ -637,6 +637,81 @@ void anderson_stall() {
     }
 }
 
+// An absorbed particle takes its whole charge off the nodes where the field is
+// solved: div E - rho stays unchanged on every node with six free E edges, at
+// an open plane, an er0 plate, the cylinder, and the cylinder touching the box.
+void absorbed_charge_leaves_solved_nodes() {
+    struct Case {
+        const char* name;
+        const char* boundaries;
+        double radius;
+        Vector3R position;
+        Vector3R velocity;
+        const char* species;
+    };
+
+    const char* open = R"([{"open":[{"face":"CYLINDER"},{"face":"ZMIN"},{"face":"ZMAX"}]}])";
+    const char* er0 = R"([{"open":[{"face":"CYLINDER"},{"face":"ZMAX"}]},
+        {"er0":{"face":"ZMIN","mode":"solv","profile":"cosine","r0":2.0,"width":1.0,"potential_drop":30.0}}])";
+    const std::array<Case, 5> cases{
+        {{"open ZMAX", open, 3.5, {4.1, 4.2, 4.6}, {0.05, 0.02, 0.9}, "Electrons"},
+         {"er0 ZMIN", er0, 3.5, {4.1, 4.2, 0.4}, {0.05, 0.02, -0.9}, "Electrons"},
+         {"er0 ZMIN ion", er0, 3.5, {3.3, 4.6, 0.3}, {0.0, 0.01, -0.6}, "Ions"},
+         {"cylinder", open, 3.5, {6.9, 4.1, 2.5}, {0.9, 0.1, 0.0}, "Electrons"},
+         {"cylinder touching the box", open, 4.0, {0.5, 4.1, 2.5}, {-0.9, 0.05, 0.0}, "Electrons"}}};
+    for (const Case& c : cases) {
+        nlohmann::json config = settings();
+        config["NumCellsX"] = 8;
+        config["NumCellsY"] = 8;
+        config["NumCellsZ"] = 5;
+        config["Dx"] = config["Dy"] = config["Dz"] = 1.0;
+        config["Dt"] = 0.8;
+        config["CylinderDomain"] = {{"radius", c.radius}, {"center", {4.0, 4.0}}};
+        config["Boundary_conditions"] = nlohmann::json::parse(c.boundaries);
+        config["Eccapfim"] = {{"preconditioner", "mass_matrix"}, {"coupled_fields", true}, {"coupled_rtol", 1e-13}};
+        std::unique_ptr<SimulationEccapfim> sim = simulation(config);
+        sim->fieldBInit.data().setConstant(0.2);
+        sim->species.at(c.species)->add_particle(Particle(c.position, c.velocity));
+        Field3d free_edges(sim->domain.size(), 3);
+        free_edges.data().setOnes();
+        sim->bc_handler.apply_to_fields(free_edges, FieldType::ELECTRIC, sim->domain);
+        for (const ElectricDirichletEntry& entry : sim->bc_handler.electric_dirichlet(sim->domain)) {
+            const std::array<int, 4> index = sim->domain.grid.pos_vind_range(entry.row);
+            free_edges(index[0], index[1], index[2], index[3]) = 0.0;
+        }
+
+        const auto gauss = [&]() {
+            Field3d rho(sim->domain.size(), 1);
+            sim->collect_charge_density(rho);
+            Field3d defect(sim->domain.size(), 1);
+            spmv(sim->maxwell.divE, sim->fieldEn, defect);
+            defect.data() -= rho.data();
+            return defect;
+        };
+        const Field3d before = gauss();
+        sim->prepare_step(1);
+        sim->make_step(1);
+        check::require(sim->species.at(c.species)->get_total_num_of_particles() == 0,
+                       std::string(c.name) + ": the particle is absorbed");
+        const Field3d after = gauss();
+        const Vector3I size = sim->domain.size();
+        int solved = 0;
+        for (int i = 1; i < size.x(); ++i)
+            for (int j = 1; j < size.y(); ++j)
+                for (int k = 1; k < size.z(); ++k) {
+                    if (free_edges(i, j, k, 0) * free_edges(i - 1, j, k, 0) * free_edges(i, j, k, 1) *
+                            free_edges(i, j - 1, k, 1) * free_edges(i, j, k, 2) * free_edges(i, j, k - 1, 2) ==
+                        0)
+                        continue;
+                    ++solved;
+                    check::near(after(i, j, k, 0) - before(i, j, k, 0), 0, 1e-10,
+                                std::string(c.name) + ": no charge left on a solved node");
+                }
+        check::require(solved > 50, std::string(c.name) + ": solved nodes checked");
+        sim->finalize();
+    }
+}
+
 void external_work() {
     std::unique_ptr<SimulationEccapfim> sim = simulation(settings());
     sim->fieldE_external.data().setConstant(0.07);
@@ -751,5 +826,6 @@ int main() {
         failure_is_not_a_step();
         check::scenario("ECCAPFIM accept_rtol for unconverged coupled steps", accept_unconverged_step);
         check::scenario("ECCAPFIM Anderson stops on a residual floor", anderson_stall);
+        check::scenario("ECCAPFIM absorbed charge leaves the solved nodes", absorbed_charge_leaves_solved_nodes);
     });
 }

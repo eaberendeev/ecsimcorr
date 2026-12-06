@@ -355,6 +355,74 @@ void deposit_charge(Field3d& density, const Vector3R& position, double charge_we
             }
 }
 
+namespace {
+// At the wall point the quadratic shape of an absorbed particle still lies on
+// solved nodes (1/8 of the charge on the first interior node of a plane, most of
+// it at the cylinder, whose wall is a staircase of nodes): removing it there
+// leaves that charge in div E with no particle. The current is carried on to the
+// absorbed-path end of the explicit deposits, where the shape covers only wall
+// and outside nodes. Returns the work q E . dl of the field on that tail.
+double deposit_absorption_tail(const Field3d& electric, Field3d& current, const BoundaryCrossing& hit,
+                               double charge_weight, double dt, const Domain& domain,
+                               const BoundaryConditionHandler* bc) {
+    Vector3R end = hit.point;
+    if (hit.face == Face::CYLINDER)
+        end = cylinder_absorbed_path_end(domain, hit.point, shape_support_radius<Shape2>());
+    else
+        extend_absorbed_path_end(hit.face, domain, end);
+    // A cylinder that touches the box leaves no outside nodes beyond the box:
+    // half a cell past a box face already takes the shape off the solved nodes.
+    for (int d = 0; d < 3; ++d) {
+        const double half_cell = 0.5 * domain.cell_size(d);
+        end[d] = std::clamp(end[d], domain.geom.box_min[d] - half_cell, domain.geom.box_max[d] + half_cell);
+    }
+
+    const Vector3R tail = end - hit.point;
+    if (tail.length() == 0)
+        return 0;
+
+    // deposit_orbit and the electric part of gather_orbit on one pass. Past the
+    // wall a piece stencil can reach one node beyond the stored ones; the shape
+    // weight there is zero (the field is not solved there anyway), so it is skipped.
+    const Vector3R a = domain.to_cell_coordinates(hit.point);
+    const Vector3R b = domain.to_cell_coordinates(end);
+    const std::vector<double>& cuts = orbit_cuts(a, b);
+    CurrentBuffer<3> weights;
+    double work = 0;
+    for (size_t s = 1; s < cuts.size(); ++s) {
+        const Vector3I first = fill_orbit_weights(a + cuts[s - 1] * (b - a), a + cuts[s] * (b - a), weights);
+        const Vector3R displacement = (cuts[s] - cuts[s - 1]) * tail;
+        int index[3][3];
+        bool stored[3][3];
+        for (int d = 0; d < 3; ++d)
+            for (int n = 0; n < 3; ++n) {
+                const int node = first[d] + n;
+                const bool periodic = !bc || bc->is_periodic(d);
+                index[d][n] = periodic ? periodic_node(node, d, domain) : node + GHOST_CELLS;
+                stored[d][n] = periodic || (index[d][n] >= 0 && index[d][n] < domain.size()[d]);
+            }
+
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k)
+                    for (int c = 0; c < 3; ++c) {
+                        const double weight = weights(i, j, k, c);
+                        if (weight == 0)
+                            continue;
+                        if (!(stored[0][i] && stored[1][j] && stored[2][k])) {
+                            assert(std::abs(weight) < 1e-12);
+                            continue;
+                        }
+                        current(index[0][i], index[1][j], index[2][k], c) +=
+                            (charge_weight / dt) * displacement[c] * weight;
+                        work += charge_weight * displacement[c] * weight *
+                                electric(index[0][i], index[1][j], index[2][k], c);
+                    }
+    }
+    return work;
+}
+}   // namespace
+
 Particle advance_particle(const Particle& initial, const Field3d& electric, const Field3d& magnetic, Field3d& current,
                           double charge_mass, double charge_weight, double dt, const Domain& domain, double tolerance,
                           int max_iterations, const BoundaryConditionHandler* bc, const PathPolicy& policy,
@@ -591,6 +659,8 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                                                             : ParticleFateResult{ParticleFate::Removed, hit.face};
             if (fate.fate == ParticleFate::Removed) {
                 events->removed = hit.face;
+                if (charge_weight != 0)
+                    events->tail_work = deposit_absorption_tail(electric, current, hit, charge_weight, dt, domain, bc);
                 return start;
             }
 
