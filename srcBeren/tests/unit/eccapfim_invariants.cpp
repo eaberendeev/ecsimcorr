@@ -621,15 +621,10 @@ void accept_unconverged_step() {
 void anderson_stall() {
     for (const int stall : {0, 3}) {
         nlohmann::json config = settings();
-        config["Eccapfim"] = {{"preconditioner", "mass_matrix"},
-                              {"coupled_fields", true},
-                              {"coupled_solver", "anderson"},
-                              {"coupled_max_outer", 60},
-                              {"coupled_atol", 1e-30},
-                              {"coupled_rtol", 0.0},
-                              {"anderson_stall", stall},
-                              {"fallback_max_outer", 2},
-                              {"accept_rtol", 1.0}};
+        config["Eccapfim"] = {
+            {"preconditioner", "mass_matrix"}, {"coupled_fields", true},  {"coupled_solver", "anderson"},
+            {"coupled_max_outer", 60},         {"coupled_atol", 1e-30},   {"coupled_rtol", 0.0},
+            {"anderson_stall", stall},         {"fallback_max_outer", 2}, {"accept_rtol", 1.0}};
         std::unique_ptr<SimulationEccapfim> sim = simulation(config);
         sim->species.at("Electrons")->add_particle(Particle({2.79, 1.0, 1.0}, {0.3, 0.1, 0}));
         sim->prepare_step(1);
