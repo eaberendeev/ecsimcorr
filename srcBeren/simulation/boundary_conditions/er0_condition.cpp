@@ -1,17 +1,55 @@
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include "runtime/profiler.h"
 #include "simulation/boundary_conditions.h"
 
-// Signed radial field in normalized units: integral Er dr = -potential_drop.
-double Er0Condition::radial_field(double radius) const {
-    if (profile_ == Er0Profile::Step)
-        return radius >= inner_radius_ && radius <= inner_radius_ + width_ ? -potential_drop_ / width_ : 0.0;
-    const double offset = radius - r0_;
-    if (std::abs(offset) >= 0.5 * width_)
+namespace {
+
+// Integral of (1 + cos(2 pi (s - centre) / width)) over [from, to] clipped to the ring |s - centre| < width / 2.
+double cosine_ring_integral(double from, double to, double centre, double width) {
+    const double a = std::max(from, centre - 0.5 * width);
+    const double b = std::min(to, centre + 0.5 * width);
+    if (b <= a)
         return 0.0;
-    return -potential_drop_ / width_ * (1.0 + std::cos(2.0 * std::numbers::pi * offset / width_));
+    const double k = 2.0 * std::numbers::pi / width;
+    return b - a + (std::sin(k * (b - centre)) - std::sin(k * (a - centre))) / k;
+}
+
+double clipped_length(double from, double to, double lo, double hi) {
+    return std::max(0.0, std::min(to, hi) - std::max(from, lo));
+}
+
+}  // namespace
+
+// Integral of the radial field Er from radius to infinity, so Er = -d(potential)/dr and the wall sits
+// at zero. Each profile carries the full potential_drop.
+double Er0Condition::potential(double radius) const {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    // Step: Er = -drop/width on [inner_radius, inner_radius + width].
+    if (profile_ == Er0Profile::Step)
+        return -potential_drop_ / width_ * clipped_length(radius, inf, inner_radius_, inner_radius_ + width_);
+    if (profile_ == Er0Profile::Plateau) {
+        // Flat Er = -drop/r0 on [width, r0] with cosine ramps of length width at r = 0 and r = r0;
+        // the ramps are halves of cosine rings of width 2 * width centred at width and r0.
+        const double plateau = -potential_drop_ / r0_;
+        const double from = std::max(radius, 0.0);
+        return plateau * (0.5 * cosine_ring_integral(from, width_, width_, 2.0 * width_) +
+                          clipped_length(from, inf, width_, r0_) +
+                          0.5 * cosine_ring_integral(std::max(from, r0_), inf, r0_, 2.0 * width_));
+    }
+    if (profile_ == Er0Profile::Reversed) {
+        // Two cosine rings of width each, touching at r0: the inner one carries
+        // -drop, the outer +drop, so Er changes sign at r0 and the core sits at
+        // the wall potential; the extremum of the potential is at r0.
+        const double ring = -potential_drop_ / width_;
+        return ring * (cosine_ring_integral(radius, inf, r0_ + 0.5 * width_, width_) -
+                       cosine_ring_integral(radius, inf, r0_ - 0.5 * width_, width_));
+    }
+    // Cosine: one cosine ring of width centred at r0.
+    return -potential_drop_ / width_ * cosine_ring_integral(radius, inf, r0_, width_);
 }
 
 void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) const {
@@ -49,14 +87,17 @@ void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, con
                         continue;
 
                     double value = 0.0;
+                    // Ex/Ey are the discrete gradient of the node potential, so the
+                    // prescribed in-plane field has zero discrete curl and drives no Bz.
                     if (d < 2 && k == k_face && width_ > 0.0) {
+                        const double h = (d == 0) ? dx : dy;
                         const double xx = pos.x() - center_x;
                         const double yy = pos.y() - center_y;
-                        const double rr = std::hypot(xx, yy);
-                        if (rr > 0.0) {
-                            const double coord = (d == 0) ? xx : yy;
-                            value = radial_field(rr) * coord / rr;
-                        }
+                        const double half_x = (d == 0) ? 0.5 * h : 0.0;
+                        const double half_y = (d == 1) ? 0.5 * h : 0.0;
+                        value = (potential(std::hypot(xx - half_x, yy - half_y)) -
+                                 potential(std::hypot(xx + half_x, yy + half_y))) /
+                                h;
                     }
                     built.push_back({domain.vind(i, j, k, d), value});
                 }
