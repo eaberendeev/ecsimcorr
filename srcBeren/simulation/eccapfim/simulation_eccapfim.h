@@ -150,7 +150,7 @@ class SimulationEccapfim : public Simulation {
     [[noreturn]] void throw_unconverged(const std::string& solver, double tolerance) const;
     // `initial_norm`: |F| of the first iterate of the step, for the relative tolerance.
     // Returns false if not converged; `state` and `residual` are then the last iterate.
-    bool solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm);
+    bool solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm, int max_outer);
     // Accepts an unconverged solve within accept_rtol_ (logged and counted), throws otherwise.
     void accept_or_throw(const std::string& solver, double initial_norm);
     void solve_fields_newton_krylov(Vector& state, Vector& residual);
@@ -164,6 +164,13 @@ class SimulationEccapfim : public Simulation {
     double coupled_atol_ = 1e-10;
     double coupled_rtol_ = 1e-10;
     int coupled_max_outer_ = 100;
+    // Eccapfim.anderson_stall: Anderson stops after this many iterations
+    // without halving its best residual (0: only at coupled_max_outer). A
+    // particle that is absorbed at one iterate and kept at the next leaves a
+    // residual floor no iteration removes.
+    int anderson_stall_ = 10;
+    // Eccapfim.fallback_max_outer: NGMRES iterations after a failed Anderson.
+    int fallback_max_outer_ = 10;
     int coupled_gmres_restart_ = 20;
     int coupled_gmres_max_ = 60;
     // Eccapfim.accept_rtol: an unconverged step with |F| <= atol + accept_rtol |F_0|

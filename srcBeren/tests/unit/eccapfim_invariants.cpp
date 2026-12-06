@@ -615,6 +615,33 @@ void accept_unconverged_step() {
     }
 }
 
+// A tolerance below roundoff leaves Anderson on a residual floor, as a particle
+// flipping between absorbed and kept does: with anderson_stall it stops early
+// and the short NGMRES fallback ends the step.
+void anderson_stall() {
+    for (const int stall : {0, 3}) {
+        nlohmann::json config = settings();
+        config["Eccapfim"] = {{"preconditioner", "mass_matrix"},
+                              {"coupled_fields", true},
+                              {"coupled_solver", "anderson"},
+                              {"coupled_max_outer", 60},
+                              {"coupled_atol", 1e-30},
+                              {"coupled_rtol", 0.0},
+                              {"anderson_stall", stall},
+                              {"fallback_max_outer", 2},
+                              {"accept_rtol", 1.0}};
+        std::unique_ptr<SimulationEccapfim> sim = simulation(config);
+        sim->species.at("Electrons")->add_particle(Particle({2.79, 1.0, 1.0}, {0.3, 0.1, 0}));
+        sim->prepare_step(1);
+        sim->make_step(1);
+        if (stall == 0)
+            check::require(sim->nonlinear_iterations == 60 + 2, "without anderson_stall Anderson runs to the limit");
+        else
+            check::require(sim->nonlinear_iterations < 30, "anderson_stall stops Anderson on a residual floor");
+        sim->finalize();
+    }
+}
+
 void external_work() {
     std::unique_ptr<SimulationEccapfim> sim = simulation(settings());
     sim->fieldE_external.data().setConstant(0.07);
@@ -728,5 +755,6 @@ int main() {
         particle_failure_dump();
         failure_is_not_a_step();
         check::scenario("ECCAPFIM accept_rtol for unconverged coupled steps", accept_unconverged_step);
+        check::scenario("ECCAPFIM Anderson stops on a residual floor", anderson_stall);
     });
 }
