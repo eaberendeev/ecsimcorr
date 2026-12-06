@@ -236,8 +236,7 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
 // P = [[I + dt/2 M, -dt/2 curl_B], [dt/2 curl_E, I]]; then x^A minimizes the
 // linearized residual over the history of iterates. Every candidate is judged
 // by the full nonlinear residual, i.e. by a complete particle push.
-bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm,
-                                             int max_outer) {
+bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, double initial_norm, int max_outer) {
     RECORD_TIMER;
     constexpr double gamma_a = 2.0;
     constexpr double epsilon_b = 0.1;
