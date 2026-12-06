@@ -72,6 +72,7 @@ Vector3R SecondaryEmissionModel::reflect_inward(const Vector3R& coord, const Dom
 
 Vector3R SecondaryEmissionModel::wall_crossing(const Particle& src, const Domain& domain) const {
     // Back along the last straight drift to the face, kept a rounding step inside the domain.
+    // The box is [box_min, box_max) (Geometry::contains): box_min is inside, box_max is not.
     const Vector3R& box_min = domain.geom.box_min;
     const Vector3R& box_max = domain.geom.box_max;
     if (face_ == Face::CYLINDER) {

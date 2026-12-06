@@ -107,9 +107,10 @@ void SimulationEcsimCorr::refine_predicted_field() {
 SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::push_velocities_and_solve_endpoint_field() {
     SecondHalfStepResults second_half_step = advance_velocities_and_deposit_second_half_current();
     collect_current(fieldJe);
-    if (emission_current_.capacity() != 0)
-        fieldJe += emission_current_;
-    solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
+    if (emission_current_.capacity() == 0)
+        solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
+    else
+        solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe + emission_current_, dt_);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
     return second_half_step;
 }
@@ -197,9 +198,8 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 
     if (check_continuity) {
         const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
-        // rho^n already holds the secondaries the birth current brings in.
-        const Field3d particle_current = emission_current_.capacity() != 0 ? fieldJe - emission_current_ : fieldJe;
-        continuity_ = measure_charge_continuity(*charge_before, charge_after, particle_current, maxwell.divE, dt);
+        // fieldJe excludes the birth current: rho^n already holds the secondaries it brings in.
+        continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
     }
 
     // Secondaries did not contribute to this step's current/response.

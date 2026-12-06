@@ -62,7 +62,7 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 }
 
 void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B,
-                                                                      Field3d& J, const double dt) {
+                                                                      const Field3d& J, const double dt) {
     RECORD_TIMER;
 
     timer::commonTimer timerRhs("make rhs");
@@ -81,7 +81,10 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
 namespace {
 
 // End of the absorbed path of a particle that left through the wall at birth;
-// false when birth is not on a wall face.
+// false when birth is not on a wall face. Every secondary is born inside the
+// domain: from_wall models put it on the crossed face (up to a rounding step),
+// mirror models a part of a step inside. So the side of the face cannot tell
+// them apart, the distance to it does.
 bool wall_birth_path_start(const Vector3R& birth, const Domain& domain, double support_radius, Vector3R& start) {
     const Vector3R& box_min = domain.geom.box_min;
     const Vector3R& box_max = domain.geom.box_max;
@@ -122,16 +125,16 @@ bool deposit_wall_birth_current(const std::unordered_map<std::string, std::vecto
         const Vector3R q = (sp.charge() * sp.mpw() / (6 * dt)) * domain.cell_size();
         for (const Particle& particle : entry.second) {
             Vector3R start;
-            if (!wall_birth_path_start(particle.coord, domain, shape_support_radius<shape>(), start))
-                continue;
-            deposited = true;
-            deposit_absorption_tail<shape, SMAX>(start, particle.coord, domain,
-                                                 [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
-                                                     CurrentBuffer<SMAX> buffer;
-                                                     buffer.zero();
-                                                     decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
-                                                     flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
-                                                 });
+            if (wall_birth_path_start(particle.coord, domain, shape_support_radius<shape>(), start)) {
+                deposited = true;
+                deposit_absorption_tail<shape, SMAX>(
+                    start, particle.coord, domain, [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
+                        CurrentBuffer<SMAX> buffer;
+                        buffer.zero();
+                        decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
+                        flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
+                    });
+            }
         }
     }
     return deposited;
