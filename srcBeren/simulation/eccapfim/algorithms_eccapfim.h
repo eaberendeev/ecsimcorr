@@ -62,6 +62,9 @@ struct OrbitBoundaryEvents {
     // are at most dt / 2^level. It only grows, so a particle whose orbit had
     // to be split once keeps the same split and J[E] stays continuous.
     int level = 0;
+    // Work q E . dl of the field on the current tail that carries an absorbed
+    // particle's charge off the solved nodes: energy that leaves with it.
+    double tail_work = 0;
 };
 
 // x and v are colocated at integer times. Each unwrapped substep is deposited
