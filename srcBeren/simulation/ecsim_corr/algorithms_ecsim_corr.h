@@ -136,6 +136,8 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
 #pragma omp parallel
     for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
 #pragma omp for schedule(dynamic, 1)
-        for (int t = 0; t < std::ssize(tiles_of_color); ++t) tiles.for_each_cell(tiles_of_color[t], deposit_cell);
+        for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
+            tiles.for_each_cell(tiles_of_color[t], deposit_cell);
+        }
     }
 }

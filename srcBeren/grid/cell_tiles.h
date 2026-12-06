@@ -54,7 +54,7 @@ class CellTiles {
     }
 
     template <typename Visit>
-    void for_each_cell(const Vector3I& tile, Visit&& visit) const {
+    void for_each_cell(const Vector3I& tile, const Visit& visit) const {
         for (int x = starts_[0][tile.x()]; x < starts_[0][tile.x() + 1]; ++x)
             for (int y = starts_[1][tile.y()]; y < starts_[1][tile.y() + 1]; ++y)
                 for (int z = starts_[2][tile.z()]; z < starts_[2][tile.z() + 1]; ++z) visit(Vector3I(x, y, z));

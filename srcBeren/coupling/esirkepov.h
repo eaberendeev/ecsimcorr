@@ -1,6 +1,8 @@
 #pragma once
 #include <omp.h>
 
+#include <algorithm>
+
 #include "coupling/stencil.h"
 #include "grid/domain.h"
 #include "include/config.h"
@@ -47,31 +49,32 @@ struct CurrentBuffer {
     }
 };
 
+// Buffer nodes [lo, hi) along each axis that lie in storage. A particle can
+// start exactly on the upper wall: its shape fits in ghost nodes, but the
+// enclosing buffer can include zero padding outside the grid.
 template <int SMAX>
-inline void flush_current_buffer_with_check(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
-                                            const Vector3I& storage_origin) noexcept;
+inline void buffer_nodes_in_storage(const Vector3I& sizes, const Vector3I& storage_origin, Vector3I& lo,
+                                    Vector3I& hi) noexcept {
+    for (int a = 0; a < 3; ++a) {
+        lo[a] = std::max(0, -storage_origin[a]);
+        hi[a] = std::min(SMAX, sizes[a] - storage_origin[a]);
+    }
+}
 
 // Перенос локального буфера в глобальное поле fieldJ (атомарно)
 template <int SMAX>
 inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
                                  const Vector3I& storage_origin) noexcept {
-    // A particle can start exactly on the upper wall. Its shape fits in ghost
-    // nodes, but the enclosing buffer can include zero padding outside the grid.
     assert(fieldJ.nd() == 3);
-    const Vector3I start = storage_origin;
-    const Vector3I sizes = fieldJ.sizes();
-    const bool fits = start.x() >= 0 && start.y() >= 0 && start.z() >= 0 && start.x() + SMAX <= sizes.x() &&
-                      start.y() + SMAX <= sizes.y() && start.z() + SMAX <= sizes.z();
-    if (!fits) {
-        flush_current_buffer_with_check(fieldJ, buf, storage_origin);
-        return;
-    }
-    for (int n = 0; n < SMAX; ++n) {
-        const int ix = start.x() + n;
-        for (int m = 0; m < SMAX; ++m) {
-            const int iy = start.y() + m;
-            for (int k = 0; k < SMAX; ++k) {
-                const int iz = start.z() + k;
+    Vector3I lo;
+    Vector3I hi;
+    buffer_nodes_in_storage<SMAX>(fieldJ.sizes(), storage_origin, lo, hi);
+    for (int n = lo.x(); n < hi.x(); ++n) {
+        const int ix = storage_origin.x() + n;
+        for (int m = lo.y(); m < hi.y(); ++m) {
+            const int iy = storage_origin.y() + m;
+            for (int k = lo.z(); k < hi.z(); ++k) {
+                const int iz = storage_origin.z() + k;
 #pragma omp atomic update
                 fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
 #pragma omp atomic update
@@ -83,50 +86,21 @@ inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf
     }
 }
 
-// Перенос локального буфера в глобальное поле fieldJ (атомарно)
-template <int SMAX>
-inline void flush_current_buffer_with_check(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
-                                            const Vector3I& storage_origin) noexcept {
-    assert(fieldJ.nd() == 3);
-    const Vector3I start = storage_origin;
-    for (int n = 0; n < SMAX; ++n) {
-        const int ix = start.x() + n;
-        for (int m = 0; m < SMAX; ++m) {
-            const int iy = start.y() + m;
-            for (int k = 0; k < SMAX; ++k) {
-                const int iz = start.z() + k;
-                if (ix >= 0 && iy >= 0 && iz >= 0 && ix < fieldJ.sizes().x() && iy < fieldJ.sizes().y() &&
-                    iz < fieldJ.sizes().z()) {
-#pragma omp atomic update
-                    fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
-#pragma omp atomic update
-                    fieldJ(ix, iy, iz, Axis::Y) += buf(n, m, k, Axis::Y);
-#pragma omp atomic update
-                    fieldJ(ix, iy, iz, Axis::Z) += buf(n, m, k, Axis::Z);
-                }
-            }
-        }
-    }
-}
-
 // Adds the buffer to fieldJ without atomics, for a caller that owns the nodes
 // (cells of one CellTiles color). Nodes outside storage are skipped.
 template <int SMAX>
 inline void add_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
                                const Vector3I& storage_origin) noexcept {
     assert(fieldJ.nd() == 3);
-    const Vector3I start = storage_origin;
-    const Vector3I sizes = fieldJ.sizes();
-    const bool fits = start.x() >= 0 && start.y() >= 0 && start.z() >= 0 && start.x() + SMAX <= sizes.x() &&
-                      start.y() + SMAX <= sizes.y() && start.z() + SMAX <= sizes.z();
-    for (int n = 0; n < SMAX; ++n) {
-        const int ix = start.x() + n;
-        for (int m = 0; m < SMAX; ++m) {
-            const int iy = start.y() + m;
-            for (int k = 0; k < SMAX; ++k) {
-                const int iz = start.z() + k;
-                if (!fits && (ix < 0 || iy < 0 || iz < 0 || ix >= sizes.x() || iy >= sizes.y() || iz >= sizes.z()))
-                    continue;
+    Vector3I lo;
+    Vector3I hi;
+    buffer_nodes_in_storage<SMAX>(fieldJ.sizes(), storage_origin, lo, hi);
+    for (int n = lo.x(); n < hi.x(); ++n) {
+        const int ix = storage_origin.x() + n;
+        for (int m = lo.y(); m < hi.y(); ++m) {
+            const int iy = storage_origin.y() + m;
+            for (int k = lo.z(); k < hi.z(); ++k) {
+                const int iz = storage_origin.z() + k;
                 fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
                 fieldJ(ix, iy, iz, Axis::Y) += buf(n, m, k, Axis::Y);
                 fieldJ(ix, iy, iz, Axis::Z) += buf(n, m, k, Axis::Z);
