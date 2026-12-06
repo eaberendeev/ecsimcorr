@@ -106,7 +106,7 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     require_gather_grid(fieldB, domain.grid);
     const Array3D<std::vector<Particle>>& particlesData = sp.cells();
 
-#pragma omp parallel for schedule(dynamic, 64)
+#pragma omp parallel for schedule(dynamic, sp.omp_granularity())
     for (int pk = 0; pk < particlesData.capacity(); ++pk) {
         const std::vector<Particle>& particles = particlesData(pk);
         if (particles.empty())

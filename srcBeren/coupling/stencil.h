@@ -101,13 +101,12 @@ Stencil3D<ST == ShapeType::Linear ? 2 : 3> make_point_stencil(const Vector3R& co
 // half-shifted linear weights along it and quadratic weights across it. Both
 // windows start at the half-shifted origin; the quadratic weights are read from
 // the four-node deposition stencil of the same point.
-template <int Component, int A>
-inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, int local) {
-    constexpr Axis axis = static_cast<Axis>(A);
-    if constexpr (A == Component)
+template <bool along>
+inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, Axis axis, int local) {
+    if constexpr (along)
         return sh(local, axis);
     else
-        return quadratic(sh.origin[A] - quadratic.origin[A] + local, axis);
+        return quadratic(sh.origin[axis] - quadratic.origin[axis] + local, axis);
 }
 
 // Four-node deposition envelope anchored to the particle's logical cell.

@@ -97,30 +97,6 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);
 }
 
-// The predictor current Jp and the response L use the linear shape, while the
-// particles feel the compatible quadratic-across force. The mismatch acts as a
-// hyper-resistivity on the transverse field. One quasi-Newton step replaces the
-// linear point current by the compatible one, with I-M+L as the approximate
-// derivative; the trajectory current and the scheme's conservation are untouched.
-void SimulationEcsimCorr::refine_quadratic_point_predictor(const Operator& predictor, bool check) {
-    RECORD_TIMER;
-    const Field3d residual = quadratic_point_residual();
-    const double before = residual.norm();
-    if (before == 0)
-        return;
-    Field3d update(field_system.unknowns());
-    update.setZero();
-    const double error = solve_linear_system<BicgstabSolver<Field3d>>(predictor, residual, update, update);
-    Field3d correction(domain.size(), 3);
-    field_system.prolong(update, correction);
-    fieldEp += correction;
-    bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
-    LOG_STEP("  quadratic predictor: initial residual=" << before << " solver error=" << error << "\n");
-    if (check)
-        LOG_STEP("  quadratic predictor check: residual after/before=" << quadratic_point_residual().norm() / before
-                                                                       << "\n");
-}
-
 // Particles are pushed by the predicted field E', while E^{n+1} follows from
 // their Esirkepov current, so E' differs from (E^n+E^{n+1})/2. One quasi-Newton
 // step towards equality, with the ECSIM response L standing for the derivative
@@ -216,8 +192,22 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     // --- solve A*E'_{n+1/2}=f(E_n, B_n, J(x_{n+1/2})).
     const Operator& predictor = predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp);
     bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
-    if (quadratic_point_predictor_)
-        refine_quadratic_point_predictor(predictor, timestep == system_config.value("StartTimeStep", 0) + 1);
+    // The predictor current Jp and the response L use the linear shape, while the
+    // particles feel the compatible quadratic-across force. The mismatch acts as a
+    // hyper-resistivity on the transverse field. One quasi-Newton step replaces the
+    // linear point current by the compatible one, with I-M+L as the approximate
+    // derivative; the trajectory current and the scheme's conservation are untouched.
+    if (quadratic_point_predictor_) {
+        const Field3d residual = quadratic_point_residual();
+        Field3d update(field_system.unknowns());
+        update.setZero();
+        const double error = solve_linear_system<BicgstabSolver<Field3d>>(predictor, residual, update, update);
+        Field3d correction(domain.size(), 3);
+        field_system.prolong(update, correction);
+        fieldEp += correction;
+        bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
+        LOG_STEP("  quadratic predictor: initial residual=" << residual.norm() << " solver error=" << error << "\n");
+    }
 
     // Keep outgoing particles in the same storage until correction and
     // application of these saved decisions. Field solves do not move particles.

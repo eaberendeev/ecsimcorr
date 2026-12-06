@@ -68,7 +68,6 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void restore_midpoint_states(const MidpointStates& states);
     void refine_predicted_field();
     Field3d quadratic_point_residual();
-    void refine_quadratic_point_predictor(const Operator& predictor, bool check);
     SecondHalfStepResults push_velocities_and_solve_endpoint_field();
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
