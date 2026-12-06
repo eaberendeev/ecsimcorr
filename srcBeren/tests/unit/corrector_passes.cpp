@@ -6,9 +6,11 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <random>
 #include <stdexcept>
 
 #include "diagnostics/Diagnostic.h"
+#include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
 #include "test_support.h"
 
@@ -125,6 +127,60 @@ void quadratic_predictor_at_walls() {
     }
 }
 
+// The trial current is added in colored cell tiles without atomics; each
+// particle deposited on its own stencil and added in turn must give the same
+// current. Odd tile counts and z tiles are covered by the box sizes.
+void tiled_trial_current_matches_particle_deposit() {
+    for (const Vector3I& cells : {Vector3I(9, 7, 10), Vector3I(4, 4, 4), Vector3I(13, 5, 3)}) {
+        Domain domain;
+        domain.init(cells, Vector3R(0.5, 0.7, 0.6));
+        ParticlesArray sp(check::species("Electrons", -1, 1, 1, 6), domain);
+        std::mt19937_64 rng(11);
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        std::normal_distribution<double> normal(0.0, 0.2);
+        const Vector3R size = domain.cell_size();
+        for (int p = 0; p < 6 * cells.x() * cells.y() * cells.z(); ++p)
+            sp.add_particle(Particle(Vector3R(cells.x() * size.x() * unit(rng), cells.y() * size.y() * unit(rng),
+                                              cells.z() * size.z() * unit(rng)),
+                                     Vector3R(normal(rng), normal(rng), normal(rng))));
+        Field3d electric(domain.size(), 3), magnetic(domain.size(), 3);
+        for (int i = 0; i < domain.size().x(); ++i)
+            for (int j = 0; j < domain.size().y(); ++j)
+                for (int k = 0; k < domain.size().z(); ++k)
+                    for (int d = 0; d < 3; ++d) {
+                        electric(i, j, k, d) = normal(rng);
+                        magnetic(i, j, k, d) = normal(rng);
+                    }
+        const double dt = 1.2;
+        Field3d tiled(domain.size(), 3), expected(domain.size(), 3);
+        tiled.setZero();
+        expected.setZero();
+        deposit_trial_point_current<ShapeType::Quadratic>(sp, electric, magnetic, dt, tiled);
+
+        const double qm = sp.charge() / sp.mass();
+        for (int cell = 0; cell < sp.cells().capacity(); ++cell)
+            for (const Particle& particle : sp.cells()(cell)) {
+                const Vector3R coord = domain.to_cell_coordinates(particle.coord);
+                const Vector3I point = checked_floor_index(coord);
+                const Stencil3D<4> shape = make_deposition_stencil<Shape2>(coord);
+                const Stencil3D<2> no = make_linear_stencil_at(coord, point);
+                const Stencil3D<2> sh =
+                    make_linear_stencil_at(coord, linear_half_shifted_origin(coord, point), Vector3R::Constant(0.5));
+                Particle trial = particle;
+                borisPusher::update_vEB(trial, qm, gather_quadratic_electric(electric, shape, sh),
+                                        interpolateB(magnetic, no, sh), dt);
+                CurrentBuffer<4> buffer;
+                buffer.zero();
+                decompose_quadratic_point_current(
+                    shape, sh, 0.5 * sp.charge() * sp.mpw() * (particle.velocity + trial.velocity), buffer);
+                flush_current_buffer(expected, buffer, to_storage_index(shape.origin));
+            }
+        check::require(
+            (tiled.data() - expected.data()).cwiseAbs().maxCoeff() <= 1e-13 * expected.data().cwiseAbs().maxCoeff(),
+            "tiled trial current equals the particle-by-particle deposit");
+    }
+}
+
 void negative_pass_count_is_rejected() {
     char program[] = "corrector_passes";
     char* argv[] = {program};
@@ -145,6 +201,8 @@ void scenarios() {
                     quadratic_predictor_shrinks_field_mismatch);
     check::scenario("ECSIM-Corr: the quadratic point predictor next to an open wall and er0",
                     quadratic_predictor_at_walls);
+    check::scenario("ECSIM-Corr: the tiled trial current equals a particle-by-particle deposit",
+                    tiled_trial_current_matches_particle_deposit);
     check::scenario("ECSIM-Corr: a negative corrector pass count is rejected", negative_pass_count_is_rejected);
 }
 }   // namespace

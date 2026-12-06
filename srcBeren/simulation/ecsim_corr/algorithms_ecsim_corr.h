@@ -2,6 +2,7 @@
 
 #include "coupling/current.h"
 #include "coupling/gather.h"
+#include "grid/cell_tiles.h"
 #include "particles/boris_pusher.h"
 #include "particles/particle_array.h"
 
@@ -92,6 +93,8 @@ inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, co
 
 // fieldJ += q*mpw*(v^n+v')/2 S, with v' from a trial Boris push in E, B and S
 // the weights of the compatible Corr force. The particles are not changed.
+// A cell writes the nodes from x-1 to x+2, so CellTiles of three cells let
+// tiles of one color add their buffers without atomics.
 template <ShapeType ST>
 inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB,
                                         double dt, Field3d& fieldJ) {
@@ -105,13 +108,14 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     require_gather_grid(fieldE, domain.grid);
     require_gather_grid(fieldB, domain.grid);
     const Array3D<std::vector<Particle>>& particlesData = sp.cells();
+    const CellTiles tiles(particlesData.size(), domain.num_cells(), 3, omp_get_max_threads());
 
-#pragma omp parallel for schedule(dynamic, sp.omp_granularity())
-    for (int pk = 0; pk < particlesData.capacity(); ++pk) {
-        const std::vector<Particle>& particles = particlesData(pk);
+    auto deposit_cell = [&](const Vector3I& cell) {
+        const std::vector<Particle>& particles = particlesData(cell.x(), cell.y(), cell.z());
         if (particles.empty())
-            continue;
+            return;
         const Vector3I point_origin = checked_floor_index(domain.to_cell_coordinates(particles.front().coord));
+        assert(to_storage_index(point_origin) == cell && "the tile owns the nodes of its cells");
         const Vector3I cell_origin = deposition_origin(point_origin);
         CurrentBuffer<4> cellBuf;
         cellBuf.zero();
@@ -126,6 +130,12 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
                                     interpolateB(fieldB, no, sh), dt);
             decompose_quadratic_point_current(shape, sh, 0.5 * weight * (particle.velocity + trial.velocity), cellBuf);
         }
-        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+        add_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+    };
+
+#pragma omp parallel
+    for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
+#pragma omp for schedule(dynamic, 1)
+        for (int t = 0; t < std::ssize(tiles_of_color); ++t) tiles.for_each_cell(tiles_of_color[t], deposit_cell);
     }
 }

@@ -109,6 +109,32 @@ inline void flush_current_buffer_with_check(Field3d& fieldJ, const CurrentBuffer
     }
 }
 
+// Adds the buffer to fieldJ without atomics, for a caller that owns the nodes
+// (cells of one CellTiles color). Nodes outside storage are skipped.
+template <int SMAX>
+inline void add_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
+                               const Vector3I& storage_origin) noexcept {
+    assert(fieldJ.nd() == 3);
+    const Vector3I start = storage_origin;
+    const Vector3I sizes = fieldJ.sizes();
+    const bool fits = start.x() >= 0 && start.y() >= 0 && start.z() >= 0 && start.x() + SMAX <= sizes.x() &&
+                      start.y() + SMAX <= sizes.y() && start.z() + SMAX <= sizes.z();
+    for (int n = 0; n < SMAX; ++n) {
+        const int ix = start.x() + n;
+        for (int m = 0; m < SMAX; ++m) {
+            const int iy = start.y() + m;
+            for (int k = 0; k < SMAX; ++k) {
+                const int iz = start.z() + k;
+                if (!fits && (ix < 0 || iy < 0 || iz < 0 || ix >= sizes.x() || iy >= sizes.y() || iz >= sizes.z()))
+                    continue;
+                fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
+                fieldJ(ix, iy, iz, Axis::Y) += buf(n, m, k, Axis::Y);
+                fieldJ(ix, iy, iz, Axis::Z) += buf(n, m, k, Axis::Z);
+            }
+        }
+    }
+}
+
 // Endpoint weights must share logical nodes so their difference is the local
 // charge change. The buffer is rooted at that same origin.
 template <int ShapeSize>
