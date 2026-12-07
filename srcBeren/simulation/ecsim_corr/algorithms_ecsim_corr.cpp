@@ -1,8 +1,10 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "coupling/esirkepov.h"
 #include "diagnostics/Diagnostic.h"
 #include "fields/solverSLE.h"
+#include "particles/particle_path.h"
 #include "runtime/log_macros.h"
 #include "simulation_ecsim_corr.h"
 
@@ -68,7 +70,7 @@ Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, co
 }
 
 void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B,
-                                                                      Field3d& J, const double dt) {
+                                                                      const Field3d& J, const double dt) {
     RECORD_TIMER;
 
     const Field3d rhs = endpoint_rhs(E, B, J, dt);
@@ -77,4 +79,48 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
                                                                     solution, solution);
     field_system.prolong(solution, rhs, En);
     LOG_STEP("  corr solver error=" << err << "\n");
+}
+
+bool has_wall_births(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries) {
+    for (const std::pair<const std::string, std::vector<EmittedParticle>>& entry : secondaries) {
+        for (const EmittedParticle& born : entry.second) {
+            if (born.birth_face != Face::UNAVAILABLE) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void deposit_wall_birth_current(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries,
+                                const std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& species,
+                                const Domain& domain, double dt, Field3d& fieldJ) {
+    RECORD_TIMER;
+    constexpr ShapeFunction shape = ShapeKernel<SHAPE_CH>::weight;
+    constexpr int SMAX = 4;
+    for (const std::pair<const std::string, std::vector<EmittedParticle>>& entry : secondaries) {
+        const ParticlesArray& sp = *species.at(entry.first);
+        const Vector3R q = (sp.charge() * sp.mpw() / (6 * dt)) * domain.cell_size();
+        for (const EmittedParticle& born : entry.second) {
+            if (born.birth_face != Face::UNAVAILABLE) {
+                // The absorbed path of the birth face, run backwards: from beyond
+                // the wall to the birth point.
+                const Vector3R& birth = born.particle.coord;
+                Vector3R start = birth;
+                if (born.birth_face == Face::CYLINDER) {
+                    start = cylinder_absorbed_path_end(domain, birth, shape_support_radius<shape>());
+                } else {
+                    snap_path_end_to_plane(born.birth_face, domain, start);
+                    extend_absorbed_path_end(born.birth_face, domain, start);
+                }
+                deposit_absorption_tail<shape, SMAX>(start, birth, domain,
+                                                     [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
+                                                         CurrentBuffer<SMAX> buffer;
+                                                         buffer.zero();
+                                                         decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
+                                                         flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
+                                                     });
+            }
+        }
+    }
 }
