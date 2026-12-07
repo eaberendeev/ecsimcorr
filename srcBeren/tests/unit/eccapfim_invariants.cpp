@@ -59,7 +59,7 @@ std::unique_ptr<SimulationEccapfim> simulation(nlohmann::json config, bool parti
     if (particles)
         cfg["particles"] =
             nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1), check::species("Ions", 1, 9, 1, 1),
-                                   check::species("Gas", 0, 2, 1, 1)});
+                                   check::species("Gas", 0, 2, 1, 1), check::species("Neutrals", 1, 4, 1, 1)});
     char name[] = "eccapfim_invariants";
     char* argv[] = {name};
     std::unique_ptr<Simulation> base = build_simulation(config, cfg, 1, argv);
@@ -653,12 +653,14 @@ void absorbed_charge_leaves_solved_nodes() {
     const char* open = R"([{"open":[{"face":"CYLINDER"},{"face":"ZMIN"},{"face":"ZMAX"}]}])";
     const char* er0 = R"([{"open":[{"face":"CYLINDER"},{"face":"ZMAX"}]},
         {"er0":{"face":"ZMIN","mode":"solv","profile":"cosine","r0":2.0,"width":1.0,"potential_drop":30.0}}])";
-    const std::array<Case, 5> cases{
+    // "Neutrals" is neutral by name despite its charge: no charge in rho, none to remove.
+    const std::array<Case, 6> cases{
         {{"open ZMAX", open, 3.5, {4.1, 4.2, 4.6}, {0.05, 0.02, 0.9}, "Electrons"},
          {"er0 ZMIN", er0, 3.5, {4.1, 4.2, 0.4}, {0.05, 0.02, -0.9}, "Electrons"},
          {"er0 ZMIN ion", er0, 3.5, {3.3, 4.6, 0.3}, {0.0, 0.01, -0.6}, "Ions"},
          {"cylinder", open, 3.5, {6.9, 4.1, 2.5}, {0.9, 0.1, 0.0}, "Electrons"},
-         {"cylinder touching the box", open, 4.0, {0.5, 4.1, 2.5}, {-0.9, 0.05, 0.0}, "Electrons"}}};
+         {"cylinder touching the box", open, 4.0, {0.5, 4.1, 2.5}, {-0.9, 0.05, 0.0}, "Electrons"},
+         {"neutral by name", open, 3.5, {4.1, 4.2, 4.6}, {0.05, 0.02, 0.9}, "Neutrals"}}};
     for (const Case& c : cases) {
         nlohmann::json config = settings();
         config["NumCellsX"] = 8;
