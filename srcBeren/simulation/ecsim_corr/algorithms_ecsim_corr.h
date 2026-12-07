@@ -1,12 +1,17 @@
 #pragma once
 
+#include <memory>
+#include <string>
 #include <type_traits>
+#include <unordered_map>
+#include <vector>
 
 #include "coupling/current.h"
 #include "coupling/gather.h"
 #include "grid/cell_tiles.h"
 #include "particles/boris_pusher.h"
 #include "particles/particle_array.h"
+#include "particles/particle_boundaries.h"
 
 // fieldJ receives the current of the second half-path x^{n+1/2} -> x^{n+1}
 // divided by dt/2; the caller averages it with the first half-path current.
@@ -169,3 +174,14 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
         }
     }
 }
+
+bool has_wall_births(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries);
+
+// Current of the secondaries born on a wall (SecondaryEmissionModel with
+// "position": "wall"): each one is an absorbed particle run backwards, from the
+// end of the absorbed path beyond its birth face to its birth point, so the
+// charge the wall took leaves it again. Normalized by dt like the averaged Corr
+// current. Secondaries born off the wall carry no current.
+void deposit_wall_birth_current(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries,
+                                const std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& species,
+                                const Domain& domain, double dt, Field3d& fieldJ);
