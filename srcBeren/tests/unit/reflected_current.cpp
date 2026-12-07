@@ -434,6 +434,54 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
     check::near(sp.get_total_num_of_particles(), 0, 0, "particle absorbed");
     check::near(sp.step_state.boundary.at(Face::CYLINDER).lost_count, 1, 0, "loss recorded on the cylinder");
 }
+
+// The Corr force is the short-path limit of the trajectory current: the work
+// q v.E_p of a short step equals the grid work <E, J>, also next to walls,
+// where E and J share the open mask or the periodic images. Fractions .49/.5/.51
+// switch the quadratic window; cells 0 and 4 read the ghost nodes.
+void compatible_force_matches_short_path_current(const std::string& boundary) {
+    Domain domain;
+    domain.init(Vector3I(5, 5, 5), Vector3R(1, 1, 1));
+    const nlohmann::json faces = nlohmann::json::parse(
+        boundary == "open"
+            ? R"([{"open":[{"face":"XMIN"},{"face":"XMAX"},{"face":"YMIN"},{"face":"YMAX"},{"face":"ZMIN"},{"face":"ZMAX"}]}])"
+            : R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])");
+    BoundaryConditionHandler handler;
+    handler = boundary_conditions_from_config({{"Boundary_conditions", faces}}, domain);
+    const Grid& grid = domain.grid;
+    Field3d electric(domain.size(), 3), magnetic(domain.size(), 3);
+    magnetic.setZero();
+    for (int i = 0; i < grid.size().x(); ++i)
+        for (int j = 0; j < grid.size().y(); ++j)
+            for (int k = 0; k < grid.size().z(); ++k) {
+                const Vector3I owner(grid.periodic_node_owner(i, 0), grid.periodic_node_owner(j, 1),
+                                     grid.periodic_node_owner(k, 2));
+                for (int d = 0; d < 3; ++d)
+                    electric(i, j, k, d) = std::sin(1.3 * owner.x() - 0.7 * owner.y() + 2.1 * owner.z() + d);
+            }
+    handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
+    const nlohmann::json config = nlohmann::json::parse(
+        R"({"Name":"Electrons","Charge":-1,"Mass":1,"Density":1,"NumPartPerCell":1,"distribution":[]})");
+    constexpr double dt = 1e-6;
+    const Vector3R velocity(0.3, -0.2, 0.25);
+    for (const Vector3R& position :
+         {Vector3R(0.2, 4.6, 0.3), Vector3R(0.49, 0.5, 0.51), Vector3R(2.51, 2.5, 2.49), Vector3R(4.8, 0.1, 4.5)}) {
+        ParticlesArray sp(config, domain);
+        sp.add_particle(Particle(position, velocity));
+        ParticleBoundaryEvents events;
+        Field3d current(domain.size(), 3);
+        current.setZero();
+        double particle_work = 0;
+        fused_push_and_deposit<ShapeType::Quadratic>(sp, electric, magnetic, dt, 0.5 * dt, current, particle_work,
+                                                     handler.path_policy(sp, domain, &events));
+        handler.apply_to_fields(current, FieldType::CURRENT, domain);
+        const double grid_work = dot_product_sum(electric, current, handler.active_range(grid));
+        // A short step differs from the instantaneous work by h |grad E| ~ 1e-7 of |q w v| max|E|.
+        const double scale = std::abs(sp.charge()) * sp.mpw() * velocity.norm();
+        check::near(grid_work, particle_work, 1e-5 * scale,
+                    boundary + " walls: particle work equals grid work of the short-path current");
+    }
+}
 }   // namespace
 
 int main() {
@@ -493,6 +541,9 @@ int main() {
                     first_wall_determines_current_and_absorption<ShapeType::Quadratic>(reverse, method, true);
                 });
             }
+        for (const std::string boundary : {"open", "periodic"})
+            check::scenario("Compatible Corr force matches the short-path current, " + boundary + " walls",
+                            [&] { compatible_force_matches_short_path_current(boundary); });
         for (const std::string condition : {"electron_reflection", "bphi"})
             for (Face face : {Face::ZMIN, Face::ZMAX})
                 for (auto method : methods) {
