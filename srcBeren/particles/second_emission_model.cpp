@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -8,8 +9,8 @@
 #include "runtime/profiler.h"
 
 SecondaryEmissionModel::SecondaryEmissionModel(Face face, const std::string& product_species,
-                                               const std::vector<EmissionSourceRule>& rules)
-    : face_(face), product_(product_species), rules_(rules), eng_(17) {
+                                               const std::vector<EmissionSourceRule>& rules, bool from_wall)
+    : face_(face), product_(product_species), rules_(rules), eng_(17), from_wall_(from_wall) {
     // CYLINDER поддерживается: параметры цилиндра (центр и радиус) доступны
     // через domain.geom в момент вызова emit().
 }
@@ -66,6 +67,50 @@ Vector3R SecondaryEmissionModel::reflect_inward(const Vector3R& coord, const Dom
         default:
             break;
     }
+    return res;
+}
+
+Vector3R SecondaryEmissionModel::wall_crossing(const Particle& src, const Domain& domain) const {
+    // Back along the last straight drift to the face, kept a rounding step inside the domain.
+    // The box is [box_min, box_max) (Geometry::contains): box_min is inside, box_max is not.
+    const Vector3R& box_min = domain.geom.box_min;
+    const Vector3R& box_max = domain.geom.box_max;
+    if (face_ == Face::CYLINDER) {
+        const Vector3R& c = domain.geom.cyl_center;
+        const double radius = domain.geom.cyl_radius * (1.0 - 1e-12);
+        const Vector3R r(src.coord.x() - c.x(), src.coord.y() - c.y(), 0.0);
+        const Vector3R v(src.velocity.x(), src.velocity.y(), 0.0);
+        // |r - v t| = radius: the smaller root is where the drift left the cylinder.
+        const double a = v.dot(v);
+        const double half_b = r.dot(v);
+        const double discriminant = half_b * half_b - a * (r.dot(r) - radius * radius);
+        if (a > 0.0 && discriminant >= 0.0) {
+            const double t = (half_b - std::sqrt(discriminant)) / a;
+            if (t >= 0.0) {
+                Vector3R res = src.coord - src.velocity * t;
+                res.z() = std::clamp(res.z(), box_min.z(), std::nextafter(box_max.z(), box_min.z()));
+                return res;
+            }
+        }
+        // No straight drift back to the wall: the nearest wall point.
+        const double R = r.norm();
+        if (R <= 0.0)
+            return src.coord;
+        const double scale = radius / R;
+        return Vector3R(c.x() + r.x() * scale, c.y() + r.y() * scale, src.coord.z());
+    }
+    const int axis = (face_ == Face::XMIN || face_ == Face::XMAX)   ? 0
+                     : (face_ == Face::YMIN || face_ == Face::YMAX) ? 1
+                                                                    : 2;
+    const bool lower = face_ == Face::XMIN || face_ == Face::YMIN || face_ == Face::ZMIN;
+    const double plane = lower ? box_min[axis] : box_max[axis];
+    const double inside = lower ? plane : std::nextafter(plane, box_min[axis]);
+    Vector3R res = src.coord;
+    const double vn = src.velocity[axis];
+    if (vn != 0.0)
+        res -= src.velocity * ((src.coord[axis] - plane) / vn);
+    for (int d = 0; d < 3; ++d) res[d] = std::clamp(res[d], box_min[d], std::nextafter(box_max[d], box_min[d]));
+    res[axis] = inside;
     return res;
 }
 
@@ -159,7 +204,7 @@ void SecondaryEmissionModel::emit(const Particle& src, ParticlesArray& src_speci
             n += 1;
 
         for (int i_p = 0; i_p < n; ++i_p) {
-            const Vector3R coord = reflect_inward(src.coord, domain);
+            const Vector3R coord = from_wall_ ? wall_crossing(src, domain) : reflect_inward(src.coord, domain);
             const Vector3R nrm = inward_normal(coord, domain);
             Vector3R v;
             switch (rule.energy_type) {
@@ -187,7 +232,7 @@ void SecondaryEmissionModel::emit(const Particle& src, ParticlesArray& src_speci
                     break;
                 }
             }
-            emitter.emit_to_species(product_, Particle{coord, v});
+            emitter.emit_to_species(product_, Particle{coord, v}, from_wall_ ? face_ : Face::UNAVAILABLE);
             product_species->step_state.add_emitted(face_, get_energy_particle(v, mass_dst, mpw_dst));
         }
     }
