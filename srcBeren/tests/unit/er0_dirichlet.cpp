@@ -1,6 +1,7 @@
 // Тесты электрической Дирихле-маски условия er0 (режим "solv") и утилит
 // наложения строк матрицы / правой части. Сетка маленькая, без частиц.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -19,6 +20,8 @@
 namespace {
 
 constexpr double kEps = 1e-15;
+// Midpoint quadrature of the reference across a step of Er is accurate to ~1e-6 of the step.
+constexpr double kValueTol = 1e-5 * 0.1 / SGS::MC2;
 // Тот же допуск, что у OpenBoundaryCondition::eps_ (см. boundary_conditions.h).
 constexpr double kMaskEps = 1e-10;
 
@@ -50,40 +53,59 @@ int face_plane_k(const Domain& domain, Face face) {
     return (face == Face::ZMIN) ? ghost : domain.size().z() - ghost - 1;
 }
 
-// Независимый расчёт предписанного значения в узле (i,j,k,d).
+// Pointwise radial field of the profile, independent of Er0Condition.
+double reference_radial(double rr, const Er0Params& p) {
+    constexpr double kPi = 3.14159265358979323846;
+    const double ring = -p.potential_drop / p.width;
+    const auto cosine_ring = [&](double centre) {
+        const double offset = rr - centre;
+        return std::abs(offset) < 0.5 * p.width ? 1.0 + std::cos(2.0 * kPi * offset / p.width) : 0.0;
+    };
+    switch (p.profile) {
+        case Er0Profile::Step:
+            return (rr >= p.inner_radius && rr <= p.inner_radius + p.width) ? ring : 0.0;
+        case Er0Profile::Cosine:
+            return ring * cosine_ring(p.r0);
+        case Er0Profile::Plateau: {
+            const double plateau = -p.potential_drop / p.r0;
+            if (rr < p.width)
+                return 0.5 * plateau * (1.0 - std::cos(kPi * rr / p.width));
+            if (rr <= p.r0)
+                return plateau;
+            if (rr < p.r0 + p.width)
+                return 0.5 * plateau * (1.0 + std::cos(kPi * (rr - p.r0) / p.width));
+            return 0.0;
+        }
+        case Er0Profile::Reversed:
+            return ring * (cosine_ring(p.r0 + 0.5 * p.width) - cosine_ring(p.r0 - 0.5 * p.width));
+    }
+    return 0.0;
+}
+
+// Независимый расчёт предписанного значения в узле (i,j,k,d): среднее E·t вдоль ребра,
+// т.е. линейный интеграл поля по ребру (для потенциального поля равен -dphi/h).
 double expected_value(const Domain& domain, Face face, int i, int j, int k, int d, const Er0Params& p) {
     if (d >= 2 || k != face_plane_k(domain, face)) {
         return 0.0;
     }
     const double dx = domain.cell_size().x();
     const double dy = domain.cell_size().y();
+    const double h = (d == 0) ? dx : dy;
     const double center_x = 0.5 * domain.num_cells().x() * dx;
     const double center_y = 0.5 * domain.num_cells().y() * dy;
     const Vector3R pos = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d);
-    const double xx = pos.x() - center_x;
-    const double yy = pos.y() - center_y;
-    const double rr = std::hypot(xx, yy);
-
-    double inner_radius = 0.0;
-    double outer_radius = 0.0;
-    if (p.profile == Er0Profile::Step) {
-        inner_radius = p.inner_radius;
-        outer_radius = p.inner_radius + p.width;
-    } else {
-        inner_radius = p.r0 - 0.5 * p.width;
-        outer_radius = p.r0 + 0.5 * p.width;
+    constexpr int samples = 200000;
+    double sum = 0.0;
+    for (int n = 0; n < samples; ++n) {
+        const double shift = ((n + 0.5) / samples - 0.5) * h;
+        const double xx = pos.x() - center_x + ((d == 0) ? shift : 0.0);
+        const double yy = pos.y() - center_y + ((d == 1) ? shift : 0.0);
+        const double rr = std::hypot(xx, yy);
+        if (rr > 0.0) {
+            sum += reference_radial(rr, p) * ((d == 0) ? xx : yy) / rr;
+        }
     }
-    if (rr < inner_radius || rr > outer_radius || rr <= 0.0) {
-        return 0.0;
-    }
-    double magnitude = 0.0;
-    if (p.profile == Er0Profile::Step) {
-        magnitude = p.potential_drop / p.width;
-    } else {
-        constexpr double kPi = 3.14159265358979323846;
-        magnitude = p.potential_drop / p.width * (1.0 + std::cos(2.0 * kPi * (rr - p.r0) / p.width));
-    }
-    return -magnitude * ((d == 0) ? xx : yy) / rr;
+    return sum / samples;
 }
 
 bool in_mask(const Domain& domain, Face face, int i, int j, int k, int d) {
@@ -109,7 +131,7 @@ ExpectedMask build_expected(const Domain& domain, Face face, const Er0Params& p)
                     }
                     const double value = expected_value(domain, face, i, j, k, d, p);
                     result.entries.push_back({domain.vind(i, j, k, d), value});
-                    if (value != 0.0) {
+                    if (std::abs(value) > kValueTol) {
                         result.ring_count++;
                     }
                 }
@@ -133,7 +155,7 @@ void check_mask_matches(const std::vector<ElectricDirichletEntry>& actual, const
         if (actual[n].row != expected.entries[n].row) {
             row_mismatch++;
         }
-        if (!std::isfinite(actual[n].value) || std::abs(actual[n].value - expected.entries[n].value) > kEps) {
+        if (!std::isfinite(actual[n].value) || std::abs(actual[n].value - expected.entries[n].value) > kValueTol) {
             value_mismatch++;
         }
     }
@@ -142,7 +164,7 @@ void check_mask_matches(const std::vector<ElectricDirichletEntry>& actual, const
 
     int nonzero = 0;
     for (const auto& e : actual) {
-        if (e.value != 0.0) {
+        if (std::abs(e.value) > kValueTol) {
             nonzero++;
         }
     }
@@ -245,64 +267,76 @@ void test_mask_zmax() {
     check::equal(ez_inside, 0, "ZMAX: Ez(k=size_z-3) не в маске");
 }
 
-void test_mask_zmin_cosine() {
+// Radial profile on ZMIN: values against independent edge integrals; the prescribed
+// in-plane field is a discrete gradient (zero circulation around every face cell)
+// and its Ex sum from the axis to the wall is the profile's drop.
+void check_profile_zmin(const std::string& name, const std::string& er0_json, const Er0Params& p,
+                        double expected_drop) {
     Domain domain = make_domain();
     BoundaryConditionHandler handler;
     handler = boundary_conditions_from_config(
-        bc_json(R"([{"open": [{"face": "ZMAX"}]}, {"er0": {"face": "ZMIN", "profile": "cosine", )"
-                R"("r0": 1.0, "width": 1.0, "potential_drop": 0.1, "mode": "solv"}}])"),
-        domain);
-    const auto& entries = handler.electric_dirichlet(domain);
+        bc_json(R"([{"open": [{"face": "ZMAX"}]}, {"er0": )" + er0_json + "}]"), domain);
+    const std::vector<ElectricDirichletEntry>& entries = handler.electric_dirichlet(domain);
+    check_mask_matches(entries, build_expected(domain, Face::ZMIN, p), "ZMIN " + name);
 
+    const int k_face = face_plane_k(domain, Face::ZMIN);
+    Field3d field(domain.size(), 3);
+    field.setZero();
+    for (const ElectricDirichletEntry& e : entries) {
+        const std::array<int, 4> node = domain.grid.pos_vind_range(e.row);
+        field(node[0], node[1], node[2], node[3]) = e.value;
+    }
+    double max_curl = 0.0;
+    for (int i = 0; i + 1 < domain.size().x(); ++i) {
+        for (int j = 0; j + 1 < domain.size().y(); ++j) {
+            const double curl = field(i, j, k_face, 0) + field(i + 1, j, k_face, 1) - field(i, j + 1, k_face, 0) -
+                                field(i, j, k_face, 1);
+            max_curl = std::max(max_curl, std::abs(curl));
+        }
+    }
+    check::require(max_curl < 1e-12 * p.potential_drop, name + ": дискретный ротор на грани равен нулю");
+
+    const int i_axis = GHOST_CELLS + domain.num_cells().x() / 2;
+    const int j_axis = GHOST_CELLS + domain.num_cells().y() / 2;
+    double drop = 0.0;
+    double peak = 0.0;
+    for (int i = i_axis; i < GHOST_CELLS + domain.num_cells().x(); ++i) {
+        drop += field(i, j_axis, k_face, 0) * domain.cell_size().x();
+        peak = std::max(peak, std::abs(field(i, j_axis, k_face, 0)));
+    }
+    check::near(drop, expected_drop, 1e-12 * p.potential_drop, name + ": интеграл Ex от оси до стенки");
+    check::require(peak > 0.1 * p.potential_drop, name + ": поле на грани ненулевое");
+}
+
+void test_mask_zmin_cosine() {
     Er0Params p;
     p.profile = Er0Profile::Cosine;
     p.r0 = 1.0;
     p.width = 1.0;
-    check_mask_matches(entries, build_expected(domain, Face::ZMIN, p), "ZMIN cosine");
+    check_profile_zmin("cosine", R"({"face": "ZMIN", "profile": "cosine", "r0": 1.0, "width": 1.0, )"
+                                 R"("potential_drop": 0.1, "mode": "solv"})",
+                       p, -p.potential_drop);
+}
 
-    // Профиль (1 + cos) лежит в [0, 2] * dPhi/L. Векторная компонента равна
-    // -|Er|*coord/r, поэтому восстанавливаем радиальный модуль |Er| = |value|*r/|coord|.
-    const double peak_bound = 2.0 * p.potential_drop / p.width;
-    const double band_inner = p.r0 - 0.5 * p.width;
-    const double band_outer = p.r0 + 0.5 * p.width;
-    const double dx = domain.cell_size().x();
-    const double dy = domain.cell_size().y();
-    const double center_x = 0.5 * domain.num_cells().x() * dx;
-    const double center_y = 0.5 * domain.num_cells().y() * dy;
+void test_mask_zmin_plateau() {
+    Er0Params p;
+    p.profile = Er0Profile::Plateau;
+    p.r0 = 2.5;
+    p.width = 1.0;
+    check_profile_zmin("plateau", R"({"face": "ZMIN", "profile": "plateau", "r0": 2.5, "width": 1.0, )"
+                                  R"("potential_drop": 0.1, "mode": "solv"})",
+                       p, -p.potential_drop);
+}
 
-    int ring = 0;
-    int edge_violations = 0;
-    double max_radial = 0.0;
-    for (const auto& e : entries) {
-        const auto [i, j, k, d] = domain.grid.pos_vind_range(e.row);
-        if (d >= 2) {
-            continue;
-        }
-        const Vector3R pos = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d);
-        const double xx = pos.x() - center_x;
-        const double yy = pos.y() - center_y;
-        const double rr = std::hypot(xx, yy);
-        if (rr < band_inner || rr > band_outer) {
-            continue;
-        }
-        const bool at_edge = std::abs(rr - band_inner) < 1e-9 || std::abs(rr - band_outer) < 1e-9;
-        if (at_edge) {
-            if (std::abs(e.value) > kEps) {
-                edge_violations++;
-            }
-            continue;
-        }
-        const double coord = (d == 0) ? xx : yy;
-        if (std::abs(coord) < 1e-12) {
-            continue;
-        }
-        ring++;
-        max_radial = std::max(max_radial, std::abs(e.value) * rr / std::abs(coord));
-    }
-    check::require(ring > 0, "cosine: кольцевые DOF есть");
-    check::require(max_radial <= peak_bound + kEps, "cosine: пик не больше 2*dPhi/L");
-    check::require(max_radial >= p.potential_drop / p.width, "cosine: радиальный модуль >= dPhi/L в кольце");
-    check::equal(edge_violations, 0, "cosine: на краях кольца поле равно нулю");
+// Two rings of opposite Er: the core is at the wall potential, so the net drop is zero.
+void test_mask_zmin_reversed() {
+    Er0Params p;
+    p.profile = Er0Profile::Reversed;
+    p.r0 = 2.0;
+    p.width = 1.0;
+    check_profile_zmin("reversed", R"({"face": "ZMIN", "profile": "reversed", "r0": 2.0, "width": 1.0, )"
+                                   R"("potential_drop": 0.1, "mode": "solv"})",
+                       p, 0.0);
 }
 
 void test_overwrite_has_no_mask() {
@@ -394,7 +428,7 @@ void test_mask_with_actual_halo_and_anisotropic_cells() {
         Field3d rhs(domain.size(), 3);
         rhs.data().setConstant(17);
         impose_dirichlet_rhs(rhs, entries, domain);
-        for (const auto& entry : expected.entries)
+        for (const auto& entry : entries)
             check::near(rhs[entry.row], entry.value, kEps,
                         "prescribed value reaches the same raw RHS degree of freedom");
     }
@@ -474,7 +508,11 @@ int main() {
     return check::run([] {
         check::scenario("ZMIN prescribed Yee values and extra ghost-plane zeros", test_mask_zmin);
         check::scenario("ZMAX prescribed Yee values and extra ghost-plane zeros", test_mask_zmax);
-        check::scenario("Cosine radial profile: independent values, amplitude and ring edges", test_mask_zmin_cosine);
+        check::scenario("Cosine radial profile: independent edge integrals, zero curl and the full drop", test_mask_zmin_cosine);
+        check::scenario("Plateau radial profile: independent edge integrals, zero curl and the full drop",
+                        test_mask_zmin_plateau);
+        check::scenario("Reversed radial profile: independent edge integrals, zero curl and no net drop",
+                        test_mask_zmin_reversed);
         check::scenario("Overwrite mode does not constrain solver degrees of freedom", test_overwrite_has_no_mask);
         check::scenario("The electric mask excludes nodes outside the physical cylinder", test_mask_respects_cylinder);
         check::scenario("Conflicting open and Er0 settings must be rejected", test_open_plus_er0_conflict);

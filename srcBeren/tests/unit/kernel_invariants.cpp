@@ -171,29 +171,25 @@ void current_buffer_flush_uses_actual_grid_footprint() {
             for (int y = 0; y < 4; ++y)
                 for (int z = 0; z < 4; ++z)
                     for (int d = 0; d < 3; ++d) buffer(x, y, z, d) = 1 + x + 4 * y + 16 * z + 64 * d;
-        for (const auto& raw_origin : raw_origins)
-            for (bool checked : {false, true}) {
-                Field3d field(sizes, 3);
-                field.data().setConstant(0.125);
-                const Vector3I logical_origin = raw_origin - Vector3I::Constant(ghost);
-                if (checked)
-                    flush_current_buffer_with_check(field, buffer, to_storage_index(logical_origin));
-                else
-                    flush_current_buffer(field, buffer, to_storage_index(logical_origin));
-                for (int i = 0; i < sizes.x(); ++i)
-                    for (int j = 0; j < sizes.y(); ++j)
-                        for (int k = 0; k < sizes.z(); ++k) {
-                            const Vector3I local = Vector3I(i, j, k) - raw_origin;
-                            const bool inside = local.x() >= 0 && local.x() < 4 && local.y() >= 0 && local.y() < 4 &&
-                                                local.z() >= 0 && local.z() < 4;
-                            for (int d = 0; d < 3; ++d) {
-                                const double expected =
-                                    0.125 + (inside ? buffer(local.x(), local.y(), local.z(), d) : 0);
-                                check::near(field(i, j, k, d), expected, 0,
-                                            "current flush matches raw footprint, ghost=" + std::to_string(ghost));
-                            }
+        for (const Vector3I& raw_origin : raw_origins) {
+            Field3d field(sizes, 3);
+            field.data().setConstant(0.125);
+            const Vector3I logical_origin = raw_origin - Vector3I::Constant(ghost);
+            flush_current_buffer(field, buffer, to_storage_index(logical_origin));
+            for (int i = 0; i < sizes.x(); ++i)
+                for (int j = 0; j < sizes.y(); ++j)
+                    for (int k = 0; k < sizes.z(); ++k) {
+                        const Vector3I local = Vector3I(i, j, k) - raw_origin;
+                        const bool inside = local.x() >= 0 && local.x() < 4 && local.y() >= 0 && local.y() < 4 &&
+                                            local.z() >= 0 && local.z() < 4;
+                        for (int d = 0; d < 3; ++d) {
+                            const double expected =
+                                0.125 + (inside ? buffer(local.x(), local.y(), local.z(), d) : 0);
+                            check::near(field(i, j, k, d), expected, 0,
+                                        "current flush matches raw footprint, ghost=" + std::to_string(ghost));
                         }
-            }
+                    }
+        }
     }
 }
 
@@ -370,7 +366,7 @@ void oblique_trajectories_obey_charge_continuity() {
                     Field3d zero(domain.size(), 3);
                     zero.setZero();
                     double work = 0;
-                    fused_push_and_deposit<ST>(sp, zero, zero, 2.0, 1.0, sp.currentOnGrid, work);
+                    fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work);
                 }
                 sp.update_cells(domain);
                 coupling::deposit_density<ST>(sp, density);
