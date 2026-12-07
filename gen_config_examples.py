@@ -67,6 +67,9 @@ NumCellsZ = 5                 # number of cells in Z (thin = 2D-like)
 # Er0 — radial electric field ring at Z boundary:
 # {"er0": {"face": "ZMIN", "inner_radius": 5.0, "width": 2.0,
 #          "potential_drop": 0.1 / MC2}}
+# "profile": "step" (default) | "cosine" (ring at r0) | "plateau" (flat Er on
+# [width, r0]) | "reversed" (two opposite rings meeting at r0); "mode": "solv"
+# makes the plate values Dirichlet rows of the field solve.
 
 # Electron reflection — reflect electrons at Z within radius R
 # if z-kinetic energy below threshold (replaces open for that face):

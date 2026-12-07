@@ -225,9 +225,13 @@ Rename it to "second_emission" and use the new format, e.g.:
             profile = Er0Profile::Step;
         } else if (profile_name == "cosine" || profile_name == "cos") {
             profile = Er0Profile::Cosine;
+        } else if (profile_name == "plateau") {
+            profile = Er0Profile::Plateau;
+        } else if (profile_name == "reversed") {
+            profile = Er0Profile::Reversed;
         } else {
             throw std::runtime_error("\"er0\": unsupported \"profile\": \"" + profile_name +
-                                     "\" (supported values: \"step\", \"cosine\")");
+                                     "\" (supported values: \"step\", \"cosine\", \"plateau\", \"reversed\")");
         }
         const double inner_radius = params.value("inner_radius", 5.0);
         // Для косинусного профиля r0 — центр кольца; по умолчанию совпадает с inner_radius.
@@ -249,6 +253,12 @@ Rename it to "second_emission" and use the new format, e.g.:
         }
         if (profile == Er0Profile::Cosine && r0 < 0.5 * width) {
             throw std::runtime_error("\"er0\" cosine profile requires r0 >= width/2 for a full potential drop");
+        }
+        if (profile == Er0Profile::Plateau && r0 < width) {
+            throw std::runtime_error("\"er0\" plateau profile requires r0 >= width");
+        }
+        if (profile == Er0Profile::Reversed && r0 < width) {
+            throw std::runtime_error("\"er0\" reversed profile requires r0 >= width");
         }
         const std::string mode = params.value("mode", "overwrite");
         if (mode != "overwrite" && mode != "solv") {

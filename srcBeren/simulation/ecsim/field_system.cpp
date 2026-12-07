@@ -338,7 +338,7 @@ Field3d EcsimFieldSystem::restrict_rhs(const Field3d& rhs) const {
     RECORD_TIMER;
     Field3d result = restrict(rhs);
     if (fixed_columns_.nonZeros() > 0)
-        result.data() -= fixed_columns_ * rhs.data();
+        result -= fixed_columns_ * rhs;
     return result;
 }
 

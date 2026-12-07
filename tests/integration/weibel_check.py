@@ -125,9 +125,21 @@ FIELD_SNAPS = 12                # fields dumped every 12 steps
 DT = 1.5
 
 
+def plane_prefix(directory, base):
+    """`<base>_PlaneZ_NNN_` of the single z plane written to directory (its index follows the grid halo)."""
+    names = os.listdir(directory) if os.path.isdir(directory) else []
+    planes = sorted({name[:len(base) + 12] for name in names
+                     if name.startswith(base + "_PlaneZ_") and name[len(base) + 8:len(base) + 11].isdigit()})
+    if len(planes) != 1:
+        sys.exit(f"error: expected one {base}_PlaneZ_* plane in {directory}, found {planes}; "
+                 "configure fields_2d/density_2d with one z plane")
+    return planes[0]
+
+
 def read_field_plane(wd, base, snap):
-    """FieldE/FieldB_PlaneZ_003_XXXX: header (2 floats) + 3 arrays of 33x33."""
-    path = os.path.join(wd, "Fields", "Diag2D", f"{base}_PlaneZ_003_{snap:04d}")
+    """FieldE/FieldB_PlaneZ_NNN_XXXX: header (2 floats) + 3 arrays of 33x33."""
+    directory = os.path.join(wd, "Fields", "Diag2D")
+    path = os.path.join(directory, f"{plane_prefix(directory, base)}{snap:04d}")
     with open(path, "rb") as fh:
         nx, ny = np.fromfile(fh, dtype=np.float32, count=2)
         raw = np.fromfile(fh, dtype=np.float32)
@@ -137,9 +149,10 @@ def read_field_plane(wd, base, snap):
 
 
 def mode_amplitudes(wd, modes):
-    snaps = instantaneous_snapshots(os.path.join(wd, "Fields", "Diag2D"), "FieldB_PlaneZ_003_")
+    directory = os.path.join(wd, "Fields", "Diag2D")
+    snaps = instantaneous_snapshots(directory, plane_prefix(directory, "FieldB"))
     if not snaps:
-        sys.exit("error: no instantaneous FieldB_PlaneZ_003_* snapshots; configure fields_2d.interval")
+        sys.exit("error: no instantaneous FieldB_PlaneZ_* snapshots; configure fields_2d.interval")
     t = np.array(snaps) * FIELD_SNAPS * DT
     amp = {m: np.zeros(len(snaps)) for m in modes}
     for i, s in enumerate(snaps):
@@ -360,8 +373,9 @@ def main():
            f" (< {TOL_APERIODIC}, aperiodic mode)", drift, ok)
 
     # ---------------- density fluctuation ----------------
-    dens_snaps = instantaneous_snapshots(os.path.join(wd, "Particles", "Electrons", "Diag2D"),
-                                         "Density_PlaneZ_003_")
+    dens_dir = os.path.join(wd, "Particles", "Electrons", "Diag2D")
+    dens_prefix = plane_prefix(dens_dir, "Density") if os.path.isdir(dens_dir) else ""
+    dens_snaps = instantaneous_snapshots(dens_dir, dens_prefix) if dens_prefix else []
     if dens_snaps:
         # Snapshot spacing follows the configured density interval and Dt.
         dens_dt = 1.0
@@ -370,8 +384,7 @@ def main():
                 dens_dt = float(sys_cfg.get("Dt", 1.0)) * int(out.get("interval", 1))
                 break
         s = dens_snaps[np.argmin(np.abs(np.array(dens_snaps) * dens_dt - DENSITY_TIME))]
-        with open(os.path.join(wd, "Particles", "Electrons", "Diag2D",
-                               f"Density_PlaneZ_003_{s:04d}"), "rb") as fh:
+        with open(os.path.join(dens_dir, f"{dens_prefix}{s:04d}"), "rb") as fh:
             nx, ny = np.fromfile(fh, dtype=np.float32, count=2)
             raw = np.fromfile(fh, dtype=np.float32)
         n = int(nx) * int(ny)
