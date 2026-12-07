@@ -147,6 +147,7 @@ Vector3R SecondaryEmissionModel::inward_normal(const Vector3R& coord, const Doma
 void SecondaryEmissionModel::emit(const Particle& src, ParticlesArray& src_species,
                                   std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& all_species,
                                   BoundaryEmitter& emitter, const Domain& domain) {
+    RECORD_TIMER;
     assert(std::isfinite(src.coord.x()) && std::isfinite(src.coord.y()) && std::isfinite(src.coord.z()) &&
            std::isfinite(src.velocity.x()) && std::isfinite(src.velocity.y()) && std::isfinite(src.velocity.z()));
     // validate_emissions() resolves product species before the simulation loop.
