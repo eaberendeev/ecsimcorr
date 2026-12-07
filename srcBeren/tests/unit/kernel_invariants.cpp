@@ -366,7 +366,7 @@ void oblique_trajectories_obey_charge_continuity() {
                     Field3d zero(domain.size(), 3);
                     zero.setZero();
                     double work = 0;
-                    fused_push_and_deposit<ST>(sp, zero, zero, 2.0, 1.0, sp.currentOnGrid, work);
+                    fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work);
                 }
                 sp.update_cells(domain);
                 coupling::deposit_density<ST>(sp, density);
