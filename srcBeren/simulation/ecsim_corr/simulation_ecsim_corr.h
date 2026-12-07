@@ -57,9 +57,11 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     // "CorrectorPasses": extra velocity pushes per step, each with the predicted
     // field moved towards (E^n+E^{n+1})/2. Zero keeps the single-pass scheme.
     int corrector_passes_ = 0;
+    bool quadratic_point_predictor_ = false;
 
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
+    Field3d quadratic_point_residual();
     void refine_predicted_field(const Operator& A);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
