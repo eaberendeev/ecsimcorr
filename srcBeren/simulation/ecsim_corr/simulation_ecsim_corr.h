@@ -34,7 +34,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void diagnostic_values(Diagnostics& diagnostic) const override;
     // Storage right-hand side b of (I-M) E^{n+1} = b for the deposited current J.
     Field3d endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt);
-    void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, Field3d& J,
+    void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, const Field3d& J,
                                                      const double dt);
 
    private:
@@ -65,6 +65,10 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void refine_predicted_field(const Operator& A);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
+    void add_wall_birth_field();
+
+    // Field energy added by the birth current of this step's wall secondaries.
+    double birth_field_energy_ = 0;
 };
 
 #endif

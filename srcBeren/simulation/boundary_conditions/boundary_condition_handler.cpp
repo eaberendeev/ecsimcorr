@@ -131,8 +131,8 @@ void BoundaryConditionHandler::apply_to_particles(
         // теряем частицы — переносим в общий эмиттер; flush_species в конце
         // шага разложит их по сортам.
         for (const auto& [name, buf] : local_emitters[t].other_species_particles()) {
-            for (const Particle& p : buf) {
-                emitter.emit_to_species(name, p);
+            for (const EmittedParticle& e : buf) {
+                emitter.emit_to_species(name, e.particle, e.birth_face);
             }
         }
     }
@@ -140,15 +140,18 @@ void BoundaryConditionHandler::apply_to_particles(
     // Вторичная эмиссия: собираем всех кандидатов и сортируем по каноническому
     // порядку ячеек, поэтому порядок эмиссии детерминирован независимо от числа
     // потоков и расписания.
-    std::vector<EmissionCandidate> candidates;
-    for (int t = 0; t < nthreads; ++t) {
-        candidates.insert(candidates.end(), local_candidates[t].begin(), local_candidates[t].end());
-    }
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const EmissionCandidate& a, const EmissionCandidate& b) { return a.order_key < b.order_key; });
-    for (const EmissionCandidate& c : candidates) {
-        for (SecondaryEmissionModel& m : emissions_[static_cast<size_t>(c.face)]) {
-            m.emit(c.p, particles, all_species, emitter, domain);
+    {
+        RECORD_TIMER_NAMED("secondary emission");
+        std::vector<EmissionCandidate> candidates;
+        for (int t = 0; t < nthreads; ++t) {
+            candidates.insert(candidates.end(), local_candidates[t].begin(), local_candidates[t].end());
+        }
+        std::stable_sort(candidates.begin(), candidates.end(),
+                         [](const EmissionCandidate& a, const EmissionCandidate& b) { return a.order_key < b.order_key; });
+        for (const EmissionCandidate& c : candidates) {
+            for (SecondaryEmissionModel& m : emissions_[static_cast<size_t>(c.face)]) {
+                m.emit(c.p, particles, all_species, emitter, domain);
+            }
         }
     }
 }
@@ -165,8 +168,8 @@ void BoundaryConditionHandler::flush_species(
             throw std::runtime_error("Species " + name + " not found when adding from emitter");
         }
         auto& target_species = all_species[name];
-        for (const Particle& p : kv.second) {
-            target_species->add_particle(p);
+        for (const EmittedParticle& e : kv.second) {
+            target_species->add_particle(e.particle);
         }
     }
     emitter.clear_other_species_buffers();
