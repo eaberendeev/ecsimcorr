@@ -779,10 +779,14 @@ void SimulationEccapfim::accept_particles(ParticleIterations& states) {
                 const algorithmsECCAPFIM::OrbitBoundaryEvents& event = state.events(cell)[p];
                 if (event.removed != Face::UNAVAILABLE) {
                     // In cell order, so the energy each impulse removes is exact and reproducible.
-                    const double field_energy = algorithmsECCAPFIM::remove_absorbed_charge(
-                        fieldEn, electric_mask_, range, particle.coord, event.removed, sp.charge() * sp.mpw(), domain,
-                        &bc_handler);
-                    absorbed = true;
+                    // Neutral species carry no charge in the push or in rho, so they leave none.
+                    double field_energy = 0.0;
+                    if (!sp.is_neutral()) {
+                        field_energy = algorithmsECCAPFIM::remove_absorbed_charge(
+                            fieldEn, electric_mask_, range, particle.coord, event.removed, sp.charge() * sp.mpw(),
+                            domain, &bc_handler);
+                        absorbed = true;
+                    }
                     sp.step_state.add_loss(event.removed,
                                            get_energy_particle(particle.velocity, sp.mass(), sp.mpw()) + field_energy);
                 } else
