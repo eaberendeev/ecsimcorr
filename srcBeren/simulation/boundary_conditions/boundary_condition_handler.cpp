@@ -140,15 +140,18 @@ void BoundaryConditionHandler::apply_to_particles(
     // Вторичная эмиссия: собираем всех кандидатов и сортируем по каноническому
     // порядку ячеек, поэтому порядок эмиссии детерминирован независимо от числа
     // потоков и расписания.
-    std::vector<EmissionCandidate> candidates;
-    for (int t = 0; t < nthreads; ++t) {
-        candidates.insert(candidates.end(), local_candidates[t].begin(), local_candidates[t].end());
-    }
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const EmissionCandidate& a, const EmissionCandidate& b) { return a.order_key < b.order_key; });
-    for (const EmissionCandidate& c : candidates) {
-        for (SecondaryEmissionModel& m : emissions_[static_cast<size_t>(c.face)]) {
-            m.emit(c.p, particles, all_species, emitter, domain);
+    {
+        RECORD_TIMER_NAMED("secondary emission");
+        std::vector<EmissionCandidate> candidates;
+        for (int t = 0; t < nthreads; ++t) {
+            candidates.insert(candidates.end(), local_candidates[t].begin(), local_candidates[t].end());
+        }
+        std::stable_sort(candidates.begin(), candidates.end(),
+                         [](const EmissionCandidate& a, const EmissionCandidate& b) { return a.order_key < b.order_key; });
+        for (const EmissionCandidate& c : candidates) {
+            for (SecondaryEmissionModel& m : emissions_[static_cast<size_t>(c.face)]) {
+                m.emit(c.p, particles, all_species, emitter, domain);
+            }
         }
     }
 }
