@@ -152,7 +152,10 @@ SecondaryEmissionModel secondary_emission_from_config(Face face, const nlohmann:
                                      "\"vaughan\"/\"threshold\" with an energy gate or yield < 1");
         }
     }
-    return SecondaryEmissionModel(face, product, rules);
+    const std::string position = params.value("position", std::string("reflected"));
+    if (position != "reflected" && position != "wall")
+        throw std::runtime_error("\"second_emission\": \"position\" must be \"reflected\" or \"wall\"");
+    return SecondaryEmissionModel(face, product, rules, position == "wall");
 }
 
 void add_boundary_condition(std::vector<std::unique_ptr<FieldBoundaryCondition>>& conditions_,
