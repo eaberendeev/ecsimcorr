@@ -131,8 +131,8 @@ void BoundaryConditionHandler::apply_to_particles(
         // теряем частицы — переносим в общий эмиттер; flush_species в конце
         // шага разложит их по сортам.
         for (const auto& [name, buf] : local_emitters[t].other_species_particles()) {
-            for (const Particle& p : buf) {
-                emitter.emit_to_species(name, p);
+            for (const EmittedParticle& e : buf) {
+                emitter.emit_to_species(name, e.particle, e.birth_face);
             }
         }
     }
@@ -165,8 +165,8 @@ void BoundaryConditionHandler::flush_species(
             throw std::runtime_error("Species " + name + " not found when adding from emitter");
         }
         auto& target_species = all_species[name];
-        for (const Particle& p : kv.second) {
-            target_species->add_particle(p);
+        for (const EmittedParticle& e : kv.second) {
+            target_species->add_particle(e.particle);
         }
     }
     emitter.clear_other_species_buffers();

@@ -53,8 +53,8 @@ NumCellsZ = 5                 # number of cells in Z (thin = 2D-like)
 # ], "position": "wall"}}
 # "position": "reflected" (default) starts a secondary at the mirror image of
 # the exit point; "wall" starts it where the incident particle crossed the
-# face. In ECSIM-Corr wall-born secondaries carry their birth current into the
-# next field solve, so div E includes them (space-charge limited emission).
+# face. In ECSIM-Corr wall-born secondaries add their birth current to E of the
+# step that emits them, so div E includes them (space-charge limited emission).
 #   yield = mean secondaries per physical incident particle. Forms:
 #     {"species": "Electrons", "yield": 0.1, ...}                          # constant
 #     {"species": "Electrons", "yield": {"type": "threshold", "yield": 2.0,

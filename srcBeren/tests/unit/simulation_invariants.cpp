@@ -431,17 +431,20 @@ void wall_birth_current_carries_the_secondary_charge(bool from_wall) {
     source.move(simulation->dt_);
     simulation->bc_handler.apply_to_particles(source, simulation->species, domain);
     check::equal(source.get_total_num_of_particles(), 0, "the injected ions are absorbed at XMAX");
-    const std::vector<Particle>& born = simulation->bc_handler.pending_secondaries().at("Electrons");
+    const std::vector<EmittedParticle>& born = simulation->bc_handler.pending_secondaries().at("Electrons");
     check::equal(static_cast<int>(born.size()), 2, "one secondary per absorbed ion");
-    for (const Particle& p : born)
-        check::require(from_wall == (p.coord.x() > 4 - 1e-12), "birth point on the wall only for \"wall\"");
+    for (const EmittedParticle& e : born) {
+        check::require(from_wall == (e.particle.coord.x() > 4 - 1e-12), "birth point on the wall only for \"wall\"");
+        check::require(e.birth_face == (from_wall ? Face::XMAX : Face::UNAVAILABLE), "birth face only for \"wall\"");
+    }
 
     const Field3d rho_before = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
     Field3d current(domain.size(), 3);
     current.setZero();
-    const bool deposited = deposit_wall_birth_current(simulation->bc_handler.pending_secondaries(), simulation->species,
-                                                      domain, simulation->dt_, current);
-    check::equal(deposited, from_wall, "birth current only for secondaries on the wall");
+    check::equal(has_wall_births(simulation->bc_handler.pending_secondaries()), from_wall,
+                 "birth current only for secondaries on the wall");
+    deposit_wall_birth_current(simulation->bc_handler.pending_secondaries(), simulation->species, domain,
+                               simulation->dt_, current);
     simulation->bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     simulation->bc_handler.flush_species(simulation->species);
     const Field3d rho_after = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
@@ -456,6 +459,63 @@ void wall_birth_current_carries_the_secondary_charge(bool from_wall) {
     else
         check::near(residual.linf, born_rate, 1e-12 * born_rate, "mirror-image birth brings unbalanced charge");
     simulation->finalize();
+}
+
+// A full Corr step in which ions leave through XMAX and emit electrons there:
+// with "position": "wall" div E follows the grid charge, secondaries included,
+// (E^{n+1} - E^n) / dt = curl B - J gives rho^{n+1} - rho^n + dt div J = 0
+// for J = (E^n - E^{n+1}) / dt; the field energy of the birth is booked.
+// Mirror-image births leave their charge out of div E. Returns the raw energy
+// residual of the step and the booked birth field energy.
+std::pair<double, double> wall_birth_keeps_gauss_law_over_a_corr_step(bool from_wall) {
+    nlohmann::json system = settings("ecsim_corr");
+    system["Boundary_conditions"] = nlohmann::json::parse(
+        R"([{"open":[{"face":"XMIN"},{"face":"XMAX"}]},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])");
+    system["Boundary_conditions"].push_back(
+        {{"second_emission",
+          {{"face", "XMAX"},
+           {"product", "Electrons"},
+           {"position", from_wall ? "wall" : "reflected"},
+           {"sources",
+            nlohmann::json::array(
+                {{{"species", "Ions"}, {"yield", 1}, {"energy", {{"type", "fraction"}, {"fraction", 0.25}}}}})}}}});
+    nlohmann::json ions = check::species("Ions", 1, 4, 1e-8, 1);
+    ions["distribution"] = nlohmann::json::array(
+        {{{"type", "injection"},
+          {"density", 1000},
+          {"dist_space", {{"type", "rectangle"}, {"center", {3.99, 2.3, 1.7}}, {"half_length", {0.001, 0.5, 0.5}}}},
+          {"dist_pulse", {{"type", "gaussian"}, {"mean", {0.5, 0.1, -0.2}}, {"sigma", {0, 0, 0}}}}}});
+    char program[] = "wall_birth_step";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(
+        system, {{"particles", nlohmann::json::array({ions, check::species("Electrons", -1, 1, 1e-8, 1)})}}, 1, argv);
+    simulation->init();
+    const Domain& domain = simulation->domain;
+    SimulationEcsimBase& ecsim = dynamic_cast<SimulationEcsimBase&>(*simulation);
+    simulation->prepare_step(1);
+    const Field3d rho_before = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
+    const Field3d field_before = ecsim.fieldE;
+    simulation->make_step(1);
+    check::equal(simulation->species.at("Ions")->get_total_num_of_particles(), 0, "the injected ions are absorbed");
+    check::equal(simulation->species.at("Electrons")->get_total_num_of_particles(), 2, "one secondary per ion");
+    const Field3d rho_after = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
+
+    const Field3d field_current = (1.0 / simulation->dt_) * (field_before - ecsim.fieldEn);
+    const ChargeContinuityResidual residual =
+        measure_charge_continuity(rho_before, rho_after, field_current, simulation->maxwell.divE, simulation->dt_);
+    const Field3d secondaries = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
+    const double born_rate = secondaries.data().cwiseAbs().maxCoeff() / simulation->dt_;
+    if (from_wall)
+        check::near(residual.linf, 0, 1e-6 * born_rate, "div E holds the secondary charge");
+    else
+        check::require(residual.linf > 0.1 * born_rate, "mirror-image birth is missing from div E");
+
+    Diagnostics diagnostic(simulation->species);
+    ecsim.diagnostic_values(diagnostic);
+    const double birth_energy = diagnostic.values.at("energyBirthField");
+    check::require(from_wall == (birth_energy != 0), "birth field energy only on the wall");
+    simulation->finalize();
+    return {diagnostic.values.at("energyResidualRaw"), birth_energy};
 }
 
 int main() {
@@ -487,6 +547,13 @@ int main() {
             check::scenario(std::string("Corr secondary emission at the ") +
                                 (from_wall ? "wall crossing" : "mirror image") + ": birth current and grid charge",
                             [&] { wall_birth_current_carries_the_secondary_charge(from_wall); });
+        check::scenario(
+            "Corr step with secondary emission at the wall and at the mirror image: Gauss law and energy", [] {
+                const std::pair<double, double> wall = wall_birth_keeps_gauss_law_over_a_corr_step(true);
+                const std::pair<double, double> mirror = wall_birth_keeps_gauss_law_over_a_corr_step(false);
+                // Same ions, same secondary energies: only the birth field differs, and it is booked.
+                check::near(wall.first, mirror.first, 1e-3 * std::abs(wall.second), "birth field energy is a source");
+            });
         check::scenario("Corr velocity correction: electric work, invalid energy and unchanged failed state",
                         velocity_correction_adds_current_work_and_rejects_invalid_energy);
     });

@@ -32,8 +32,8 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
 
     void rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt, double predictor_power);
     void diagnostic_values(Diagnostics& diagnostic) const override;
-    void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B,
-                                                     const Field3d& J, const double dt);
+    void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, const Field3d& J,
+                                                     const double dt);
 
    private:
     std::optional<ChargeContinuityResidual> continuity_;
@@ -69,11 +69,10 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     SecondHalfStepResults push_velocities_and_solve_endpoint_field();
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
-    void deposit_emission_current();
+    void add_wall_birth_field();
 
-    // Birth current of the secondaries emitted on the walls in the previous
-    // step, added to this step's endpoint solve; empty when none was emitted.
-    Field3d emission_current_;
+    // Field energy added by the birth current of this step's wall secondaries.
+    double birth_field_energy_ = 0;
 };
 
 #endif
