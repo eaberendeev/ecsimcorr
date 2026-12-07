@@ -4,6 +4,7 @@
 
 #include "coupling/current.h"
 #include "coupling/gather.h"
+#include "grid/cell_tiles.h"
 #include "particles/boris_pusher.h"
 #include "particles/particle_array.h"
 
@@ -57,7 +58,11 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
             const Stencil3D<2> no = make_linear_stencil_at(coord, point_origin);
             const Vector3I shifted_origin = linear_half_shifted_origin(coord, point_origin);
             const Stencil3D<2> sh = make_linear_stencil_at(coord, shifted_origin, Vector3R::Constant(0.5));
-            const Vector3R E_p = interpolateE(fieldE, no, sh);
+            Vector3R E_p;
+            if constexpr (shapeFn == Shape2)
+                E_p = gather_quadratic_electric(fieldE, start_shape, sh);
+            else
+                E_p = interpolateE(fieldE, no, sh);
             const Vector3R B_p = interpolateB(fieldB, no, sh);
             Particle trial = particle;
             borisPusher::update_vEB(trial, qm, E_p, B_p, dt);
@@ -76,18 +81,19 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
                                                 CurrentBuffer<SMAX> scratch;
                                                 scratch.zero();
                                                 decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                                flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin));
+                                                flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin),
+                                                                     domain.grid, policy.periodic);
                                             }
                                         });
 
             if constexpr (commit)
                 predictor_power += mpw * charge * 0.5 * (old_v + trial.velocity).dot(E_p);
         }
-        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
     }
 }
 
-template <ShapeType ST = SHAPE>
+template <ShapeType ST>
 inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB, double dt,
                                    Field3d& fieldJ, double& predictor_power,
                                    const PathPolicy& policy = PathPolicy::none()) {
@@ -111,4 +117,55 @@ inline void trial_push_and_deposit(const ParticlesArray& sp, const Field3d& fiel
     double unused_power = 0;
     update_v_move_and_calc_current_impl<false, ShapeKernel<ST>::weight, ShapeKernel<ST>::deposit_half_width>(
         sp, fieldE, fieldB, dt, fieldJ, unused_power, trial_policy);
+}
+
+// fieldJ += q*mpw*(v^n+v')/2 S, with v' from a trial Boris push in E, B and S
+// the weights of the compatible Corr force. The particles are not changed.
+// A cell writes the nodes from x-1 to x+2, so CellTiles of three cells let
+// tiles of one color add their buffers without atomics.
+template <ShapeType ST>
+inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB,
+                                        double dt, Field3d& fieldJ) {
+    static_assert(ST == ShapeType::Quadratic, "the trial current is the adjoint of the quadratic Corr force");
+    RECORD_TIMER;
+    if (sp.is_neutral())
+        return;
+    const double qm = sp.charge() / sp.mass();
+    const double weight = sp.charge() * sp.mpw();
+    const Domain& domain = sp.get_domain();
+    require_gather_grid(fieldE, domain.grid);
+    require_gather_grid(fieldB, domain.grid);
+    const Array3D<std::vector<Particle>>& particlesData = sp.cells();
+    const CellTiles tiles(particlesData.size(), domain.num_cells(), 3, omp_get_max_threads());
+
+    auto deposit_cell = [&](const Vector3I& cell) {
+        const std::vector<Particle>& particles = particlesData(cell.x(), cell.y(), cell.z());
+        if (particles.empty())
+            return;
+        const Vector3I point_origin = checked_floor_index(domain.to_cell_coordinates(particles.front().coord));
+        assert(to_storage_index(point_origin) == cell && "the tile owns the nodes of its cells");
+        const Vector3I cell_origin = deposition_origin(point_origin);
+        CurrentBuffer<4> cellBuf;
+        cellBuf.zero();
+        for (const Particle& particle : particles) {
+            const Vector3R coord = domain.to_cell_coordinates(particle.coord);
+            const Stencil3D<4> shape = make_stencil_at<Shape2, 4>(coord, cell_origin);
+            const Stencil3D<2> no = make_linear_stencil_at(coord, point_origin);
+            const Stencil3D<2> sh =
+                make_linear_stencil_at(coord, linear_half_shifted_origin(coord, point_origin), Vector3R::Constant(0.5));
+            Particle trial = particle;
+            borisPusher::update_vEB(trial, qm, gather_quadratic_electric(fieldE, shape, sh),
+                                    interpolateB(fieldB, no, sh), dt);
+            decompose_quadratic_point_current(shape, sh, 0.5 * weight * (particle.velocity + trial.velocity), cellBuf);
+        }
+        add_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+    };
+
+#pragma omp parallel
+    for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
+#pragma omp for schedule(dynamic, 1)
+        for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
+            tiles.for_each_cell(tiles_of_color[t], deposit_cell);
+        }
+    }
 }
