@@ -13,6 +13,13 @@
 
 class ParticlesArray;
 
+// A secondary waiting for flush_species. birth_face is the wall it leaves
+// ("position": "wall"); Face::UNAVAILABLE for a mirror-image birth.
+struct EmittedParticle {
+    Particle particle;
+    Face birth_face = Face::UNAVAILABLE;
+};
+
 class BoundaryEmitter {
    public:
     BoundaryEmitter() = default;
@@ -23,15 +30,15 @@ class BoundaryEmitter {
     }
 
     // добавить частицу в другой сорт по имени
-    void emit_to_species(const std::string& species_name, const Particle& p) {
-        species_buffers_[species_name].push_back(p);
+    void emit_to_species(const std::string& species_name, const Particle& p, Face birth_face = Face::UNAVAILABLE) {
+        species_buffers_[species_name].push_back({p, birth_face});
     }
 
     const std::vector<Particle>& current_species_particles() const {
         return current_species_buffer_;
     }
 
-    const std::unordered_map<std::string, std::vector<Particle>>& other_species_particles() const {
+    const std::unordered_map<std::string, std::vector<EmittedParticle>>& other_species_particles() const {
         return species_buffers_;
     }
 
@@ -47,7 +54,7 @@ class BoundaryEmitter {
 
    private:
     std::vector<Particle> current_species_buffer_;
-    std::unordered_map<std::string, std::vector<Particle>> species_buffers_;
+    std::unordered_map<std::string, std::vector<EmittedParticle>> species_buffers_;
 };
 
 class ParticleBoundaryCondition {
@@ -99,7 +106,11 @@ struct EmissionSourceRule {
 
 class SecondaryEmissionModel {
    public:
-    SecondaryEmissionModel(Face face, const std::string& product_species, const std::vector<EmissionSourceRule>& rules);
+    // from_wall: secondaries start at the point where the incident particle
+    // crossed the face (its charge leaves the wall there), not at the mirror
+    // image of its exit point.
+    SecondaryEmissionModel(Face face, const std::string& product_species, const std::vector<EmissionSourceRule>& rules,
+                           bool from_wall = false);
 
     Face face() const {
         return face_;
@@ -125,10 +136,12 @@ class SecondaryEmissionModel {
     Vector3R reflect_inward(const Vector3R& coord,
                             const Domain& domain) const;   // отражает координату внутрь домена относительно face_
     Vector3R inward_normal(const Vector3R& coord, const Domain& domain) const;   // единичная нормаль внутрь домена
+    Vector3R wall_crossing(const Particle& src, const Domain& domain) const;
     Face face_;
     std::string product_;
     std::vector<EmissionSourceRule> rules_;
     LehmerEngine eng_;
+    bool from_wall_ = false;
 };
 
 using BoundaryEmissionModels = std::array<std::vector<SecondaryEmissionModel>, static_cast<size_t>(Face::Count)>;
