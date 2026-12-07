@@ -39,8 +39,8 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
                                               field_system.response_layout, field_system.L, &fieldJp);
 }
 
-void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
-                                                 Field3d& J) {
+const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
+                                                            const Field3d& B, Field3d& J) {
     RECORD_TIMER;
     const double dt = dt_;
 
@@ -50,9 +50,7 @@ void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, 
     // Ep is overwritten by the solution; until then it holds L E_external on storage.
     field_system.prolong(field_system.L * field_system.restrict(E_ex), Ep);
     storage_rhs -= Ep;
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
-    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
-    const Field3d rhs = field_system.restrict_rhs(storage_rhs);
+    const Field3d rhs = restrict_field_rhs(storage_rhs);
     timerRhs.finish();
 
     const Operator& A = field_system.predictor_matrix();
@@ -60,6 +58,13 @@ void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, 
     const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
+    return A;
+}
+
+Field3d SimulationEcsimBase::restrict_field_rhs(Field3d& storage_rhs) const {
+    // Единая Дирихле-маска er0 (mode "solv") в правой части
+    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
+    return field_system.restrict_rhs(storage_rhs);
 }
 
 void SimulationEcsimBase::init_fields() {
@@ -81,7 +86,10 @@ void SimulationEcsimBase::init_fields() {
     fieldBFull.resize(domain.size(), 3);
     fieldE_external.resize(domain.size(), 3);
 
+    // Diagnostics may read the predictor and the response field before the first step.
     fieldJp.setZero();
+    fieldEp.setZero();
+    fieldBFull.setZero();
 
     fieldE.setZero();
     fieldB.setZero();
