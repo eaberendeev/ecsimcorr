@@ -2,6 +2,7 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <array>
 
 #include "coupling/stencil.h"
 #include "grid/domain.h"
@@ -104,6 +105,45 @@ inline void add_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
                 fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
                 fieldJ(ix, iy, iz, Axis::Y) += buf(n, m, k, Axis::Y);
                 fieldJ(ix, iy, iz, Axis::Z) += buf(n, m, k, Axis::Z);
+            }
+        }
+    }
+}
+
+// A trajectory buffer can reach past storage across a periodic seam: those
+// nodes go to their periodic owner. The boundary fold handles stored aliases.
+template <int SMAX>
+inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf, const Vector3I& storage_origin,
+                                 const Grid& grid, const std::array<bool, 3>& periodic) noexcept {
+    assert(fieldJ.nd() == 3);
+    const Vector3I sizes = fieldJ.sizes();
+    std::array<std::array<int, SMAX>, 3> nodes;
+    bool wraps = false;
+    for (int axis = 0; axis < 3; ++axis)
+        for (int offset = 0; offset < SMAX; ++offset) {
+            const int node = storage_origin[axis] + offset;
+            const bool wrapped = periodic[axis] && (node < 0 || node >= sizes[axis]);
+            nodes[axis][offset] = wrapped ? grid.periodic_node_owner(node, axis) : node;
+            wraps = wraps || wrapped;
+        }
+    if (!wraps) {
+        flush_current_buffer(fieldJ, buf, storage_origin);
+        return;
+    }
+    for (int n = 0; n < SMAX; ++n) {
+        const int ix = nodes[0][n];
+        for (int m = 0; m < SMAX; ++m) {
+            const int iy = nodes[1][m];
+            for (int k = 0; k < SMAX; ++k) {
+                const int iz = nodes[2][k];
+                if (ix >= 0 && iy >= 0 && iz >= 0 && ix < sizes.x() && iy < sizes.y() && iz < sizes.z()) {
+#pragma omp atomic update
+                    fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
+#pragma omp atomic update
+                    fieldJ(ix, iy, iz, Axis::Y) += buf(n, m, k, Axis::Y);
+#pragma omp atomic update
+                    fieldJ(ix, iy, iz, Axis::Z) += buf(n, m, k, Axis::Z);
+                }
             }
         }
     }
@@ -336,10 +376,11 @@ inline void move_and_calc_current_impl_reference(Array3D<std::vector<Particle>>&
                                             if (cell_local)
                                                 cellBuf += curBuf;
                                             else
-                                                flush_current_buffer(fieldJ, curBuf, to_storage_index(a.origin));
+                                                flush_current_buffer(fieldJ, curBuf, to_storage_index(a.origin),
+                                                                     domain.grid, policy.periodic);
                                         });
         }
-        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
     }
 }
 
@@ -394,11 +435,12 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
                                     CurrentBuffer<SMAX> scratch;
                                     scratch.zero();
                                     decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                    flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin));
+                                    flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid,
+                                                         policy.periodic);
                                 }
                             });
                     }
-                    flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+                    flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
                 }
             }
         }
