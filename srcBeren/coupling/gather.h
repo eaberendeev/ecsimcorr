@@ -112,3 +112,37 @@ inline Vector3R interpolateB(const GridNodeView<const Field3d>& field, const Ste
     return {gather_linear_component<0>(field, no, sh, sh), gather_linear_component<1>(field, sh, no, sh),
             gather_linear_component<2>(field, sh, sh, no)};
 }
+
+template <int component>
+inline double gather_quadratic_electric_component(const GridNodeView<const Field3d>& field,
+                                                  const Stencil3D<4>& quadratic, const Stencil3D<2>& sh) {
+    constexpr int nx = component == 0 ? 2 : 3;
+    constexpr int ny = component == 1 ? 2 : 3;
+    constexpr int nz = component == 2 ? 2 : 3;
+    const int i = sh.origin.x();
+    const int j = sh.origin.y();
+    const int k = sh.origin.z();
+    double result = 0.0;
+    for (int x = 0; x < nx; ++x) {
+        double plane = 0.0;
+        for (int y = 0; y < ny; ++y) {
+            double row = 0.0;
+            for (int z = 0; z < nz; ++z)
+                row += quadratic_electric_weight<component == 2>(quadratic, sh, Axis::Z, z) *
+                       field(i + x, j + y, k + z, component);
+            plane += quadratic_electric_weight<component == 1>(quadratic, sh, Axis::Y, y) * row;
+        }
+        result += quadratic_electric_weight<component == 0>(quadratic, sh, Axis::X, x) * plane;
+    }
+    return result;
+}
+
+// quadratic is the deposition stencil of the point (origin one node below its cell).
+inline Vector3R gather_quadratic_electric(const GridNodeView<const Field3d>& field, const Stencil3D<4>& quadratic,
+                                          const Stencil3D<2>& sh) {
+    for ([[maybe_unused]] Axis axis : {Axis::X, Axis::Y, Axis::Z})
+        assert(sh.origin[axis] - quadratic.origin[axis] == 0 || sh.origin[axis] - quadratic.origin[axis] == 1);
+    return {gather_quadratic_electric_component<0>(field, quadratic, sh),
+            gather_quadratic_electric_component<1>(field, quadratic, sh),
+            gather_quadratic_electric_component<2>(field, quadratic, sh)};
+}

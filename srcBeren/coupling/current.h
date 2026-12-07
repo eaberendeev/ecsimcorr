@@ -31,6 +31,33 @@ inline void decompose_point_current(const Stencil3D<N>& no, const Stencil3D<N>& 
     }
 }
 
+// Adjoint of gather_quadratic_electric: value times the compatible weights of
+// each component, into a buffer at the point's deposition origin.
+template <int component>
+inline void decompose_quadratic_point_component(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, double value,
+                                                CurrentBuffer<4>& buffer) {
+    constexpr int nx = component == 0 ? 2 : 3;
+    constexpr int ny = component == 1 ? 2 : 3;
+    constexpr int nz = component == 2 ? 2 : 3;
+    const Vector3I offset = sh.origin - quadratic.origin;
+    for (int x = 0; x < nx; ++x) {
+        const double wx = value * quadratic_electric_weight<component == 0>(quadratic, sh, Axis::X, x);
+        for (int y = 0; y < ny; ++y) {
+            const double wxy = wx * quadratic_electric_weight<component == 1>(quadratic, sh, Axis::Y, y);
+            for (int z = 0; z < nz; ++z)
+                buffer(offset.x() + x, offset.y() + y, offset.z() + z, component) +=
+                    wxy * quadratic_electric_weight<component == 2>(quadratic, sh, Axis::Z, z);
+        }
+    }
+}
+
+inline void decompose_quadratic_point_current(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh,
+                                              const Vector3R& value, CurrentBuffer<4>& buffer) {
+    decompose_quadratic_point_component<0>(quadratic, sh, value.x(), buffer);
+    decompose_quadratic_point_component<1>(quadratic, sh, value.y(), buffer);
+    decompose_quadratic_point_component<2>(quadratic, sh, value.z(), buffer);
+}
+
 namespace coupling {
 // Accumulate the instantaneous linear Yee current sum(q*mpw*v*S), with the
 // half-shifted factor along each component of shape Staggered (as_staggered).

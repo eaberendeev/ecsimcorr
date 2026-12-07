@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "config/boundary_config.h"
 #include "coupling/current.h"
@@ -16,6 +18,85 @@ namespace {
 using check::require;
 
 enum class DepositMethod { Buffered, Reference, BorisAndDeposit };
+
+void periodic_corner_keeps_full_current() {
+    Domain domain;
+    domain.init(Vector3I(4, 1, 4), Vector3R(1, 1, 1));
+    BoundaryConditionHandler handler = boundary_conditions_from_config(
+        nlohmann::json::parse(R"({"Boundary_conditions":[{"periodic":[{"face":"XMIN"},{"face":"YMIN"},{"face":"ZMIN"}]}]})"),
+        domain);
+    const IndexRange physical = handler.active_range(domain.grid);
+    const Field3d zero = Field3d::Zero(domain.size(), 3);
+    for (double sign : {1.0, -1.0}) {
+        const Vector3R start = sign > 0 ? Vector3R(3.92, 0.92, 1.3) : Vector3R(0.08, 0.08, 2.7);
+        const Vector3R velocity = sign * Vector3R(0.7, 0.7, 0.15);
+        for (DepositMethod method : {DepositMethod::Buffered, DepositMethod::Reference, DepositMethod::BorisAndDeposit}) {
+            ParticlesArray sp(check::species("Electrons", -1, 1, 1, 1), domain);
+            sp.add_particle(Particle(start, velocity));
+            const PathPolicy policy = handler.path_policy(sp, domain);
+            Field3d before(domain.size(), 1), after(domain.size(), 1);
+            coupling::deposit_density<ShapeType::Quadratic>(sp, before);
+            handler.apply_to_fields(before, FieldType::DENSITY, domain);
+            Field3d& current = sp.currentOnGrid;
+            current.setZero();
+            if (method == DepositMethod::BorisAndDeposit) {
+                double work = 0.0;
+                fused_push_and_deposit<ShapeType::Quadratic>(sp, zero, zero, 2, current, work, policy);
+            } else if (method == DepositMethod::Reference) {
+                coupling::drift_and_deposit_current_reference<ShapeType::Quadratic>(sp, 1, current, policy);
+            } else {
+                coupling::drift_and_deposit_current<ShapeType::Quadratic>(sp, 1, current, policy);
+            }
+            Species species;
+            handler.apply_to_particles(sp, species, domain);
+            sp.update_cells(domain);
+            coupling::deposit_density<ShapeType::Quadratic>(sp, after);
+            handler.apply_to_fields(after, FieldType::DENSITY, domain);
+            handler.apply_to_fields(current, FieldType::CURRENT, domain);
+            Vector3R sum = Vector3R::Zero();
+            for (int i = physical.start.x(); i < physical.end.x(); ++i)
+                for (int j = physical.start.y(); j < physical.end.y(); ++j)
+                    for (int k = physical.start.z(); k < physical.end.z(); ++k) {
+                        const double div = current(i, j, k, 0) - current(i - 1, j, k, 0) +
+                                           current(i, j, k, 1) - current(i, j - 1, k, 1) +
+                                           current(i, j, k, 2) - current(i, j, k - 1, 2);
+                        check::near(after(i, j, k, 0) - before(i, j, k, 0) + div, 0, 1e-13,
+                                    "nodal continuity across a periodic corner");
+                        sum += Vector3R(current(i, j, k, 0), current(i, j, k, 1), current(i, j, k, 2));
+                    }
+            check::vector(sum, sp.charge() * sp.mpw() * velocity, 1e-13, "integrated periodic current");
+        }
+    }
+}
+
+void reflected_particle_wraps_at_periodic_corner() {
+    Domain domain;
+    domain.init(Vector3I(4, 4, 4), Vector3R(1, 1, 1));
+    BoundaryConditionHandler handler = boundary_conditions_from_config(
+        nlohmann::json::parse(R"({"Boundary_conditions":[{"periodic":{"face":"XMIN"}},
+            {"electron_reflection":{"face":"ZMIN","radius":10,"energy_threshold":100}},
+            {"open":[{"face":"ZMAX"}]}]})"),
+        domain);
+    ParticlesArray electrons(check::species("Electrons", -1, 1), domain);
+    electrons.add_particle(Particle(Vector3R(3.84, 2, 0.1), Vector3R(0.4, 0, -0.2)));
+    electrons.currentOnGrid.setZero();
+    ParticleBoundaryEvents events;
+    coupling::drift_and_deposit_current<ShapeType::Quadratic>(electrons, 1, electrons.currentOnGrid,
+                                                              handler.path_policy(electrons, domain, &events));
+    Species species;
+    handler.apply_to_particles(electrons, species, domain, &events);
+    electrons.update_cells(domain);
+
+    const Vector3R expected(0.24, 2, 0.1);
+    const Vector3I cell = domain.storage_cell_index(expected);
+    check::equal(electrons.get_total_num_of_particles(), 1, "the reflected electron survives");
+    check::equal(electrons(cell.x(), cell.y(), cell.z()).size(), std::size_t{1},
+                 "the reflected electron is in the wrapped cell");
+    const Particle& particle = electrons(cell.x(), cell.y(), cell.z()).front();
+    check::vector(particle.coord, expected, 1e-13, "reflection and periodic wrap");
+    check::vector(particle.velocity, Vector3R(0.4, 0, 0.2), 1e-13, "the wall reverses the normal velocity once");
+    check::equal(electrons.step_state.boundary.at(Face::ZMIN).reflected_count, 1, "exactly one reflection is recorded");
+}
 
 const char* method_name(DepositMethod method) {
     switch (method) {
@@ -108,7 +189,7 @@ void reflected_electron_obeys_continuity(const std::string& condition, Face face
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, 1.0, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1.0, sp.currentOnGrid, policy);
     } else {
@@ -193,7 +274,7 @@ void first_wall_determines_current_and_absorption(bool reverse_order, DepositMet
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2, 1, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1, sp.currentOnGrid, policy);
     } else {
@@ -249,7 +330,7 @@ void absorbed_charge_leaves_interior_nodes(Face face, const Vector3R& start, con
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2, 1, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1, sp.currentOnGrid, policy);
     } else {
@@ -312,7 +393,7 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
         Field3d zero(domain.size(), 3);
         zero.setZero();
         double work = 0;
-        fused_push_and_deposit<ST>(sp, zero, zero, 2, 1, sp.currentOnGrid, work, policy);
+        fused_push_and_deposit<ST>(sp, zero, zero, 2.0, sp.currentOnGrid, work, policy);
     } else if (method == DepositMethod::Reference) {
         coupling::drift_and_deposit_current_reference<ST>(sp, 1, sp.currentOnGrid, policy);
     } else {
@@ -354,12 +435,120 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
     check::near(sp.get_total_num_of_particles(), 0, 0, "particle absorbed");
     check::near(sp.step_state.boundary.at(Face::CYLINDER).lost_count, 1, 0, "loss recorded on the cylinder");
 }
+
+std::vector<Particle> stored_particles(const ParticlesArray& sp) {
+    std::vector<Particle> particles;
+    for (int cell = 0; cell < sp.size(); ++cell)
+        for (const Particle& p : sp(cell)) particles.push_back(p);
+    return particles;
+}
+
+// A corrector pass deposits the current of the committed push, reflection and
+// absorption included, without moving the particles or saving wall decisions.
+template <ShapeType ST>
+void trial_deposit_matches_committed_push() {
+    Domain domain;
+    domain.init(Vector3I(4, 4, 4), Vector3R(1, 1, 1));
+    ParticlesArray sp(check::species("Electrons", -1, 1, 1, 1), domain);
+    sp.add_particle(Particle(Vector3R(2.25, 2.0, 0.25), Vector3R(0.1, 0.05, -0.5)));   // reflected at ZMIN
+    sp.add_particle(Particle(Vector3R(3.8, 1.5, 2.0), Vector3R(0.5, 0, 0.1)));         // absorbed at XMAX
+    sp.add_particle(Particle(Vector3R(1.3, 2.6, 2.2), Vector3R(-0.2, 0.3, 0.1)));
+    const BoundaryConditionHandler handler =
+        boundary_conditions_from_config(nlohmann::json::parse(R"({"Boundary_conditions": [
+            {"electron_reflection": {"face": "ZMIN", "radius": 1.0, "energy_threshold": 100.0}},
+            {"open": [{"face": "XMAX"}]}]})"),
+                                        domain);
+    Field3d E(domain.size(), 3);
+    Field3d B(domain.size(), 3);
+    for (Eigen::Index i = 0; i < E.data().size(); ++i) {
+        E.data()[i] = 0.01 * std::sin(0.7 * i);
+        B.data()[i] = 0.2 + 0.05 * std::cos(0.3 * i);
+    }
+    const std::vector<Particle> before = stored_particles(sp);
+
+    Field3d trial(domain.size(), 3);
+    trial.setZero();
+    trial_push_and_deposit<ST>(sp, E, B, 2.0, trial, handler.path_policy(sp, domain));
+    const std::vector<Particle> after_trial = stored_particles(sp);
+    require(after_trial.size() == before.size(), "trial deposit changed the particle count");
+    for (size_t i = 0; i < before.size(); ++i)
+        require(after_trial[i].coord == before[i].coord && after_trial[i].velocity == before[i].velocity,
+                "trial deposit moved a particle");
+
+    ParticleBoundaryEvents fates;
+    Field3d committed(domain.size(), 3);
+    committed.setZero();
+    double work = 0;
+    fused_push_and_deposit<ST>(sp, E, B, 2.0, committed, work, handler.path_policy(sp, domain, &fates));
+    require(fates.size() == 2, "committed push records the reflection and the absorption");
+    require(stored_particles(sp)[2].coord != before[2].coord, "committed push did not move the particles");
+    const double scale = committed.data().cwiseAbs().maxCoeff();
+    require(scale > 0, "no current deposited");
+    check::near((trial.data() - committed.data()).cwiseAbs().maxCoeff(), 0, 1e-15 * scale,
+                "trial current differs from the committed push");
+}
+
+// The Corr force is the short-path limit of the trajectory current: the work
+// q v.E_p of a short step equals the grid work <E, J>, also next to walls,
+// where E and J share the open mask or the periodic images. Fractions .49/.5/.51
+// switch the quadratic window; cells 0 and 4 read the ghost nodes.
+void compatible_force_matches_short_path_current(const std::string& boundary) {
+    Domain domain;
+    domain.init(Vector3I(5, 5, 5), Vector3R(1, 1, 1));
+    const nlohmann::json faces = nlohmann::json::parse(
+        boundary == "open"
+            ? R"([{"open":[{"face":"XMIN"},{"face":"XMAX"},{"face":"YMIN"},{"face":"YMAX"},{"face":"ZMIN"},{"face":"ZMAX"}]}])"
+            : R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])");
+    BoundaryConditionHandler handler;
+    handler = boundary_conditions_from_config({{"Boundary_conditions", faces}}, domain);
+    const Grid& grid = domain.grid;
+    Field3d electric(domain.size(), 3), magnetic(domain.size(), 3);
+    magnetic.setZero();
+    for (int i = 0; i < grid.size().x(); ++i)
+        for (int j = 0; j < grid.size().y(); ++j)
+            for (int k = 0; k < grid.size().z(); ++k) {
+                const Vector3I owner(grid.periodic_node_owner(i, 0), grid.periodic_node_owner(j, 1),
+                                     grid.periodic_node_owner(k, 2));
+                for (int d = 0; d < 3; ++d)
+                    electric(i, j, k, d) = std::sin(1.3 * owner.x() - 0.7 * owner.y() + 2.1 * owner.z() + d);
+            }
+    handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
+    const nlohmann::json config = nlohmann::json::parse(
+        R"({"Name":"Electrons","Charge":-1,"Mass":1,"Density":1,"NumPartPerCell":1,"distribution":[]})");
+    constexpr double dt = 1e-6;
+    const Vector3R velocity(0.3, -0.2, 0.25);
+    for (const Vector3R& position :
+         {Vector3R(0.2, 4.6, 0.3), Vector3R(0.49, 0.5, 0.51), Vector3R(2.51, 2.5, 2.49), Vector3R(4.8, 0.1, 4.5)}) {
+        ParticlesArray sp(config, domain);
+        sp.add_particle(Particle(position, velocity));
+        ParticleBoundaryEvents events;
+        Field3d current(domain.size(), 3);
+        current.setZero();
+        double particle_work = 0;
+        fused_push_and_deposit<ShapeType::Quadratic>(sp, electric, magnetic, dt, current, particle_work,
+                                                     handler.path_policy(sp, domain, &events));
+        handler.apply_to_fields(current, FieldType::CURRENT, domain);
+        const double grid_work = dot_product_sum(electric, current, handler.active_range(grid));
+        // A short step differs from the instantaneous work by h |grad E| ~ 1e-7 of |q w v| max|E|.
+        const double scale = std::abs(sp.charge()) * sp.mpw() * velocity.norm();
+        check::near(grid_work, particle_work, 1e-5 * scale,
+                    boundary + " walls: particle work equals grid work of the short-path current");
+    }
+}
 }   // namespace
 
 int main() {
     return check::run([] {
+        check::scenario("A periodic corner preserves nodal continuity and integrated current",
+                        periodic_corner_keeps_full_current);
+        check::scenario("Reflection and periodic wrap in one substep leave the particle in the box",
+                        reflected_particle_wraps_at_periodic_corner);
         check::scenario("Saved absorption/reflection fates survive swap-and-pop particle removal",
                         frozen_boundary_fates_survive_particle_removal);
+        check::scenario("Linear trial deposit matches the committed push",
+                        trial_deposit_matches_committed_push<ShapeType::Linear>);
+        check::scenario("Quadratic trial deposit matches the committed push",
+                        trial_deposit_matches_committed_push<ShapeType::Quadratic>);
         const DepositMethod methods[] = {DepositMethod::Buffered, DepositMethod::Reference,
                                          DepositMethod::BorisAndDeposit};
         for (auto method : methods) {
@@ -409,6 +598,9 @@ int main() {
                     first_wall_determines_current_and_absorption<ShapeType::Quadratic>(reverse, method, true);
                 });
             }
+        for (const std::string boundary : {"open", "periodic"})
+            check::scenario("Compatible Corr force matches the short-path current, " + boundary + " walls",
+                            [&] { compatible_force_matches_short_path_current(boundary); });
         for (const std::string condition : {"electron_reflection", "bphi"})
             for (Face face : {Face::ZMIN, Face::ZMAX})
                 for (auto method : methods) {

@@ -7,6 +7,7 @@
 #include <iterator>
 
 #include "coupling/stencil.h"
+#include "grid/cell_tiles.h"
 #include "particles/particle_array.h"
 #include "response_kernels.h"
 #include "runtime/profiler.h"
@@ -474,40 +475,13 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
         add_predicted_current(cellCurrent, storage_cell, *current);
 }
 
-// Tiles along one axis: `width` interior cells each (at least two), the rest
-// joined to the last tile, ghost cells to the end tiles. Returns the tile
-// starts in storage cells and the end of the storage range.
-std::vector<int> axis_tiles(int storage_cells, int interior_cells, int width = 2) {
-    assert(width >= 2 && "same-color tiles must be two cells apart");
-    const int tiles = std::max(1, interior_cells / width);
-    std::vector<int> starts(tiles + 1);
-    starts[0] = 0;
-    for (int t = 1; t < tiles; ++t) starts[t] = GHOST_CELLS + width * t;
-    starts[tiles] = storage_cells;
-    return starts;
-}
-
-// Tiles alternate two colors. A cell writes the rows of nodes up to one cell
-// away, and across a periodic boundary the last tile is next to the first one
-// (color 0). With an even tile count the last tile has color 1; with an odd
-// count it would have color 0 like the first, so it gets a third color.
-int tile_color(int tile, int tiles) {
-    const bool odd_last = tiles % 2 == 1 && tiles > 1 && tile == tiles - 1;
-    return odd_last ? 2 : tile % 2;
-}
-
-// Tiles of one color per thread wanted for load balance: in a cylinder or a
-// sparse plasma a large share of tiles is empty.
-constexpr int min_tiles_per_thread = 8;
 }   // namespace
 
-// Cells are taken in tiles of two cells along x and y; along z a tile takes
-// the full column, or a part of it when x and y give too few tiles of one color
-// for the threads (min_tiles_per_thread). A cell writes the rows of nodes from x-1 to x+1 (and so in y and z), so
-// tiles of one color, at least two cells apart along some axis, also across a
-// periodic boundary, never share a row and are added without atomics. Colors
-// are taken one after another. All species of a cell are summed into one block
-// before it is added, so the rows are written once per cell.
+// Cells are taken in CellTiles of two cells: a cell writes the rows of nodes
+// from x-1 to x+1 (and so in y and z), also across a periodic boundary, so
+// tiles of one color never share a row and are added without atomics. All
+// species of a cell are summed into one block before it is added, so the rows
+// are written once per cell.
 
 template <ShapeType ST, ShapeType Staggered>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, const double dt,
@@ -526,49 +500,19 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
     for ([[maybe_unused]] const ParticlesArray* sp : charged)
         assert(sp->cells().size() == cells && "species share the cell grid");
 
-    std::array<std::vector<int>, 3> axis_starts;
-    Vector3I tiles;
-    for (int a = 0; a < 2; ++a) {
-        axis_starts[a] = axis_tiles(cells[a], domain.num_cells(a));
-        tiles[a] = std::ssize(axis_starts[a]) - 1;
-    }
-
-    // z tiles alternate colors too, so a z tile count of 2m multiplies the
-    // tiles of one color by m.
-    const int xy_tiles_of_color = (tiles.x() + 1) / 2 * ((tiles.y() + 1) / 2);
-    const int wanted = min_tiles_per_thread * omp_get_max_threads();
-    const int z_pairs = (wanted + xy_tiles_of_color - 1) / xy_tiles_of_color;
-    const int interior_z = domain.num_cells(2);
-    if (z_pairs <= 1)
-        axis_starts[2] = {0, cells.z()};
-    else
-        axis_starts[2] = axis_tiles(cells.z(), interior_z, std::max(2, interior_z / (2 * z_pairs)));
-    tiles[2] = std::ssize(axis_starts[2]) - 1;
-
-    // Tiles by color, three colors per axis.
-    std::array<std::vector<Vector3I>, 27> color_tiles;
-    for (int tx = 0; tx < tiles.x(); ++tx)
-        for (int ty = 0; ty < tiles.y(); ++ty)
-            for (int tz = 0; tz < tiles.z(); ++tz) {
-                const int color =
-                    (tile_color(tx, tiles.x()) * 3 + tile_color(ty, tiles.y())) * 3 + tile_color(tz, tiles.z());
-                color_tiles[color].emplace_back(tx, ty, tz);
-            }
+    const CellTiles tiles(cells, domain.num_cells(), 2, omp_get_max_threads());
 
 #pragma omp parallel
     {
         timer::FlatTimer timerOMP("OMP section", -1, timer::MeasureUnit::byte);
         Block tmpBlock;
-        for (const std::vector<Vector3I>& tiles_of_color : color_tiles) {
+        for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
 #pragma omp for schedule(dynamic, 1)
-            for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
-                const auto [tx, ty, tz] = tiles_of_color[t].split();
-                for (int x = axis_starts[0][tx]; x < axis_starts[0][tx + 1]; ++x)
-                    for (int y = axis_starts[1][ty]; y < axis_starts[1][ty + 1]; ++y)
-                        for (int z = axis_starts[2][tz]; z < axis_starts[2][tz + 1]; ++z)
-                            accumulate_cell<Staggered>(charged, fieldB, domain, dt, unknown_index, layout,
-                                                       Vector3I(x, y, z), tmpBlock, response, current);
-            }
+            for (int t = 0; t < std::ssize(tiles_of_color); ++t)
+                tiles.for_each_cell(tiles_of_color[t], [&](const Vector3I& cell) {
+                    accumulate_cell<Staggered>(charged, fieldB, domain, dt, unknown_index, layout, cell, tmpBlock,
+                                               response, current);
+                });
         }
     }
 }
