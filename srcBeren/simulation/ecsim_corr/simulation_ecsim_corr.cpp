@@ -224,12 +224,34 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 
     if (check_continuity) {
         const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
+        // The secondaries are not in charge_after yet; their birth current is not in fieldJe.
         continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
     }
 
     // Secondaries did not contribute to this step's current/response.
     // Make them visible to endpoint diagnostics and the next step.
+    add_wall_birth_field();
     bc_handler.flush_species(species);
+}
+
+// Secondaries born on a wall carry its charge back into the domain: their
+// birth current enters E^{n+1} as an impulse, -dt J_birth, so div E holds
+// their charge in the same step. The change of field energy is a source,
+// like the kinetic energy of the secondaries.
+void SimulationEcsimCorr::add_wall_birth_field() {
+    RECORD_TIMER;
+    birth_field_energy_ = 0;
+    if (!has_wall_births(bc_handler.pending_secondaries()))
+        return;
+    Field3d current(domain.size(), 3);
+    current.setZero();
+    deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current);
+    bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+    const IndexRange irange = bc_handler.active_range(domain.grid);
+    const double energy_before = 0.5 * dot_product_sum(fieldEn, fieldEn, irange);
+    fieldEn -= dt_ * current;
+    bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
+    birth_field_energy_ = 0.5 * dot_product_sum(fieldEn, fieldEn, irange) - energy_before;
 }
 
 void SimulationEcsimCorr::prepare_diagnostic_currents() {
@@ -240,5 +262,5 @@ void SimulationEcsimCorr::prepare_diagnostic_currents() {
 void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     diagnostic.charge_continuity = continuity_;
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
-                        filtered_current_power_);
+                        filtered_current_power_, birth_field_energy_);
 }
