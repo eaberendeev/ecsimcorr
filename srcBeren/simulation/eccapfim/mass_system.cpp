@@ -48,13 +48,17 @@ bool MassSystem::solve_gmres(const Vector& rhs, Vector& x, double tolerance, int
     const double target = tolerance * std::sqrt(blas::squaredNorm(rhs));
     if (target == 0.0)
         return true;
-    Vector r = rhs;
-    Vector w(rows());
-    Vector z(rows());
-    // Basis vectors are allocated as the Krylov space grows: most solves stop
-    // long before the restart length.
-    std::vector<Vector> basis;
-    basis.reserve(restart + 1);
+    Vector& r = residual_;
+    Vector& w = product_;
+    Vector& z = preconditioned_;
+    r = rhs;
+    w.resize(rows());
+    z.resize(rows());
+    // Basis vectors are added as the Krylov space grows (most solves stop long
+    // before the restart length) and kept for the next solves.
+    std::vector<Vector>& basis = basis_;
+    if (!basis.empty() && basis.front().rows() != rows())
+        basis.clear();
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(restart + 1, restart);
     Eigen::VectorXd cs(restart);
     Eigen::VectorXd sn(restart);
