@@ -1,124 +1,91 @@
 // Frozen-response mass matrix (dt/2) dJ/dE of the particles and its solve.
 
-#include <algorithm>
-#include <cmath>
-#include <cstdint>
-#include <numeric>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
-#include "algorithms_eccapfim.h"
-#include "eccapfim_mass_deposit.h"
 #include "runtime/profiler.h"
+#include "simulation/ecsim/response/response.h"
 #include "simulation_eccapfim.h"
 
+// Crank-Nicolson response of the point push at x^n with the Linear Yee
+// weights: (dt/2) dJ/dE = (dt/2)^2 q^2 w / m R(beta), beta = dt q B / 2m.
 void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
-    // Crank-Nicolson response: v_h = R(beta) (v^n + alpha E), alpha = dt q / 2m,
-    // beta = alpha B, so (dt/2) dJ/dE = (dt/2)^2 q^2 w / m R(beta).
-    for (const std::pair<const std::string, ParticleIteration>& entry : kinetic_states_) {
-        const ParticleIteration& state = entry.second;
-        const ParticlesArray& sp = *state.species;
-        if (sp.is_neutral())
+    const int cells = occupied_cells_.capacity();
+#pragma omp parallel for schedule(static)
+    for (int cell = 0; cell < cells; ++cell) occupied_cells_(cell) = 0;
+    for (const Species::value_type& entry : species)
+        if (!entry.second->is_neutral())
+            ecsim_response::mark_occupied_cells(*entry.second, occupied_cells_);
+    field_system_.cover_cells(occupied_cells_);
+    field_system_.zero_response();
+    ecsim_response::accumulate_species<ShapeType::Linear>(species, magnetic, domain, dt_, field_system_.unknown_index,
+                                                          field_system_.response_layout, field_system_.L);
+}
+
+// The rows and columns of field_system_.L that ECCAPFIM solves for, renumbered
+// as those of maxwell_. The map is increasing, so every row stays sorted.
+Operator SimulationEccapfim::mapped_response() const {
+    RECORD_TIMER;
+    const Operator& L = field_system_.L;
+    const int n = maxwell_row_.rows();
+    std::vector<int> unknown_of(n, -1);
+    for (int u = 0; u < field_system_.unknowns(); ++u)
+        if (response_row_[u] >= 0)
+            unknown_of[response_row_[u]] = u;
+
+    const auto kept = [&](const Operator::InnerIterator& it) {
+        return response_row_[it.col()] >= 0 && it.value() != 0.0;
+    };
+    Operator mapped(n, n);
+    int* outer = mapped.outerIndexPtr();
+    outer[0] = 0;
+#pragma omp parallel for schedule(static)
+    for (int row = 0; row < n; ++row) {
+        int count = 0;
+        if (unknown_of[row] >= 0)
+            for (Operator::InnerIterator it(L, unknown_of[row]); it; ++it) count += kept(it);
+        outer[row + 1] = count;
+    }
+    for (int row = 0; row < n; ++row) outer[row + 1] += outer[row];
+    mapped.resizeNonZeros(outer[n]);
+    int* inner = mapped.innerIndexPtr();
+    double* value = mapped.valuePtr();
+#pragma omp parallel for schedule(static)
+    for (int row = 0; row < n; ++row) {
+        if (unknown_of[row] < 0)
             continue;
-
-        const double q = sp.charge();
-        const double m = sp.mass();
-        const double mpw = sp.mpw();
-        // The orbit kernels average E along x^n -> x^{n+1}: the response is
-        // spread over the chord, sampled at mass_matrix_samples points (1: the
-        // midpoint). Orbits split by wall events are rare and use it too.
-        const auto points = [&](int cell) { return static_cast<int>(state.trial(cell).size()) * mass_matrix_samples_; };
-        const auto point = [&](int cell, int index) {
-            const int p = index / mass_matrix_samples_;
-            const Vector3R position =
-                mass_matrix_point(sp(cell)[p].coord, state.trial(cell)[p].coord, index % mass_matrix_samples_);
-            return algorithmsECCAPFIM::wrap_position(position, domain, &bc_handler);
-        };
-        const auto response = [&](const Vector3R& position) {
-            const Vector3R B = algorithmsECCAPFIM::gather_magnetic_point(magnetic, position, domain, &bc_handler);
-            const Vector3R beta = B * (0.5 * dt_ * q / m);
-            const double denom = 1.0 + beta.squaredNorm();
-            const double a = 0.25 * dt_ * dt_ * q * q * mpw / m / denom / mass_matrix_samples_;
-            Eigen::Matrix3d T;
-            T << a * (1 + beta.x() * beta.x()), a * (beta.z() + beta.x() * beta.y()),
-                a * (-beta.y() + beta.x() * beta.z()), a * (-beta.z() + beta.y() * beta.x()),
-                a * (1 + beta.y() * beta.y()), a * (beta.x() + beta.y() * beta.z()),
-                a * (beta.y() + beta.z() * beta.x()), a * (-beta.x() + beta.z() * beta.y()),
-                a * (1 + beta.z() * beta.z());
-            return T;
-        };
-        deposit_mass_source(state.trial.capacity(), points, point, response);
+        int p = outer[row];
+        for (Operator::InnerIterator it(L, unknown_of[row]); it; ++it)
+            if (kept(it)) {
+                inner[p] = response_row_[it.col()];
+                value[p] = it.value();
+                ++p;
+            }
     }
+    return mapped;
 }
 
-Vector3R SimulationEccapfim::mass_matrix_point(const Vector3R& start, const Vector3R& end, int sample) const {
-    if (mass_matrix_at_end_)
-        return end;
-    // The trial end point may be wrapped through a periodic face: undo that shift.
-    Vector3R displacement = end - start;
-    for (int d = 0; d < 3; ++d)
-        if (bc_handler.is_periodic(d)) {
-            const double length = domain.num_cells(d) * domain.cell_size(d);
-            displacement[d] -= length * std::round(displacement[d] / length);
-        }
-    return start + ((sample + 0.5) / mass_matrix_samples_) * displacement;
-}
-
-int SimulationEccapfim::mass_cell(const Vector3R& position) const {
-    const Vector3I n = domain.num_cells();
-    const Vector3R r = domain.to_cell_coordinates(position);
-    int c[3];
-    for (int a = 0; a < 3; ++a) c[a] = std::clamp(static_cast<int>(std::floor(r[a])), 0, n[a] - 1);
-    return (c[0] * n.y() + c[1]) * n.z() + c[2];
-}
-
-// Along an axis of n cells: colors 0..3 repeat over the first 4 (n / 4) cells,
-// each of the remaining n % 4 cells has its own color, so two cells of one
-// color are at least four apart also across a periodic face.
-std::vector<std::vector<int>> SimulationEccapfim::mass_color_groups() const {
-    const Vector3I n = domain.num_cells();
-    int colors[3];
-    std::vector<int> color[3];
-    for (int a = 0; a < 3; ++a) {
-        const int full = n[a] >= 4 ? 4 * (n[a] / 4) : 0;
-        const int first_remainder = full > 0 ? 4 : 0;
-        colors[a] = first_remainder + (n[a] - full);
-        color[a].resize(n[a]);
-        for (int i = 0; i < n[a]; ++i) color[a][i] = i < full ? i % 4 : first_remainder + (i - full);
-    }
-
-    std::vector<std::vector<int>> groups(colors[0] * colors[1] * colors[2]);
-    for (int i = 0; i < n.x(); ++i)
-        for (int j = 0; j < n.y(); ++j)
-            for (int k = 0; k < n.z(); ++k)
-                groups[(color[0][i] * colors[1] + color[1][j]) * colors[2] + color[2][k]].push_back(
-                    (i * n.y() + j) * n.z() + k);
-    return groups;
-}
-
-// A = maxwell_ + (dt/2) M_p in the fixed particle pattern; GMRES with node
-// block-Jacobi by default (xpic: PETSc GMRES, rtol 1e-6), or sparse LU.
+// A = maxwell_ + (dt/2) M_p; GMRES with node block-Jacobi by default (xpic:
+// PETSc GMRES, rtol 1e-6), or sparse LU.
 void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
     {
         RECORD_TIMER_NAMED("mass matrix assembly");
-        stencil_operator_.reset();
         assemble_mass_matrix(magnetic);
-        stencil_operator_.clear_disabled();
     }
 
     timer::TreeTimer factorization_timer("mass matrix factorization");
+    Operator matrix = maxwell_row_ + mapped_response();
     if (mass_matrix_lu_) {
-        mass_preconditioner_ = stencil_operator_.to_sparse();
+        mass_preconditioner_ = matrix;
         mass_solver_.analyzePattern(mass_preconditioner_);
         mass_solver_.factorize(mass_preconditioner_);
         if (mass_solver_.info() != Eigen::Success)
             throw std::runtime_error("ECCAPFIM: mass-matrix factorization failed: " + mass_solver_.lastErrorMessage());
-    } else {
-        stencil_operator_.factor(mass_preconditioner_kind_);
     }
+    mass_system_.factor(std::move(matrix));
 
     mass_matrix_ready_ = true;
     mass_matrix_step_ = current_timestep_;
@@ -142,8 +109,8 @@ SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& r
         int iterations = 0;
         // A solve stopped by mass_matrix_max_iterations is a valid, coarser
         // preconditioner application; only a breakdown is an error.
-        const bool converged = stencil_operator_.solve_gmres(rhs, solution, mass_matrix_tolerance_, 50,
-                                                             mass_matrix_max_iterations_, iterations);
+        const bool converged = mass_system_.solve_gmres(rhs, solution, mass_matrix_tolerance_, 50,
+                                                        mass_matrix_max_iterations_, iterations);
         if (!converged && iterations < mass_matrix_max_iterations_)
             throw std::runtime_error("ECCAPFIM: mass-matrix GMRES did not converge");
         mass_solve_iterations_ += iterations;
@@ -155,5 +122,5 @@ SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& r
 }
 
 Eigen::SparseMatrix<double> SimulationEccapfim::mass_only_matrix() const {
-    return stencil_operator_.to_sparse() - maxwell_;
+    return mass_system_.matrix() - maxwell_row_;
 }

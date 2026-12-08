@@ -359,9 +359,6 @@ void cold_plasma() {
     sim->finalize();
 }
 
-// The mass matrix is (dt/2) dJ/dE of frozen orbits. For a particle at rest
-// the orbit does not move, so each column equals the finite-difference
-// current response to a unit E at one Yee edge.
 struct MassProbe : SimulationEccapfim {
     using SimulationEccapfim::SimulationEccapfim;
 
@@ -379,41 +376,31 @@ struct MassProbe : SimulationEccapfim {
         return mass_only_matrix();
     }
 
-    // Solves A x = rhs with the given GMRES preconditioner; returns iterations.
-    int solve(YeeStencilMatrix::Preconditioner preconditioner, const Vector& rhs, Vector& x) {
-        stencil_operator_.factor(preconditioner);
+    // Solves A x = rhs by block-Jacobi GMRES; returns iterations.
+    int solve(const Vector& rhs, Vector& x) {
         int iterations = 0;
-        check::require(stencil_operator_.solve_gmres(rhs, x, 1e-10, 50, 2000, iterations), "mass-matrix GMRES");
+        check::require(mass_system_.solve_gmres(rhs, x, 1e-10, 50, 2000, iterations), "mass-matrix GMRES");
         return iterations;
     }
 
-    void reset_operator() {
-        stencil_operator_.reset();
+    const Operator& system() const {
+        return mass_system_.matrix();
     }
 
-    int rows() const {
-        return stencil_operator_.rows();
-    }
-
-    bool circulant() const {
-        return stencil_operator_.supports_circulant();
-    }
-
-    int dof(int i, int j, int k, int c) const {
-        return reduced_dof(i + GHOST_CELLS, j + GHOST_CELLS, k + GHOST_CELLS, c);
+    bool free(int row) const {
+        return electric_free_[row] != 0;
     }
 };
 
 // Particles of one cell in the same and in different halves of it (one dense
 // block per set of first nodes), and in other cells.
-std::unique_ptr<MassProbe> mass_probe(const std::string& shape) {
+std::unique_ptr<MassProbe> mass_probe() {
     nlohmann::json config = settings();
     config["NumCellsX"] = 8;
     config["NumCellsY"] = 8;
     config["NumCellsZ"] = 8;
     config["Dt"] = 1.0;
-    config["Eccapfim"] = {
-        {"preconditioner", "mass_matrix"}, {"particle_tolerance", 1e-14}, {"mass_matrix_shape", shape}};
+    config["Eccapfim"] = {{"preconditioner", "mass_matrix"}, {"particle_tolerance", 1e-14}};
     const nlohmann::json cfg =
         nlohmann::json{{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
     char name[] = "eccapfim_invariants";
@@ -432,8 +419,13 @@ std::unique_ptr<MassProbe> mass_probe(const std::string& shape) {
     return sim;
 }
 
+// The mass matrix is the ECSIM response (Linear weights at x^n); the orbit
+// kernels spread the same 3x3 response of a particle at rest over their S2
+// weights. Every weight set sums to one, so the sums over the component
+// blocks of the matrix equal those of the finite-difference current response
+// to a unit E at each Yee edge.
 void mass_matrix_response() {
-    std::unique_ptr<MassProbe> probe = mass_probe("orbit");
+    std::unique_ptr<MassProbe> probe = mass_probe();
     MassProbe& sim = *probe;
     const Operator mass = sim.mass();
     Field3d electric(sim.domain.size(), 3);
@@ -445,52 +437,34 @@ void mass_matrix_response() {
         algorithmsECCAPFIM::copy_periodic_nodes(electric, sim.domain);
         return sim.current(electric);
     };
+    Eigen::Matrix3d response_sum = Eigen::Matrix3d::Zero();
     for (int c = 0; c < 3; ++c)
         for (int i = 0; i < 8; ++i)
             for (int j = 0; j < 8; ++j)
                 for (int k = 0; k < 8; ++k) {
                     const Eigen::VectorXd response =
                         ((0.25 * sim.dt_ / eps) * (current(i, j, k, c, eps) - current(i, j, k, c, -eps))).eval();
-                    const Eigen::VectorXd column = mass.col(sim.dof(i, j, k, c));
-                    check::near((response - column).norm(), 0, 1e-8 * std::max(1.0, response.norm()),
-                                "mass-matrix column equals the frozen-orbit current response");
+                    for (int row = 0; row < response.size(); ++row) response_sum(row % 3, c) += response[row];
                 }
+    Eigen::Matrix3d mass_sum = Eigen::Matrix3d::Zero();
+    int nonzero = 0;
+    for (int outer = 0; outer < mass.outerSize(); ++outer)
+        for (Operator::InnerIterator it(mass, outer); it; ++it) {
+            mass_sum(it.row() % 3, it.col() % 3) += it.value();
+            nonzero += it.value() != 0.0;
+        }
+    check::require(mass_sum.norm() > 0, "particles enter the mass matrix");
+    check::near((mass_sum - response_sum).norm(), 0, 1e-8 * response_sum.norm(),
+                "component sums of the mass matrix equal the frozen-orbit response");
+    // Six particles, four of them in one cell: at most 6 x (3 x 12)^2 couplings.
+    check::require(nonzero <= 6 * 36 * 36, "Linear weights: twelve nodes per component");
     sim.finalize();
 }
 
-// The linear preconditioner spreads the same 3x3 responses over fewer nodes:
-// the sums over the component blocks agree with the orbit weights.
-void linear_mass_matrix() {
-    std::unique_ptr<MassProbe> orbit = mass_probe("orbit");
-    std::unique_ptr<MassProbe> linear = mass_probe("linear");
-    const Operator orbit_mass = orbit->mass();
-    const Operator linear_mass = linear->mass();
-    // Component block sums and the count of nonzero entries.
-    const auto summarize = [](const Operator& mass, Eigen::Matrix3d& sum) {
-        sum.setZero();
-        int nonzero = 0;
-        for (int outer = 0; outer < mass.outerSize(); ++outer)
-            for (Operator::InnerIterator it(mass, outer); it; ++it) {
-                sum(it.row() % 3, it.col() % 3) += it.value();
-                nonzero += it.value() != 0.0;
-            }
-        return nonzero;
-    };
-    Eigen::Matrix3d orbit_sum;
-    Eigen::Matrix3d linear_sum;
-    const int orbit_nonzero = summarize(orbit_mass, orbit_sum);
-    const int linear_nonzero = summarize(linear_mass, linear_sum);
-    check::require(linear_nonzero < orbit_nonzero / 2, "linear mass matrix is narrower");
-    check::near((orbit_sum - linear_sum).norm(), 0, 1e-12 * orbit_sum.norm(), "component sums of the mass matrices");
-    check::require(orbit_sum.norm() > 0, "particles enter the mass matrix");
-    orbit->finalize();
-    linear->finalize();
-}
-
-// `cells`: grid size; one-cell axes (a column along z) have a trivial
-// Fourier transform on their axis. `walls`: conducting (open) faces on z,
-// handled by the image extension of the circulant preconditioner.
-void mass_matrix_preconditioners(const Vector3I& cells, bool walls = false) {
+// `cells`: grid size, a one-cell axis is a column. `walls`: open faces on z,
+// whose fixed tangential E get no response. Block-Jacobi GMRES equals the
+// direct solve of the mass system.
+void mass_system_solve(const Vector3I& cells, bool walls = false) {
     nlohmann::json config = settings();
     config["NumCellsX"] = cells.x();
     config["NumCellsY"] = cells.y();
@@ -506,28 +480,27 @@ void mass_matrix_preconditioners(const Vector3I& cells, bool walls = false) {
     char* argv[] = {name};
     MassProbe sim(config, cfg, 1, argv);
     sim.init();
-    using P = YeeStencilMatrix::Preconditioner;
-    check::require(sim.circulant(), "circulant preconditioner is available");
-    Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(sim.rows(), -1, 1).array().sin();
-    Eigen::VectorXd x;
-    // The vacuum operator I + dt^2/4 curl curl is translation invariant: FFT inverts it exactly.
-    sim.reset_operator();
-    check::require(sim.solve(P::Circulant, rhs, x) <= 1, "circulant inverse is exact for a uniform operator");
-    // A nonuniform plasma: every preconditioner gives the same solution.
-    // Markers at fixed fractions of the box.
+    // A nonuniform plasma: markers at fixed fractions of the box, the first
+    // ones next to the z walls.
     const Vector3R box(cells.x() * 0.7, cells.y() * 1.1, cells.z() * 0.9);
-    for (const Vector3R& f : {Vector3R(0.07, 0.08, 0.07), Vector3R(0.5, 0.74, 0.7), Vector3R(0.93, 0.24, 0.03)})
+    for (const Vector3R& f : {Vector3R(0.07, 0.08, 0.01), Vector3R(0.5, 0.74, 0.7), Vector3R(0.93, 0.24, 0.99)})
         sim.species.at("Electrons")
             ->add_particle(Particle(Vector3R(f.x() * box.x(), f.y() * box.y(), f.z() * box.z()), {0, 0, 0}));
     sim.start();
-    sim.mass();
-    Eigen::VectorXd reference;
-    sim.solve(P::BlockJacobi, rhs, reference);
-    for (const YeeStencilMatrix::Preconditioner preconditioner : {P::Circulant, P::CirculantBlockJacobi}) {
-        sim.solve(preconditioner, rhs, x);
-        check::near((x - reference).norm() / reference.norm(), 0, 1e-8, "preconditioners give one solution");
-    }
+    const Operator mass = sim.mass();
+    check::require(mass.nonZeros() > 0, "particles enter the mass matrix");
+    for (int outer = 0; outer < mass.outerSize(); ++outer)
+        for (Operator::InnerIterator it(mass, outer); it; ++it)
+            check::require(it.value() == 0.0 || (sim.free(it.row()) && sim.free(it.col())),
+                           "fixed E components get no response");
 
+    const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(sim.system().rows(), -1, 1).array().sin();
+    Eigen::VectorXd x;
+    sim.solve(rhs, x);
+    const Eigen::SparseMatrix<double> matrix = sim.system();
+    Eigen::SparseLU<Eigen::SparseMatrix<double>> direct(matrix);
+    const Eigen::VectorXd reference = direct.solve(rhs);
+    check::near((x - reference).norm() / reference.norm(), 0, 1e-8, "GMRES equals the direct solve");
     sim.finalize();
 }
 
@@ -814,13 +787,11 @@ int main() {
         check::scenario("ECCAPFIM grazing orbit at the cylinder wall", grazing_cylinder_orbit);
         check::scenario("ECCAPFIM cylinder, er0 and damping energy balance", cylinder_er0_damping_balance);
         cold_plasma();
-        check::scenario("ECCAPFIM mass matrix equals frozen-orbit response", mass_matrix_response);
-        check::scenario("ECCAPFIM linear mass-matrix preconditioner", linear_mass_matrix);
-        check::scenario("ECCAPFIM mass-matrix preconditioners", [] { mass_matrix_preconditioners(Vector3I(6, 5, 7)); });
-        check::scenario("ECCAPFIM mass-matrix preconditioners on a 1 x 1 x 8 column",
-                        [] { mass_matrix_preconditioners(Vector3I(1, 1, 8)); });
-        check::scenario("ECCAPFIM mass-matrix preconditioners with conducting z walls",
-                        [] { mass_matrix_preconditioners(Vector3I(6, 5, 7), true); });
+        check::scenario("ECCAPFIM mass matrix sums equal the frozen-orbit response", mass_matrix_response);
+        check::scenario("ECCAPFIM mass system: GMRES equals the direct solve",
+                        [] { mass_system_solve(Vector3I(6, 5, 7)); });
+        check::scenario("ECCAPFIM mass system on a 1 x 1 x 8 column", [] { mass_system_solve(Vector3I(1, 1, 8)); });
+        check::scenario("ECCAPFIM mass system with open z walls", [] { mass_system_solve(Vector3I(6, 5, 7), true); });
         maxwell_preconditioners();
         external_work();
         restart();
