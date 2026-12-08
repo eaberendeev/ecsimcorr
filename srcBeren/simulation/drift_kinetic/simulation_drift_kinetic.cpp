@@ -55,6 +55,11 @@ void SimulationDriftKinetic::init() {
     // unless configured.
     if (!eccapfim_config.contains("anderson_stall"))
         anderson_stall_ = 0;
+    // The mass matrix ages faster here than for kinetic markers: rebuilt every
+    // 3 steps the mirror runs 7-10% faster than every 10 (40 steps; every step
+    // is no better than every 3).
+    if (!eccapfim_config.contains("mass_matrix_every_steps"))
+        mass_matrix_every_steps_ = 3;
     // Nonperiodic axes: open (absorbing) faces only; er0 absorbs particles like
     // open. The guiding-centre stencil with the B differences reaches two nodes
     // past a wall: two ghost layers.
