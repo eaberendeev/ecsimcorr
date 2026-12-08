@@ -186,8 +186,9 @@ class SimulationEccapfim : public Simulation {
     // the observed contraction (Eisenstat & Walker), or to the configured
     // tolerance if that is looser. Far from the solution the particles stop
     // after one or two iterations; a fast field iteration gets accurate
-    // orbits. 0 (default): always the configured tolerances.
-    double inexact_orbits_ = 0.0;
+    // orbits. 0: always the configured tolerances. Default 0.1: the trap
+    // step went from 15.7 to 10.6 s at the same iterations and energies.
+    double inexact_orbits_ = 0.1;
     double orbit_tolerance_floor_ = 0.0;   // smallest configured orbit tolerance
     double orbit_tolerance_ = 0.0;         // of the next evaluation; 0: configured
     void set_orbit_tolerance(double relative_residual, double contraction);

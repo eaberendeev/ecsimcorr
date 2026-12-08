@@ -143,7 +143,7 @@ void SimulationEccapfim::init() {
         throw std::invalid_argument("Eccapfim.accept_rtol must be >= 0");
     coupled_gmres_restart_ = cfg.value("coupled_gmres_restart", 20);
     coupled_gmres_max_ = cfg.value("coupled_gmres_max", 60);
-    inexact_orbits_ = cfg.value("inexact_orbits", 0.0);
+    inexact_orbits_ = cfg.value("inexact_orbits", 0.1);
     if (!std::isfinite(coupled_atol_) || coupled_atol_ <= 0 || !std::isfinite(coupled_rtol_) || coupled_rtol_ < 0 ||
         coupled_max_outer_ < 1 || coupled_gmres_restart_ < 1 || coupled_gmres_max_ < 1 || !(inexact_orbits_ >= 0) ||
         !std::isfinite(inexact_orbits_))
