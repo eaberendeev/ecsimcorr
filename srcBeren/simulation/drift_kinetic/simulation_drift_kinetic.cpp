@@ -49,6 +49,12 @@ void SimulationDriftKinetic::init() {
         coupled_fields_ = true;
     if (!coupled_fields_)
         throw std::invalid_argument("drift_kinetic requires Eccapfim.coupled_fields=true");
+    // Anderson on guiding centres takes 12-50 iterations per step with long
+    // plateaus (strong mirror 40x40x120, dt 10): a stall stop after 10 or 30
+    // iterations without halving the residual ends good steps, so it is off
+    // unless configured.
+    if (!eccapfim_config.contains("anderson_stall"))
+        anderson_stall_ = 0;
     // Nonperiodic axes: open (absorbing) faces only; er0 absorbs particles like
     // open. The guiding-centre stencil with the B differences reaches two nodes
     // past a wall: two ghost layers.
