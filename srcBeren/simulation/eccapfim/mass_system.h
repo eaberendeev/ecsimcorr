@@ -37,5 +37,11 @@ class MassSystem {
     // by its thread: the products of the GMRES solve.
     ThreadPartitionedSparseMatrix<double> partitioned_;
     std::vector<Eigen::Matrix3d> block_inverse_;
+    // GMRES workspace kept between solves: fresh vectors would pay the page
+    // faults of their first touch on every call.
+    mutable Vector residual_;
+    mutable Vector product_;
+    mutable Vector preconditioned_;
+    mutable std::vector<Vector> basis_;
 };
 }   // namespace eccapfim
