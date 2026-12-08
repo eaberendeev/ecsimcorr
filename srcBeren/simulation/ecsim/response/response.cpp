@@ -10,6 +10,7 @@
 #include "grid/cell_tiles.h"
 #include "particles/particle_array.h"
 #include "response_kernels.h"
+#include "response_points.h"
 #include "runtime/profiler.h"
 #include "utils/memory.h"
 
@@ -349,6 +350,19 @@ void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, co
     }
 }
 
+}   // namespace
+
+void add_cell_block(const Vector3I& storage_cell, const Block& block, const Domain& domain,
+                    const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response) {
+    const int i = storage_cell.x();
+    const int j = storage_cell.y();
+    const int k = storage_cell.z();
+    add_block_rows<XIndexer, 0>(i, j, k, block, domain, unknown_index, layout, response_value_tolerance, response);
+    add_block_rows<YIndexer, 3>(i, j, k, block, domain, unknown_index, layout, response_value_tolerance, response);
+    add_block_rows<ZIndexer, 6>(i, j, k, block, domain, unknown_index, layout, response_value_tolerance, response);
+}
+
+namespace {
 // Response of the particles of one species in one cell, added to `tmpBlock`.
 void accumulate_cell_particles(const std::vector<Particle>& currVec, const ParticlesArray& species,
                                const Field3d& fieldB, const Domain& domain, const double dt,
@@ -462,9 +476,7 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
     if (isEmpty)
         return;
 
-    add_block_rows<XIndexer, 0>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
-    add_block_rows<YIndexer, 3>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
-    add_block_rows<ZIndexer, 6>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
+    add_cell_block(storage_cell, tmpBlock, domain, unknown_index, layout, response);
     if (current)
         add_predicted_current(cellCurrent, storage_cell, *current);
 }

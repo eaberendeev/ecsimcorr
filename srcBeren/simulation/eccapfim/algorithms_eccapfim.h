@@ -37,6 +37,19 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
 // Point quadratic interpolation of B at the Yee B positions.
 Vector3R gather_magnetic_point(const Field3d& magnetic, const Vector3R& position, const Domain& domain,
                                const BoundaryConditionHandler* bc = nullptr);
+// Removes from the field the charge of a particle absorbed at `hit` on `face`.
+// At the wall point its quadratic shape still lies on solved nodes (1/8 of the
+// charge on the first interior node of a plane, most of it at the cylinder,
+// whose wall is a staircase of nodes); dropping the particle there would leave
+// that charge in div E. After the accepted step, the current of the
+// absorbed-path tail of the explicit deposits (to a point where the shape
+// covers only wall and outside nodes) is applied as an impulse,
+// E -= dt J_tail, on the free DOFs (free_mask = 1). Inside the nonlinear solve
+// the tail would make every absorption a jump of the current. Returns the
+// field energy 0.5 sum E^2 over `range` that the impulse removes.
+double remove_absorbed_charge(Field3d& electric, const Field3d& free_mask, const IndexRange& range, const Vector3R& hit,
+                              Face face, double charge_weight, const Domain& domain,
+                              const BoundaryConditionHandler* bc);
 void deposit_charge(Field3d& density, const Vector3R& position, double charge_weight, const Domain& domain,
                     const BoundaryConditionHandler* bc = nullptr);
 

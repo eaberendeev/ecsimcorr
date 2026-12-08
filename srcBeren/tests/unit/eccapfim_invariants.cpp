@@ -59,7 +59,7 @@ std::unique_ptr<SimulationEccapfim> simulation(nlohmann::json config, bool parti
     if (particles)
         cfg["particles"] =
             nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1), check::species("Ions", 1, 9, 1, 1),
-                                   check::species("Gas", 0, 2, 1, 1)});
+                                   check::species("Gas", 0, 2, 1, 1), check::species("Neutrals", 1, 4, 1, 1)});
     char name[] = "eccapfim_invariants";
     char* argv[] = {name};
     std::unique_ptr<Simulation> base = build_simulation(config, cfg, 1, argv);
@@ -359,9 +359,6 @@ void cold_plasma() {
     sim->finalize();
 }
 
-// The mass matrix is (dt/2) dJ/dE of frozen orbits. For a particle at rest
-// the orbit does not move, so each column equals the finite-difference
-// current response to a unit E at one Yee edge.
 struct MassProbe : SimulationEccapfim {
     using SimulationEccapfim::SimulationEccapfim;
 
@@ -379,32 +376,25 @@ struct MassProbe : SimulationEccapfim {
         return mass_only_matrix();
     }
 
-    // Solves A x = rhs with the given GMRES preconditioner; returns iterations.
-    int solve(YeeStencilMatrix::Preconditioner preconditioner, const Vector& rhs, Vector& x) {
-        stencil_operator_.factor(preconditioner);
+    // Solves A x = rhs by block-Jacobi GMRES; returns iterations.
+    int solve(const Vector& rhs, Vector& x) {
         int iterations = 0;
-        check::require(stencil_operator_.solve_gmres(rhs, x, 1e-10, 50, 2000, iterations), "mass-matrix GMRES");
+        check::require(mass_system_.solve_gmres(rhs, x, 1e-10, 50, 2000, iterations), "mass-matrix GMRES");
         return iterations;
     }
 
-    void reset_operator() {
-        stencil_operator_.reset();
+    const Operator& system() const {
+        return mass_system_.matrix();
     }
 
-    int rows() const {
-        return stencil_operator_.rows();
-    }
-
-    bool circulant() const {
-        return stencil_operator_.supports_circulant();
-    }
-
-    int dof(int i, int j, int k, int c) const {
-        return reduced_dof(i + GHOST_CELLS, j + GHOST_CELLS, k + GHOST_CELLS, c);
+    bool free(int row) const {
+        return electric_free_[row] != 0;
     }
 };
 
-void mass_matrix_response() {
+// Particles of one cell in the same and in different halves of it (one dense
+// block per set of first nodes), and in other cells.
+std::unique_ptr<MassProbe> mass_probe() {
     nlohmann::json config = settings();
     config["NumCellsX"] = 8;
     config["NumCellsY"] = 8;
@@ -415,38 +405,66 @@ void mass_matrix_response() {
         nlohmann::json{{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
     char name[] = "eccapfim_invariants";
     char* argv[] = {name};
-    MassProbe sim(config, cfg, 1, argv);
-    sim.init();
-    for (int p = 0; p < sim.fieldBInit.capacity(); p += 3) {
-        sim.fieldBInit[p] = 0.3;
-        sim.fieldBInit[p + 1] = -0.2;
-        sim.fieldBInit[p + 2] = 0.7;
+    std::unique_ptr<MassProbe> sim = std::make_unique<MassProbe>(config, cfg, 1, argv);
+    sim->init();
+    for (int p = 0; p < sim->fieldBInit.capacity(); p += 3) {
+        sim->fieldBInit[p] = 0.3;
+        sim->fieldBInit[p + 1] = -0.2;
+        sim->fieldBInit[p + 2] = 0.7;
     }
+    for (const Vector3R& r : {Vector3R(3.3, 4.1, 2.7), Vector3R(3.1, 4.4, 2.9), Vector3R(3.8, 4.6, 2.2),
+                              Vector3R(3.6, 4.2, 2.6), Vector3R(5.5, 1.2, 6.9), Vector3R(0.2, 7.7, 0.4)})
+        sim->species.at("Electrons")->add_particle(Particle(r, {0, 0, 0}));
+    sim->start();
+    return sim;
+}
 
-    sim.species.at("Electrons")->add_particle(Particle({3.3, 4.1, 2.7}, {0, 0, 0}));
-    sim.start();
+// The mass matrix is the ECSIM response (Linear weights at x^n); the orbit
+// kernels spread the same 3x3 response of a particle at rest over their S2
+// weights. Every weight set sums to one, so the sums over the component
+// blocks of the matrix equal those of the finite-difference current response
+// to a unit E at each Yee edge.
+void mass_matrix_response() {
+    std::unique_ptr<MassProbe> probe = mass_probe();
+    MassProbe& sim = *probe;
     const Operator mass = sim.mass();
     Field3d electric(sim.domain.size(), 3);
-    electric.setZero();
-    const Eigen::VectorXd base = sim.current(electric);
     const double eps = 1e-6;
+    // Central difference: its O(eps^2) error leaves the roundoff.
+    const auto current = [&](int i, int j, int k, int c, double value) {
+        electric.setZero();
+        electric(i + GHOST_CELLS, j + GHOST_CELLS, k + GHOST_CELLS, c) = value;
+        algorithmsECCAPFIM::copy_periodic_nodes(electric, sim.domain);
+        return sim.current(electric);
+    };
+    Eigen::Matrix3d response_sum = Eigen::Matrix3d::Zero();
     for (int c = 0; c < 3; ++c)
-        for (const Vector3I node : {Vector3I(3, 4, 3), Vector3I(2, 4, 3), Vector3I(4, 5, 2)}) {
-            electric.setZero();
-            electric(node.x() + GHOST_CELLS, node.y() + GHOST_CELLS, node.z() + GHOST_CELLS, c) = eps;
-            algorithmsECCAPFIM::copy_periodic_nodes(electric, sim.domain);
-            const Eigen::VectorXd response = ((0.5 * sim.dt_ / eps) * (sim.current(electric) - base)).eval();
-            const Eigen::VectorXd column = mass.col(sim.dof(node.x(), node.y(), node.z(), c));
-            check::near((response - column).norm(), 0, 1e-8 * std::max(1.0, response.norm()),
-                        "mass-matrix column equals the frozen-orbit current response");
+        for (int i = 0; i < 8; ++i)
+            for (int j = 0; j < 8; ++j)
+                for (int k = 0; k < 8; ++k) {
+                    const Eigen::VectorXd response =
+                        ((0.25 * sim.dt_ / eps) * (current(i, j, k, c, eps) - current(i, j, k, c, -eps))).eval();
+                    for (int row = 0; row < response.size(); ++row) response_sum(row % 3, c) += response[row];
+                }
+    Eigen::Matrix3d mass_sum = Eigen::Matrix3d::Zero();
+    int nonzero = 0;
+    for (int outer = 0; outer < mass.outerSize(); ++outer)
+        for (Operator::InnerIterator it(mass, outer); it; ++it) {
+            mass_sum(it.row() % 3, it.col() % 3) += it.value();
+            nonzero += it.value() != 0.0;
         }
+    check::require(mass_sum.norm() > 0, "particles enter the mass matrix");
+    check::near((mass_sum - response_sum).norm(), 0, 1e-8 * response_sum.norm(),
+                "component sums of the mass matrix equal the frozen-orbit response");
+    // Six particles, four of them in one cell: at most 6 x (3 x 12)^2 couplings.
+    check::require(nonzero <= 6 * 36 * 36, "Linear weights: twelve nodes per component");
     sim.finalize();
 }
 
-// `cells`: grid size; one-cell axes (a column along z) have a trivial
-// Fourier transform on their axis. `walls`: conducting (open) faces on z,
-// handled by the image extension of the circulant preconditioner.
-void mass_matrix_preconditioners(const Vector3I& cells, bool walls = false) {
+// `cells`: grid size, a one-cell axis is a column. `walls`: open faces on z,
+// whose fixed tangential E get no response. Block-Jacobi GMRES equals the
+// direct solve of the mass system.
+void mass_system_solve(const Vector3I& cells, bool walls = false) {
     nlohmann::json config = settings();
     config["NumCellsX"] = cells.x();
     config["NumCellsY"] = cells.y();
@@ -462,28 +480,27 @@ void mass_matrix_preconditioners(const Vector3I& cells, bool walls = false) {
     char* argv[] = {name};
     MassProbe sim(config, cfg, 1, argv);
     sim.init();
-    using P = YeeStencilMatrix::Preconditioner;
-    check::require(sim.circulant(), "circulant preconditioner is available");
-    Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(sim.rows(), -1, 1).array().sin();
-    Eigen::VectorXd x;
-    // The vacuum operator I + dt^2/4 curl curl is translation invariant: FFT inverts it exactly.
-    sim.reset_operator();
-    check::require(sim.solve(P::Circulant, rhs, x) <= 1, "circulant inverse is exact for a uniform operator");
-    // A nonuniform plasma: every preconditioner gives the same solution.
-    // Markers at fixed fractions of the box.
+    // A nonuniform plasma: markers at fixed fractions of the box, the first
+    // ones next to the z walls.
     const Vector3R box(cells.x() * 0.7, cells.y() * 1.1, cells.z() * 0.9);
-    for (const Vector3R& f : {Vector3R(0.07, 0.08, 0.07), Vector3R(0.5, 0.74, 0.7), Vector3R(0.93, 0.24, 0.03)})
+    for (const Vector3R& f : {Vector3R(0.07, 0.08, 0.01), Vector3R(0.5, 0.74, 0.7), Vector3R(0.93, 0.24, 0.99)})
         sim.species.at("Electrons")
             ->add_particle(Particle(Vector3R(f.x() * box.x(), f.y() * box.y(), f.z() * box.z()), {0, 0, 0}));
     sim.start();
-    sim.mass();
-    Eigen::VectorXd reference;
-    sim.solve(P::BlockJacobi, rhs, reference);
-    for (const YeeStencilMatrix::Preconditioner preconditioner : {P::Circulant, P::CirculantBlockJacobi}) {
-        sim.solve(preconditioner, rhs, x);
-        check::near((x - reference).norm() / reference.norm(), 0, 1e-8, "preconditioners give one solution");
-    }
+    const Operator mass = sim.mass();
+    check::require(mass.nonZeros() > 0, "particles enter the mass matrix");
+    for (int outer = 0; outer < mass.outerSize(); ++outer)
+        for (Operator::InnerIterator it(mass, outer); it; ++it)
+            check::require(it.value() == 0.0 || (sim.free(it.row()) && sim.free(it.col())),
+                           "fixed E components get no response");
 
+    const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(sim.system().rows(), -1, 1).array().sin();
+    Eigen::VectorXd x;
+    sim.solve(rhs, x);
+    const Eigen::SparseMatrix<double> matrix = sim.system();
+    Eigen::SparseLU<Eigen::SparseMatrix<double>> direct(matrix);
+    const Eigen::VectorXd reference = direct.solve(rhs);
+    check::near((x - reference).norm() / reference.norm(), 0, 1e-8, "GMRES equals the direct solve");
     sim.finalize();
 }
 
@@ -567,6 +584,105 @@ void accept_unconverged_step() {
             check::require(
                 sim->fieldEn.data().allFinite() && sim->species.at("Electrons")->get_total_num_of_particles() == 1,
                 "accepted unconverged step keeps a consistent state");
+        sim->finalize();
+    }
+}
+
+// A tolerance below roundoff leaves Anderson on a residual floor, as a particle
+// flipping between absorbed and kept does: with anderson_stall it stops early
+// and the short NGMRES fallback ends the step.
+void anderson_stall() {
+    for (const int stall : {0, 3}) {
+        nlohmann::json config = settings();
+        config["Eccapfim"] = {
+            {"preconditioner", "mass_matrix"}, {"coupled_fields", true},  {"coupled_solver", "anderson"},
+            {"coupled_max_outer", 60},         {"coupled_atol", 1e-30},   {"coupled_rtol", 0.0},
+            {"anderson_stall", stall},         {"fallback_max_outer", 2}, {"accept_rtol", 1.0}};
+        std::unique_ptr<SimulationEccapfim> sim = simulation(config);
+        sim->species.at("Electrons")->add_particle(Particle({2.79, 1.0, 1.0}, {0.3, 0.1, 0}));
+        sim->prepare_step(1);
+        sim->make_step(1);
+        if (stall == 0)
+            check::require(sim->nonlinear_iterations == 60 + 2, "without anderson_stall Anderson runs to the limit");
+        else
+            check::require(sim->nonlinear_iterations < 30, "anderson_stall stops Anderson on a residual floor");
+        sim->finalize();
+    }
+}
+
+// An absorbed particle takes its whole charge off the nodes where the field is
+// solved: div E - rho stays unchanged on every node with six free E edges, at
+// an open plane, an er0 plate, the cylinder, and the cylinder touching the box.
+void absorbed_charge_leaves_solved_nodes() {
+    struct Case {
+        const char* name;
+        const char* boundaries;
+        double radius;
+        Vector3R position;
+        Vector3R velocity;
+        const char* species;
+    };
+
+    const char* open = R"([{"open":[{"face":"CYLINDER"},{"face":"ZMIN"},{"face":"ZMAX"}]}])";
+    const char* er0 = R"([{"open":[{"face":"CYLINDER"},{"face":"ZMAX"}]},
+        {"er0":{"face":"ZMIN","mode":"solv","profile":"cosine","r0":2.0,"width":1.0,"potential_drop":30.0}}])";
+    // "Neutrals" is neutral by name despite its charge: no charge in rho, none to remove.
+    const std::array<Case, 6> cases{
+        {{"open ZMAX", open, 3.5, {4.1, 4.2, 4.6}, {0.05, 0.02, 0.9}, "Electrons"},
+         {"er0 ZMIN", er0, 3.5, {4.1, 4.2, 0.4}, {0.05, 0.02, -0.9}, "Electrons"},
+         {"er0 ZMIN ion", er0, 3.5, {3.3, 4.6, 0.3}, {0.0, 0.01, -0.6}, "Ions"},
+         {"cylinder", open, 3.5, {6.9, 4.1, 2.5}, {0.9, 0.1, 0.0}, "Electrons"},
+         {"cylinder touching the box", open, 4.0, {0.5, 4.1, 2.5}, {-0.9, 0.05, 0.0}, "Electrons"},
+         {"neutral by name", open, 3.5, {4.1, 4.2, 4.6}, {0.05, 0.02, 0.9}, "Neutrals"}}};
+    for (const Case& c : cases) {
+        nlohmann::json config = settings();
+        config["NumCellsX"] = 8;
+        config["NumCellsY"] = 8;
+        config["NumCellsZ"] = 5;
+        config["Dx"] = config["Dy"] = config["Dz"] = 1.0;
+        config["Dt"] = 0.8;
+        config["CylinderDomain"] = {{"radius", c.radius}, {"center", {4.0, 4.0}}};
+        config["Boundary_conditions"] = nlohmann::json::parse(c.boundaries);
+        config["Eccapfim"] = {{"preconditioner", "mass_matrix"}, {"coupled_fields", true}, {"coupled_rtol", 1e-13}};
+        std::unique_ptr<SimulationEccapfim> sim = simulation(config);
+        sim->fieldBInit.data().setConstant(0.2);
+        sim->species.at(c.species)->add_particle(Particle(c.position, c.velocity));
+        Field3d free_edges(sim->domain.size(), 3);
+        free_edges.data().setOnes();
+        sim->bc_handler.apply_to_fields(free_edges, FieldType::ELECTRIC, sim->domain);
+        for (const ElectricDirichletEntry& entry : sim->bc_handler.electric_dirichlet(sim->domain)) {
+            const std::array<int, 4> index = sim->domain.grid.pos_vind_range(entry.row);
+            free_edges(index[0], index[1], index[2], index[3]) = 0.0;
+        }
+
+        const auto gauss = [&]() {
+            Field3d rho(sim->domain.size(), 1);
+            sim->collect_charge_density(rho);
+            Field3d defect(sim->domain.size(), 1);
+            spmv(sim->maxwell.divE, sim->fieldEn, defect);
+            defect.data() -= rho.data();
+            return defect;
+        };
+        const Field3d before = gauss();
+        sim->prepare_step(1);
+        sim->make_step(1);
+        check::require(sim->species.at(c.species)->get_total_num_of_particles() == 0,
+                       std::string(c.name) + ": the particle is absorbed");
+        const Field3d after = gauss();
+        const Vector3I size = sim->domain.size();
+        int solved = 0;
+        for (int i = 1; i < size.x(); ++i)
+            for (int j = 1; j < size.y(); ++j)
+                for (int k = 1; k < size.z(); ++k) {
+                    if (free_edges(i, j, k, 0) * free_edges(i - 1, j, k, 0) * free_edges(i, j, k, 1) *
+                            free_edges(i, j - 1, k, 1) * free_edges(i, j, k, 2) * free_edges(i, j, k - 1, 2) ==
+                        0)
+                        continue;
+                    ++solved;
+                    check::near(after(i, j, k, 0) - before(i, j, k, 0), 0, 1e-10,
+                                std::string(c.name) + ": no charge left on a solved node");
+                }
+        check::require(solved > 50, std::string(c.name) + ": solved nodes checked");
         sim->finalize();
     }
 }
@@ -671,17 +787,18 @@ int main() {
         check::scenario("ECCAPFIM grazing orbit at the cylinder wall", grazing_cylinder_orbit);
         check::scenario("ECCAPFIM cylinder, er0 and damping energy balance", cylinder_er0_damping_balance);
         cold_plasma();
-        check::scenario("ECCAPFIM mass matrix equals frozen-orbit response", mass_matrix_response);
-        check::scenario("ECCAPFIM mass-matrix preconditioners", [] { mass_matrix_preconditioners(Vector3I(6, 5, 7)); });
-        check::scenario("ECCAPFIM mass-matrix preconditioners on a 1 x 1 x 8 column",
-                        [] { mass_matrix_preconditioners(Vector3I(1, 1, 8)); });
-        check::scenario("ECCAPFIM mass-matrix preconditioners with conducting z walls",
-                        [] { mass_matrix_preconditioners(Vector3I(6, 5, 7), true); });
+        check::scenario("ECCAPFIM mass matrix sums equal the frozen-orbit response", mass_matrix_response);
+        check::scenario("ECCAPFIM mass system: GMRES equals the direct solve",
+                        [] { mass_system_solve(Vector3I(6, 5, 7)); });
+        check::scenario("ECCAPFIM mass system on a 1 x 1 x 8 column", [] { mass_system_solve(Vector3I(1, 1, 8)); });
+        check::scenario("ECCAPFIM mass system with open z walls", [] { mass_system_solve(Vector3I(6, 5, 7), true); });
         maxwell_preconditioners();
         external_work();
         restart();
         particle_failure_dump();
         failure_is_not_a_step();
         check::scenario("ECCAPFIM accept_rtol for unconverged coupled steps", accept_unconverged_step);
+        check::scenario("ECCAPFIM Anderson stops on a residual floor", anderson_stall);
+        check::scenario("ECCAPFIM absorbed charge leaves the solved nodes", absorbed_charge_leaves_solved_nodes);
     });
 }

@@ -355,6 +355,73 @@ void deposit_charge(Field3d& density, const Vector3R& position, double charge_we
             }
 }
 
+double remove_absorbed_charge(Field3d& electric, const Field3d& free_mask, const IndexRange& range, const Vector3R& hit,
+                              Face face, double charge_weight, const Domain& domain,
+                              const BoundaryConditionHandler* bc) {
+    Vector3R end = hit;
+    if (face == Face::CYLINDER)
+        end = cylinder_absorbed_path_end(domain, hit, shape_support_radius<Shape2>());
+    else
+        extend_absorbed_path_end(face, domain, end);
+    // A cylinder that touches the box leaves no outside nodes beyond the box:
+    // half a cell past a box face already takes the shape off the solved nodes.
+    for (int d = 0; d < 3; ++d) {
+        const double half_cell = 0.5 * domain.cell_size(d);
+        end[d] = std::clamp(end[d], domain.geom.box_min[d] - half_cell, domain.geom.box_max[d] + half_cell);
+    }
+
+    const Vector3R tail = end - hit;
+    if (tail.length() == 0)
+        return 0;
+
+    // dt J of the tail with the orbit weights of deposit_orbit. Past the wall a
+    // piece stencil can reach one node beyond the stored ones; the shape weight
+    // there is zero (and the field is not solved there), so it is skipped.
+    const Vector3R a = domain.to_cell_coordinates(hit);
+    const Vector3R b = domain.to_cell_coordinates(end);
+    const std::vector<double>& cuts = orbit_cuts(a, b);
+    CurrentBuffer<3> weights;
+    double removed = 0;
+    for (size_t s = 1; s < cuts.size(); ++s) {
+        const Vector3I first = fill_orbit_weights(a + cuts[s - 1] * (b - a), a + cuts[s] * (b - a), weights);
+        const Vector3R displacement = (charge_weight * (cuts[s] - cuts[s - 1])) * tail;
+        int index[3][3];
+        bool stored[3][3];
+        bool counted[3][3];
+        for (int d = 0; d < 3; ++d)
+            for (int n = 0; n < 3; ++n) {
+                const int node = first[d] + n;
+                const bool periodic = !bc || bc->is_periodic(d);
+                index[d][n] = periodic ? periodic_node(node, d, domain) : node + GHOST_CELLS;
+                stored[d][n] = periodic || (index[d][n] >= 0 && index[d][n] < domain.size()[d]);
+                counted[d][n] = index[d][n] >= range.start[d] && index[d][n] < range.end[d];
+            }
+
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k)
+                    for (int c = 0; c < 3; ++c) {
+                        const double weight = weights(i, j, k, c);
+                        if (weight == 0)
+                            continue;
+                        if (!(stored[0][i] && stored[1][j] && stored[2][k])) {
+                            assert(std::abs(weight) < 1e-12);
+                            continue;
+                        }
+                        const int x = index[0][i];
+                        const int y = index[1][j];
+                        const int z = index[2][k];
+                        if (free_mask(x, y, z, c) == 0)
+                            continue;
+                        const double before = electric(x, y, z, c);
+                        electric(x, y, z, c) -= displacement[c] * weight;
+                        if (counted[0][i] && counted[1][j] && counted[2][k])
+                            removed += 0.5 * (before * before - electric(x, y, z, c) * electric(x, y, z, c));
+                    }
+    }
+    return removed;
+}
+
 Particle advance_particle(const Particle& initial, const Field3d& electric, const Field3d& magnetic, Field3d& current,
                           double charge_mass, double charge_weight, double dt, const Domain& domain, double tolerance,
                           int max_iterations, const BoundaryConditionHandler* bc, const PathPolicy& policy,

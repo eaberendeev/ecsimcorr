@@ -3,7 +3,7 @@
 
 #include "config/boundary_config.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
-#include "simulation/eccapfim/yee_stencil_matrix.h"
+#include "simulation/eccapfim/mass_system.h"
 #include "simulation/simulation.h"
 #include "test_support.h"
 
@@ -536,73 +536,55 @@ void sticky_substeps() {
     check::require(fresh.level == 0 && fresh.substeps == 1, "a new step starts without the kept split");
 }
 
-// YeeStencilMatrix on a periodic grid against a direct sparse solve: a
-// translation-invariant operator (inverted exactly by the circulant
-// preconditioner) plus node-local plasma blocks of varying density.
-void yee_stencil_matrix() {
+// The mass system on a periodic grid against a direct sparse solve: a
+// translation-invariant operator plus node-local plasma blocks of varying
+// density.
+void mass_system() {
     const Eigen::Vector3i nodes(5, 4, 6);
-    const Eigen::Vector3i first(2, 2, 2);
-    const YeeStencilMatrix::DofMap dof = [&](int i, int j, int k, int c) {
-        const Eigen::Vector3i local(i - first.x(), j - first.y(), k - first.z());
-        int node = 0;
-        for (int a = 0; a < 3; ++a) node = node * nodes[a] + ((local[a] % nodes[a]) + nodes[a]) % nodes[a];
-        return 3 * node + c;
+    const auto dof = [&](const Eigen::Vector3i& node, int c) {
+        int index = 0;
+        for (int a = 0; a < 3; ++a) index = index * nodes[a] + ((node[a] % nodes[a]) + nodes[a]) % nodes[a];
+        return 3 * index + c;
     };
     const int rows = 3 * nodes.prod();
-    // I + a (6 - sum of the six neighbours) per component: inside the pattern.
+    // I + a (6 - sum of the six neighbours) per component.
     const double a = 0.3;
+    // Plasma: a symmetric positive 3 x 3 block per node, density varying in space.
+    Eigen::Matrix3d block;
+    block << 2.0, 0.3, -0.2, 0.3, 1.5, 0.1, -0.2, 0.1, 1.0;
     std::vector<Eigen::Triplet<double>> triplets;
     for (int i = 0; i < nodes.x(); ++i)
         for (int j = 0; j < nodes.y(); ++j)
-            for (int k = 0; k < nodes.z(); ++k)
+            for (int k = 0; k < nodes.z(); ++k) {
+                const Eigen::Vector3i node(i, j, k);
+                const double density = 1 + std::sin(1.7 * dof(node, 0));
                 for (int c = 0; c < 3; ++c) {
-                    const Eigen::Vector3i node = first + Eigen::Vector3i(i, j, k);
-                    const int row = dof(node.x(), node.y(), node.z(), c);
+                    const int row = dof(node, c);
                     triplets.emplace_back(row, row, 1 + 6 * a);
                     for (int axis = 0; axis < 3; ++axis)
                         for (int step : {-1, 1}) {
                             Eigen::Vector3i next = node;
                             next[axis] += step;
-                            triplets.emplace_back(row, dof(next.x(), next.y(), next.z(), c), -a);
+                            triplets.emplace_back(row, dof(next, c), -a);
                         }
+                    for (int c2 = 0; c2 < 3; ++c2) triplets.emplace_back(row, dof(node, c2), density * block(c, c2));
                 }
-    Eigen::SparseMatrix<double> constant(rows, rows);
-    constant.setFromTriplets(triplets.begin(), triplets.end());
-    YeeStencilMatrix matrix;
-    matrix.init(first, nodes, dof, Eigen::VectorXd::Ones(rows), constant, {true, true, true});
-    check::require(matrix.supports_circulant(), "periodic grid supports the circulant preconditioner");
+            }
+    Operator sparse(rows, rows);
+    sparse.setFromTriplets(triplets.begin(), triplets.end());
+    eccapfim::MassSystem system;
+    system.factor(sparse);
 
-    using P = YeeStencilMatrix::Preconditioner;
     const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(rows, -1, 1).array().sin();
-    Eigen::VectorXd x = Eigen::VectorXd::Zero(rows);
-    int iterations = 0;
-    matrix.factor(P::Circulant);
-    check::require(matrix.solve_gmres(rhs, x, 1e-12, 30, 100, iterations) && iterations <= 1,
-                   "circulant inverse is exact for a translation-invariant operator");
-    check::near((constant * x - rhs).norm() / rhs.norm(), 0, 1e-12, "circulant solution");
-
-    // Plasma: a symmetric positive 3 x 3 block per node, density varying in space.
-    Eigen::Matrix3d block;
-    block << 2.0, 0.3, -0.2, 0.3, 1.5, 0.1, -0.2, 0.1, 1.0;
-    for (int node = 0; node < nodes.prod(); ++node) {
-        const double density = 1 + std::sin(1.7 * node);
-        for (int c1 = 0; c1 < 3; ++c1)
-            for (int c2 = 0; c2 < 3; ++c2)
-                *matrix.slot_run(3 * node + c1, c1, c2, 0, 0, 0, 1) += density * block(c1, c2);
-    }
-    matrix.factor(P::BlockJacobi);
-    const Eigen::SparseMatrix<double> sparse = matrix.to_sparse();
     Eigen::VectorXd product;
-    matrix.multiply(rhs, product);
-    check::near((product - sparse * rhs).norm(), 0, 1e-12, "compressed product equals the assembled operator");
+    system.multiply(rhs, product);
+    check::near((product - sparse * rhs).norm(), 0, 1e-12, "partitioned product equals the operator");
     Eigen::SparseLU<Eigen::SparseMatrix<double>> direct(sparse);
     const Eigen::VectorXd reference = direct.solve(rhs);
-    for (const P preconditioner : {P::BlockJacobi, P::Circulant, P::CirculantBlockJacobi}) {
-        matrix.factor(preconditioner);
-        x.setZero();
-        check::require(matrix.solve_gmres(rhs, x, 1e-12, 30, 200, iterations), "preconditioned GMRES converges");
-        check::near((x - reference).norm() / reference.norm(), 0, 1e-10, "GMRES equals the direct solve");
-    }
+    Eigen::VectorXd x;
+    int iterations = 0;
+    check::require(system.solve_gmres(rhs, x, 1e-12, 30, 200, iterations), "preconditioned GMRES converges");
+    check::near((x - reference).norm() / reference.norm(), 0, 1e-10, "GMRES equals the direct solve");
 }
 
 int main() {
@@ -614,6 +596,6 @@ int main() {
         decelerating_wall_orbits();
         mixed_boundary_deposit();
         check::scenario("ECCAPFIM magnetized orbits converge without substeps", magnetized_orbits);
-        check::scenario("YeeStencilMatrix preconditioners and GMRES", yee_stencil_matrix);
+        check::scenario("ECCAPFIM mass system: block-Jacobi GMRES", mass_system);
     });
 }

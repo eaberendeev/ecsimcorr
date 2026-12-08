@@ -12,7 +12,7 @@
 #include "particles/particle_path.h"
 #include "runtime/profiler.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
-#include "simulation/eccapfim/eccapfim_mass_deposit.h"
+#include "simulation/ecsim/response/response_points.h"
 #include "utils/containers.h"
 #include "utils/util.h"
 
@@ -778,44 +778,50 @@ void SimulationDriftKinetic::make_step(int timestep) {
     accept_nonlinear_step();
 }
 
-// Guiding centres: V = v_par b + E x b / B with the mid-step v_par, so
-// (dt/2) dJ/dE = (dt/2)^2 q^2 w / m b b^T + (dt/2) q w / B [. x b]
-// (xpic hybrid_drift_kinetic::form_mass_matrix, straight field lines).
-void SimulationDriftKinetic::assemble_mass_matrix(const Field3d& magnetic) {
-    RECORD_TIMER;
-    SimulationEccapfim::assemble_mass_matrix(magnetic);
-    const bool have_trial = !trial_particles_.empty();
-    const Species& source = have_trial ? trial_particles_ : particles_;
-    for (const Species::value_type& entry : source) {
+void SimulationDriftKinetic::mark_extra_mass_cells(Array3D<int8_t>& occupied) const {
+    for (const Species::value_type& entry : particles_) {
         const driftKinetic::DriftKineticParticles& sp = *entry.second;
-        const driftKinetic::DriftKineticParticles& start = have_trial ? *particles_.at(entry.first) : sp;
-        const double q = sp.charge();
-        const double m = sp.mass();
-        const double w = sp.weight();
-        const auto points = [&](int cell) { return static_cast<int>(sp(cell).size()) * mass_matrix_samples_; };
-        const auto point = [&](int cell, int index) {
-            const int p = index / mass_matrix_samples_;
-            const Vector3R point =
-                mass_matrix_point(start(cell)[p].position, sp(cell)[p].position, index % mass_matrix_samples_);
-            return bc_handler.wrap_periodic(point, domain);
-        };
-        // A centre at a magnetic null has no drift response.
-        const auto response = [&](const Vector3R& position) {
-            Eigen::Matrix3d T = Eigen::Matrix3d::Zero();
-            const Vector3R B = coupling_->magnetic_at(magnetic, position);
-            const double lenB = B.length();
-            if (!(lenB > 0.0) || !std::isfinite(lenB))
-                return T;
+        if (sp.is_neutral())
+            continue;
+#pragma omp parallel for schedule(static)
+        for (int cell = 0; cell < sp.size(); ++cell)
+            if (!sp(cell).empty())
+                occupied(cell) = 1;
+    }
+}
 
-            const Vector3R b = B / lenB;
-            const double a = 0.25 * dt_ * dt_ * q * q * w / m / mass_matrix_samples_;
-            const double c = 0.5 * dt_ * q * w / lenB / mass_matrix_samples_;
-            T << a * b.x() * b.x(), a * b.x() * b.y() + c * b.z(), a * b.x() * b.z() - c * b.y(),
-                a * b.y() * b.x() - c * b.z(), a * b.y() * b.y(), a * b.y() * b.z() + c * b.x(),
-                a * b.z() * b.x() + c * b.y(), a * b.z() * b.y() - c * b.x(), a * b.z() * b.z();
-            return T;
+// Guiding centres at R^n: V = v_par b + E x b / B with the mid-step v_par, so
+// (dt/2) dJ/dE = (dt/2)^2 q^2 w / m b b^T + (dt/2) q w / B [. x b]
+// (xpic hybrid_drift_kinetic::form_mass_matrix, straight field lines), added
+// to the response of the kinetic particles with the same Linear weights.
+void SimulationDriftKinetic::add_extra_mass_response(const Field3d& magnetic) {
+    RECORD_TIMER;
+    for (const Species::value_type& entry : particles_) {
+        const driftKinetic::DriftKineticParticles& sp = *entry.second;
+        if (sp.is_neutral())
+            continue;
+        const double a = 0.25 * dt_ * dt_ * sp.charge() * sp.charge() * sp.weight() / sp.mass();
+        const double c = 0.5 * dt_ * sp.charge() * sp.weight();
+        const auto cell_points = [&](const Vector3I& cell, Block& block) {
+            const std::vector<driftKinetic::GuidingCenter>& centers = sp(cell.x(), cell.y(), cell.z());
+            for (const driftKinetic::GuidingCenter& center : centers) {
+                const Vector3R B = coupling_->magnetic_at(magnetic, center.position);
+                const double lenB = B.length();
+                // A centre at a magnetic null has no drift response.
+                if (!(lenB > 0.0) || !std::isfinite(lenB))
+                    continue;
+                const Vector3R b = B / lenB;
+                const double d = c / lenB;
+                Eigen::Matrix3d T;
+                T << a * b.x() * b.x(), a * b.x() * b.y() + d * b.z(), a * b.x() * b.z() - d * b.y(),
+                    a * b.y() * b.x() - d * b.z(), a * b.y() * b.y(), a * b.y() * b.z() + d * b.x(),
+                    a * b.z() * b.x() + d * b.y(), a * b.z() * b.y() - d * b.x(), a * b.z() * b.z();
+                ecsim_response::update_point(center.position, T, cell, domain, block);
+            }
+            return !centers.empty();
         };
-        deposit_mass_source(sp.size(), points, point, response);
+        ecsim_response::accumulate_points(domain.size(), cell_points, domain, field_system_.unknown_index,
+                                          field_system_.response_layout, field_system_.L);
     }
 }
 

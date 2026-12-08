@@ -17,6 +17,11 @@ using PredictedCurrent = CurrentBuffer<3>;
 // the same magnetic field and rotation as the response.
 void update_Lmat2(const Particle& particle, const Domain& domain, double charge, double mass, double mpw,
                   const Field3d& fieldB, double dt, Block& block, PredictedCurrent* current);
+// Adds W^T T W of a point in the storage cell `storage_cell`, with the 3x3
+// response T = (dt/2) dJ/dE of its marker, to the block of that cell, with
+// the Linear Yee weights.
+void update_point(const Vector3R& coord, const Eigen::Matrix3d& response, const Vector3I& storage_cell,
+                  const Domain& domain, Block& block);
 template <int size>
 void update_Lmat2(const VectorView<const Particle> particles, const Domain& domain, double charge, double mass,
                   double mpw, const Field3d& fieldB, double dt, Block& block, PredictedCurrent* current);

@@ -5,6 +5,8 @@
 #include <Eigen/Core>
 #include <Eigen/QR>
 #include <algorithm>
+#include <array>
+#include <cassert>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -109,15 +111,11 @@ void SimulationEccapfim::init() {
                                     " requires preconditioner=mass_matrix");
     coupled_history_ = cfg.value("coupled_history", 30);
     mass_matrix_every_iteration_ = cfg.value("mass_matrix_every_iteration", false);
+    mass_matrix_every_steps_ = cfg.value("mass_matrix_every_steps", 10);
+    if (mass_matrix_every_steps_ < 1)
+        throw std::invalid_argument("Eccapfim.mass_matrix_every_steps must be >= 1");
     mass_matrix_check_ = cfg.value("mass_matrix_check", false);
     mass_matrix_check_epsilon_ = cfg.value("mass_matrix_check_epsilon", 1e-7);
-    const std::string mass_point = cfg.value("mass_matrix_point", std::string("orbit_midpoint"));
-    if (mass_point != "orbit_midpoint" && mass_point != "orbit_end")
-        throw std::invalid_argument("Eccapfim.mass_matrix_point must be orbit_midpoint or orbit_end");
-    mass_matrix_at_end_ = mass_point == "orbit_end";
-    mass_matrix_samples_ = mass_matrix_at_end_ ? 1 : cfg.value("mass_matrix_samples", 1);
-    if (mass_matrix_samples_ < 1)
-        throw std::invalid_argument("Eccapfim.mass_matrix_samples must be >= 1");
     const std::string mass_solver = cfg.value("mass_matrix_solver", std::string("gmres"));
     if (mass_solver != "sparse_lu" && mass_solver != "gmres")
         throw std::invalid_argument("Eccapfim.mass_matrix_solver must be gmres or sparse_lu");
@@ -126,11 +124,6 @@ void SimulationEccapfim::init() {
     mass_matrix_max_iterations_ = cfg.value("mass_matrix_max_iterations", 20);
     if (mass_matrix_max_iterations_ < 1)
         throw std::invalid_argument("Eccapfim.mass_matrix_max_iterations must be >= 1");
-    mass_preconditioner_name_ = cfg.value("mass_matrix_preconditioner", std::string("auto"));
-    if (mass_preconditioner_name_ != "auto" && mass_preconditioner_name_ != "block_jacobi" &&
-        mass_preconditioner_name_ != "fft" && mass_preconditioner_name_ != "fft_block_jacobi")
-        throw std::invalid_argument(
-            "Eccapfim.mass_matrix_preconditioner must be auto, block_jacobi, fft or fft_block_jacobi");
     if (coupled_solver_ == CoupledSolver::Ngmres && coupled_history_ < 1)
         throw std::invalid_argument("Eccapfim.coupled_history must be at least 1 for NGMRES");
     if (coupled_history_ < 0 || coupled_history_ > 100 || !(mass_matrix_tolerance_ > 0) ||
@@ -141,12 +134,16 @@ void SimulationEccapfim::init() {
     coupled_atol_ = cfg.value("coupled_atol", 1e-10);
     coupled_rtol_ = cfg.value("coupled_rtol", 1e-10);
     coupled_max_outer_ = cfg.value("coupled_max_outer", 100);
+    anderson_stall_ = cfg.value("anderson_stall", 10);
+    fallback_max_outer_ = cfg.value("fallback_max_outer", 10);
+    if (anderson_stall_ < 0 || fallback_max_outer_ < 1)
+        throw std::invalid_argument("Eccapfim.anderson_stall must be >= 0 and fallback_max_outer >= 1");
     accept_rtol_ = cfg.value("accept_rtol", 0.0);
     if (!std::isfinite(accept_rtol_) || accept_rtol_ < 0)
         throw std::invalid_argument("Eccapfim.accept_rtol must be >= 0");
     coupled_gmres_restart_ = cfg.value("coupled_gmres_restart", 20);
     coupled_gmres_max_ = cfg.value("coupled_gmres_max", 60);
-    inexact_orbits_ = cfg.value("inexact_orbits", 0.0);
+    inexact_orbits_ = cfg.value("inexact_orbits", 0.1);
     if (!std::isfinite(coupled_atol_) || coupled_atol_ <= 0 || !std::isfinite(coupled_rtol_) || coupled_rtol_ < 0 ||
         coupled_max_outer_ < 1 || coupled_gmres_restart_ < 1 || coupled_gmres_max_ < 1 || !(inexact_orbits_ >= 0) ||
         !std::isfinite(inexact_orbits_))
@@ -280,30 +277,20 @@ void SimulationEccapfim::init_operators() {
             entries.emplace_back(row, row, 1.0);
     maxwell_.resize(3 * n.prod(), 3 * n.prod());
     maxwell_.setFromTriplets(entries.begin(), entries.end());
+    // Rows for AMGCL and the mass system.
+    maxwell_row_ = maxwell_;
     if (use_mass_matrix_) {
-        const Eigen::Vector3i first(unknown_range_.start.x(), unknown_range_.start.y(), unknown_range_.start.z());
-        const Eigen::Vector3i nodes(n.x(), n.y(), n.z());
-        const std::array<bool, 3> periodic_axes{bc_handler.is_periodic(0), bc_handler.is_periodic(1),
-                                                bc_handler.is_periodic(2)};
-        stencil_operator_.init(
-            first, nodes, [&](int i, int j, int k, int c) { return reduced_dof(i, j, k, c); }, electric_free_, maxwell_,
-            periodic_axes);
-        // auto: FFT on a fully periodic box, block Jacobi with walls. With walls
-        // the image FFT runs on a grid doubled along every wall axis and costs
-        // more than the extra block-Jacobi iterations (strong mirror 40x40x120:
-        // 20.7 s per step with block Jacobi, 26.6 s with the image FFT).
-        const bool periodic = stencil_operator_.supports_circulant();
-        const bool fully_periodic = periodic_axes[0] && periodic_axes[1] && periodic_axes[2];
-        using P = YeeStencilMatrix::Preconditioner;
-        if (mass_preconditioner_name_ == "auto")
-            mass_preconditioner_kind_ = fully_periodic ? P::Circulant : P::BlockJacobi;
-        else
-            mass_preconditioner_kind_ = mass_preconditioner_name_ == "fft"                ? P::Circulant
-                                        : mass_preconditioner_name_ == "fft_block_jacobi" ? P::CirculantBlockJacobi
-                                                                                          : P::BlockJacobi;
-        if (mass_preconditioner_kind_ != P::BlockJacobi && !periodic)
-            throw std::invalid_argument(
-                "Eccapfim.mass_matrix_preconditioner=fft needs periodic axes or conducting wall pairs");
+        // Both numberings run over the nodes in storage order, x, y, z and
+        // then the component, so the map keeps the order of the columns.
+        response_row_.resize(field_system_.unknowns());
+        for (int u = 0; u < field_system_.unknowns(); ++u) {
+            const std::array<int, 4> node = domain.grid.pos_vind_range(field_system_.storage_index[u]);
+            const int row = reduced_dof(node[0], node[1], node[2], node[3]);
+            response_row_[u] = row >= 0 && electric_free_[row] != 0 ? row : -1;
+            assert((response_row_[u] < 0 || u == 0 || response_row_[u - 1] < response_row_[u]) &&
+                   "unknowns map to increasing rows");
+        }
+        occupied_cells_.resize(domain.size());
     }
 
     maxwell_solver_.setTolerance(1e-13);
@@ -321,8 +308,7 @@ void SimulationEccapfim::init_operators() {
 
     if (use_amgcl_) {
         try {
-            // The AMGCL Eigen adapter consumes rows; store a RowMajor copy.
-            maxwell_row_ = maxwell_;
+            // The AMGCL Eigen adapter consumes rows.
             AmgSolver::params params;
             params.solver.tol = 1e-13;
             params.solver.maxiter = 2000;
@@ -755,6 +741,8 @@ void SimulationEccapfim::throw_unconverged(const std::string& solver, double tol
 
 void SimulationEccapfim::accept_particles(ParticleIterations& states) {
     RECORD_TIMER;
+    const IndexRange range = bc_handler.active_range(domain.grid);
+    bool absorbed = false;
     for (ParticleIterations::value_type& entry : states) {
         ParticleIteration& state = entry.second;
         ParticlesArray& sp = *state.species;
@@ -764,9 +752,19 @@ void SimulationEccapfim::accept_particles(ParticleIterations& states) {
             for (size_t p = 0; p < state.trial(cell).size(); ++p) {
                 const Particle& particle = state.trial(cell)[p];
                 const algorithmsECCAPFIM::OrbitBoundaryEvents& event = state.events(cell)[p];
-                if (event.removed != Face::UNAVAILABLE)
-                    sp.step_state.add_loss(event.removed, get_energy_particle(particle.velocity, sp.mass(), sp.mpw()));
-                else
+                if (event.removed != Face::UNAVAILABLE) {
+                    // In cell order, so the energy each impulse removes is exact and reproducible.
+                    // Neutral species carry no charge in the push or in rho, so they leave none.
+                    double field_energy = 0.0;
+                    if (!sp.is_neutral()) {
+                        field_energy = algorithmsECCAPFIM::remove_absorbed_charge(
+                            fieldEn, electric_mask_, range, particle.coord, event.removed, sp.charge() * sp.mpw(),
+                            domain, &bc_handler);
+                        absorbed = true;
+                    }
+                    sp.step_state.add_loss(event.removed,
+                                           get_energy_particle(particle.velocity, sp.mass(), sp.mpw()) + field_energy);
+                } else
                     sp.add_particle(particle);
                 for (size_t f = 0; f < event.reflected.size(); ++f)
                     if (event.reflected[f] != 0)
@@ -774,6 +772,9 @@ void SimulationEccapfim::accept_particles(ParticleIterations& states) {
             }
         sp.currentOnGrid = state.current;
     }
+
+    if (absorbed)
+        algorithmsECCAPFIM::copy_periodic_nodes(fieldEn, domain, &bc_handler);
 }
 
 void SimulationEccapfim::make_step(int timestep) {
@@ -783,8 +784,11 @@ void SimulationEccapfim::make_step(int timestep) {
     // x^n and v^n remain unchanged while Eh, particle orbits and J are iterated.
     if (iteration_log_)
         std::cout << "ECCAPFIM_BEGIN step=" << timestep << std::endl;
-    // The mass matrix belongs to this step: particles and B have moved.
-    mass_matrix_ready_ = false;
+    // The mass matrix is rebuilt every `mass_matrix_every_steps` steps: it is
+    // only a preconditioner, so a lagged one changes the iterations, not the
+    // converged solution.
+    if (timestep - mass_matrix_step_ >= mass_matrix_every_steps_)
+        mass_matrix_ready_ = false;
     residual_evaluations_ = 0;
     mass_solve_iterations_ = 0;
     begin_nonlinear_step();
@@ -988,25 +992,6 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
                       {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler,
                        diagnostic_density_shape(), extra_moment_sources()},
                       outputs_);
-    if (failure_dump_) {
-        for (const nlohmann::json& output :
-             system_config.value("diagnostics", nlohmann::json::object()).value("outputs", nlohmann::json::array())) {
-            const int interval = output.value("interval", 0);
-            if (output.value("type", std::string()) == "recovery" && interval > 0 && timestep % interval == 0) {
-                nlohmann::json checkpoint{{"step", timestep},
-                                          {"time", timestep * dt_},
-                                          {"dt", dt_},
-                                          {"phase", "accepted state after collisions"},
-                                          {"rng_state_saved", false}};
-                for (const Species::value_type& entry : species)
-                    checkpoint["particle_counts"][entry.first] = entry.second->get_total_num_of_particles();
-                std::ofstream file;
-                file.exceptions(std::ios::failbit | std::ios::badbit);
-                file.open("Recovery/checkpoint.json");
-                file << checkpoint.dump(2) << '\n';
-            }
-        }
-    }
 }
 
 void SimulationEccapfim::finalize() {

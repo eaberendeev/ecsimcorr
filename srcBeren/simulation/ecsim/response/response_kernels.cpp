@@ -123,6 +123,47 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
     }   // i1
 }
 
+// update_Lmat2 with the response T of the marker instead of the
+// Crank-Nicolson rotation of a particle.
+void update_point(const Vector3R& coord, const Eigen::Matrix3d& response, [[maybe_unused]] const Vector3I& storage_cell,
+                  const Domain& domain, Block& block) {
+    constexpr int SMAX = 2;
+    const Vector3R coordLoc = domain.to_cell_coordinates(coord);
+    const Vector3I no_origin = checked_floor_index(coordLoc);
+    assert(to_storage_index(no_origin) == storage_cell && "the point lies in its storage cell");
+    const Stencil3D<2> no = make_linear_stencil_at(coordLoc, no_origin);
+    const Stencil3D<2> sh =
+        make_linear_stencil_at(coordLoc, linear_half_shifted_origin(coordLoc, no_origin), Vector3R::Constant(0.5));
+    const int xOffset = sh.origin.x() - no.origin.x() - XIndexer::offset_x;
+    const int yOffset = sh.origin.y() - no.origin.y() - YIndexer::offset_y;
+    const int zOffset = sh.origin.z() - no.origin.z() - ZIndexer::offset_z;
+
+    Vector3d sAll[SMAX * SMAX * SMAX];
+    Vector3i idxAll[SMAX * SMAX * SMAX];
+    for (int i = 0; i < SMAX; ++i)
+        for (int j = 0; j < SMAX; ++j)
+            for (int k = 0; k < SMAX; ++k) {
+                const int ix = (i * SMAX + j) * SMAX + k;
+                sAll[ix] = {
+                    sh(i, Axis::X) * no(j, Axis::Y) * no(k, Axis::Z),
+                    no(i, Axis::X) * sh(j, Axis::Y) * no(k, Axis::Z),
+                    no(i, Axis::X) * no(j, Axis::Y) * sh(k, Axis::Z),
+                };
+                idxAll[ix] = {
+                    BlockDims::indX(xOffset + i, j, k),
+                    BlockDims::indY(i, yOffset + j, k),
+                    BlockDims::indZ(i, j, zOffset + k),
+                };
+            }
+
+    for (int ix1 = 0; ix1 < SMAX * SMAX * SMAX; ++ix1)
+        for (int ix2 = 0; ix2 < SMAX * SMAX * SMAX; ++ix2)
+            for (int c1 = 0; c1 < 3; ++c1)
+                for (int c2 = 0; c2 < 3; ++c2)
+                    block(idxAll[ix1][c1], idxAll[ix2][c2], c1 * 3 + c2) +=
+                        sAll[ix1][c1] * sAll[ix2][c2] * response(c1, c2);
+}
+
 /* The same as update_Lmat2, but deals with an array of coordinates => much better CPU utilization
  */
 template <int size>
