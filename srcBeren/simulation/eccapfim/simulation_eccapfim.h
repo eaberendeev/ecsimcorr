@@ -24,6 +24,7 @@ AMGCL_USE_EIGEN_VECTORS_WITH_BUILTIN_BACKEND();
 #include "block_jacobi.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
+#include "diagnostics/SpeciesMomentSource.h"
 #include "fields/Damping.h"
 #include "mass_system.h"
 #include "simulation/ecsim/field_system.h"
@@ -71,11 +72,62 @@ class SimulationEccapfim : public Simulation {
     using Vector = Eigen::VectorXd;
 
     // ---- Particles: sources J[E_h, B_h] of one field iterate ---------------
-    // The kinetic ECCAPFIM backend; other particle models override the
-    // hooks and reuse the Maxwell operator and the nonlinear solvers.
+    // The default implementation is the kinetic ECCAPFIM backend;
+    // drift-kinetic/hybrid schemes override the hooks and reuse the Maxwell
+    // operator and the nonlinear solvers.
     virtual void begin_nonlinear_step();
     virtual void evaluate_current(const Field3d& electric, const Field3d& magnetic);
     virtual void accept_nonlinear_step();
+
+    virtual double extra_kinetic_energy() const {
+        return 0.0;
+    }
+
+    virtual double extra_previous_kinetic_energy() const {
+        return 0.0;
+    }
+
+    // Work dt E_external . J of sources not stored in `species`.
+    virtual double extra_external_work() const {
+        return 0.0;
+    }
+
+    // Energy carried out through the walls by species kept outside `species`
+    // (absorbed guiding centres) during the accepted step.
+    virtual double extra_lost_energy() const {
+        return 0.0;
+    }
+
+    // Part of the boundary work of prescribed E (er0) that `fieldJ` does not
+    // show: the guiding centres gain M . dB = dt M . curl_E E_h, while
+    // `fieldJ` carries curl_B M, and the two curls are not adjoint on the
+    // prescribed layer. Returns dt (M . curl_E E_h - E_h . curl_B M).
+    virtual double extra_dirichlet_work() const {
+        return 0.0;
+    }
+
+    // Momentum of species kept outside `species` (guiding centres) at the accepted step.
+    virtual Vector3R extra_momentum() const {
+        return Vector3R(0, 0, 0);
+    }
+
+    // Grid moments of species kept outside `species` (guiding centres) for the
+    // density, current and pressure outputs; none for the kinetic scheme.
+    virtual const MomentSources* extra_moment_sources() const {
+        return nullptr;
+    }
+
+    virtual void add_extra_diagnostics(Diagnostics&) {
+    }
+
+    // Mass matrix of the markers kept outside `species`: flag their storage
+    // cells (the rows the response L covers), then add their response to
+    // field_system_.L. None for the kinetic scheme.
+    virtual void mark_extra_mass_cells(Array3D<int8_t>&) const {
+    }
+
+    virtual void add_extra_mass_response(const Field3d&) {
+    }
 
     struct ParticleIteration {
         ParticlesArray* species;   // x^n, v^n: unchanged until accept_particles
@@ -198,7 +250,7 @@ class SimulationEccapfim : public Simulation {
     // (Angus et al. 2023 freeze the orbits; the matrix is only a
     // preconditioner and is rebuilt every few steps anyway): the ECSIM
     // response L of field_system_, with `magnetic` the full field.
-    virtual void assemble_mass_matrix(const Field3d& magnetic);
+    void assemble_mass_matrix(const Field3d& magnetic);
     // The unknowns of field_system_ as rows of maxwell_: reduced_dof of the
     // stored component, -1 where ECCAPFIM fixes it (walls, er0).
     std::vector<int> response_row_;

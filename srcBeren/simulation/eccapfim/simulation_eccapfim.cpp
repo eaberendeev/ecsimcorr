@@ -869,8 +869,11 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
     RECORD_TIMER;
     if (!diagnostic_) {
         diagnostic_ = std::make_unique<Diagnostics>(species);
+        std::vector<std::string> guiding_centers;
+        if (const MomentSources* extra = extra_moment_sources())
+            for (const MomentSources::value_type& entry : *extra) guiding_centers.push_back(entry.first);
         outputs_ = OutputFactory::create(system_config.value("diagnostics", nlohmann::json::object()), domain, species,
-                                         system_config, fieldEn, fieldBn, fieldE_external, fieldBInit);
+                                         system_config, fieldEn, fieldBn, fieldE_external, fieldBInit, guiding_centers);
     }
 
     Diagnostics& diag = *diagnostic_;
@@ -916,6 +919,12 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
             external_work += dt_ * dot_product_sum(fieldE_external, ptr->currentOnGrid, range);
     }
 
+    kinetic += extra_kinetic_energy();
+    previous += extra_previous_kinetic_energy();
+    lost += extra_lost_energy();
+    if (timestep > 0)
+        external_work += extra_external_work();
+    add_extra_diagnostics(diag);
     const double e = 0.5 * dot_product_sum(fieldEn, fieldEn, range);
     const double b = 0.5 * dot_product_sum(fieldBn, fieldBn, range);
     const double delta =
@@ -937,7 +946,8 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         free_electric.data().array() *= electric_mask_.data().array();
         dirichlet_work = dt_ * (dot_product_sum(prescribed, fieldJ, range) +
                                 dot_product_sum(free_electric, maxwell.curlB * fieldBHalf, range) -
-                                dot_product_sum(fieldBHalf, maxwell.curlE * fieldEp, range));
+                                dot_product_sum(fieldBHalf, maxwell.curlE * fieldEp, range)) +
+                         extra_dirichlet_work();
     }
 
     diag.addValue("energyFieldE", e);
@@ -962,10 +972,10 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
     diag.addValue("massSolveIterations", static_cast<double>(mass_solve_iterations_));
     if (accept_rtol_ > 0)
         diag.addValue("acceptedUnconverged", static_cast<double>(accepted_unconverged_));
-    // Momentum of the accepted step: sum m w v of the markers and sum E x B of
-    // the self fields. The scheme conserves energy, not momentum: the columns
-    // show the momentum error.
-    Vector3R particle_momentum(0, 0, 0);
+    // Momentum of the accepted step: sum m w v of the markers (guiding centres:
+    // m w v_par b) and sum E x B of the self fields. The scheme conserves
+    // energy, not momentum: the columns show the momentum error.
+    Vector3R particle_momentum = extra_momentum();
     for (const Species::value_type& entry : species)
         for (int cell = 0; cell < entry.second->size(); ++cell)
             for (const Particle& p : (*entry.second)(cell))
@@ -978,10 +988,10 @@ void SimulationEccapfim::make_diagnostic(int timestep) {
         diag.addValue(std::string("momentumTotal") + axis_name[d], particle_momentum[d] + momentum_field[d]);
     }
 
-    write_diagnostics(
-        timestep, diag,
-        {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
-        outputs_);
+    write_diagnostics(timestep, diag,
+                      {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler,
+                       diagnostic_density_shape(), extra_moment_sources()},
+                      outputs_);
 }
 
 void SimulationEccapfim::finalize() {

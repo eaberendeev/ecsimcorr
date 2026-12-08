@@ -18,10 +18,12 @@ void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
     for (const Species::value_type& entry : species)
         if (!entry.second->is_neutral())
             ecsim_response::mark_occupied_cells(*entry.second, occupied_cells_);
+    mark_extra_mass_cells(occupied_cells_);
     field_system_.cover_cells(occupied_cells_);
     field_system_.zero_response();
     ecsim_response::accumulate_species<ShapeType::Linear>(species, magnetic, domain, dt_, field_system_.unknown_index,
                                                           field_system_.response_layout, field_system_.L);
+    add_extra_mass_response(magnetic);
 }
 
 // The rows and columns of field_system_.L that ECCAPFIM solves for, renumbered

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "FieldSlices.h"
+#include "SpeciesMomentSource.h"
 #include "particles/particle_array.h"
 #include "simulation/boundary_conditions.h"
 
@@ -25,6 +26,8 @@ struct DiagnosticSources {
     const Field3d& external_magnetic;
     const BoundaryConditionHandler& boundaries;
     ShapeType density_shape = SHAPE;
+    // Species outside `species` (guiding centres); optional.
+    const MomentSources* extra_species = nullptr;
 };
 
 enum class TotalGridQuantity { ChargeDensity, Current };
@@ -38,7 +41,8 @@ struct HistogramAxis {
 };
 
 struct DistributionRequest {
-    // vx_vy, vz_vxy (v_z, |v_xy|), vr_vphi (cylindrical about the axis of the moments).
+    // Kinetic: vx_vy, vz_vxy (v_z, |v_xy|), vr_vphi (cylindrical about the
+    // axis of the moments); guiding centres: vpar_mu (v_par, mu = m v_perp^2 / 2|B|).
     std::string projection;
     std::array<HistogramAxis, 2> axes;
     // Markers with region_min <= r < region_max.
@@ -81,6 +85,8 @@ class DiagnosticMeasurements {
     const EnergySpectrum& spectrum(const std::string& species) const;
     const Field3d& density(const std::string& species) const;
     const FieldSlices& density_slices(const std::string& species) const;
+    // Current density of a species (kinetic or extra), not a measurement.
+    const Field3d& current(const std::string& species) const;
     const FieldSlices& total(TotalGridQuantity quantity) const;
     const ProbeSample& probe(const Vector3R& point) const;
     const Distribution& distribution(const std::string& species, const std::string& key) const;
@@ -104,6 +110,7 @@ class DiagnosticMeasurements {
     std::map<std::pair<std::string, std::string>, Distribution> distributions_;   // requests, then results
     void require_requests_open() const;
     void require_ready() const;
+    const SpeciesMomentSource* extra(const std::string& species) const;
     void calculate_distribution(const std::string& species, Distribution& result) const;
 };
 
