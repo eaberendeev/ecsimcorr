@@ -42,7 +42,8 @@ class SimulationEcsimBase : public Simulation {
                                            Field3d& J);
 
     // Response L of the charged species and their predicted current, added to fieldJp.
-    void assembleLmat2(double dt);
+    // Staggered is the shape of the half-shifted gather factors (as_staggered).
+    void assembleLmat2(double dt, ShapeType staggered = ShapeType::Linear);
 
     EcsimFieldSystem field_system;
 

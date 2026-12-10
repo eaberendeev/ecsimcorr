@@ -9,6 +9,13 @@
 #include "diagnostics/EnergyMeasurements.h"
 #include "runtime/profiler.h"
 
+SimulationEcsim::SimulationEcsim(const nlohmann::json& system_config, const nlohmann::json& particles_config, int argc,
+                                 char** argv)
+    : SimulationEcsimBase(system_config, particles_config, argc, argv),
+      staggered_(system_config.value("Scheme", std::string("ecsim")) == "ecsim_whitney" ? ShapeType::NGP
+                                                                                        : ShapeType::Linear) {
+}
+
 void SimulationEcsim::drift_particles_and_assemble_response() {
     RECORD_TIMER;
 
@@ -26,7 +33,7 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
     }
 
     // L and the predicted current J(x_{n+1/2}, v_n) in one pass.
-    assembleLmat2(dt);
+    assembleLmat2(dt, staggered_);
 
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
@@ -45,7 +52,10 @@ void SimulationEcsim::advance_particle_velocities() {
     for (auto& kv : species) {
         auto& sp = *kv.second;
         // +++ get v'_{n+1} from v_{n} and E'_{n+1/2}
-        algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
+        if (staggered_ == ShapeType::NGP)
+            algorithmsECSIM::predict_velocity<SHAPE, ShapeType::NGP>(sp, fieldE_full, fieldBFull, dt);
+        else
+            algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
     }
 }
 
@@ -75,7 +85,10 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
 void SimulationEcsim::prepare_diagnostic_currents() {
     for (auto& kv : species) {
         auto& sp = *kv.second;
-        coupling::deposit_point_current(sp, sp.currentOnGrid);
+        if (staggered_ == ShapeType::NGP)
+            coupling::deposit_point_current<ShapeType::NGP>(sp, sp.currentOnGrid);
+        else
+            coupling::deposit_point_current(sp, sp.currentOnGrid);
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
 }

@@ -387,7 +387,8 @@ void oblique_trajectories_obey_charge_continuity() {
 }
 
 // Predicted current J = q w (v + v x b + b (v . b)) / (1 + b^2), b = dt/2 q/m B,
-// deposited particle by particle on the Linear Yee nodes.
+// deposited particle by particle on the Linear Yee nodes, half-shifted factors of shape Staggered.
+template <ShapeType Staggered = ShapeType::Linear>
 void predicted_current_reference(const ParticlesArray& particles, const Field3d& fieldB, Field3d& fieldJ,
                                  const double dt) {
     const double q_m = particles.charge() / particles.mass();
@@ -397,7 +398,8 @@ void predicted_current_reference(const ParticlesArray& particles, const Field3d&
         for (const Particle& particle : particles(pk)) {
             const Vector3R cell_coord = domain.to_cell_coordinates(particle.coord);
             const Stencil3D<2> shape = make_point_stencil<ShapeType::Linear>(cell_coord);
-            const Stencil3D<2> shape05 = make_point_stencil<ShapeType::Linear>(cell_coord, Vector3R::Constant(0.5));
+            const Stencil3D<2> shape05 =
+                as_staggered<Staggered>(make_point_stencil<ShapeType::Linear>(cell_coord, Vector3R::Constant(0.5)));
             const Vector3R b = 0.5 * dt * q_m * interpolateB(fieldB, shape, shape05);
             const Vector3R v = particle.velocity;
             const Vector3R current = qw / (1.0 + b.squaredNorm()) * (v + v.cross(b) + b * v.dot(b));
@@ -410,6 +412,7 @@ void predicted_current_reference(const ParticlesArray& particles, const Field3d&
         }
 }
 
+template <ShapeType Staggered>
 void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     Domain domain;
     domain.init(Vector3I(6, 6, 6), Vector3R(0.7, 1.1, 0.9));
@@ -430,8 +433,8 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     j1.setZero();
     jp.setZero();
     const double before = sp.get_kinetic_energy();
-    coupling::deposit_point_current(sp, j0);
-    predicted_current_reference(sp, b, jp, dt);
+    coupling::deposit_point_current<Staggered>(sp, j0);
+    predicted_current_reference<Staggered>(sp, b, jp, dt);
     // Nonperiodic domain: every stored component is its own unknown.
     std::vector<int> unknowns(3 * domain.total_size());
     std::iota(unknowns.begin(), unknowns.end(), 0);
@@ -439,11 +442,12 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     const ecsim_response::ResponseLayout layout = ecsim_response::response_layout(response, domain, unknowns, unknowns);
     Field3d fused(domain.size(), 3);
     fused.setZero();
-    ecsim_response::accumulate_species<ShapeType::Linear>(species, b, domain, dt, unknowns, layout, response, &fused);
+    ecsim_response::accumulate_species<ShapeType::Linear, Staggered>(species, b, domain, dt, unknowns, layout, response,
+                                                                     &fused);
     check::near((fused.data() - jp.data()).norm(), 0, 1e-15 * jp.data().norm(),
                 "predicted current of the response pass equals the reference");
-    algorithmsECSIM::predict_velocity<ShapeType::Linear>(sp, e, b, dt);
-    coupling::deposit_point_current(sp, j1);
+    algorithmsECSIM::predict_velocity<ShapeType::Linear, Staggered>(sp, e, b, dt);
+    coupling::deposit_point_current<Staggered>(sp, j1);
     const Eigen::VectorXd mid = 0.5 * (j0.data() + j1.data());
     const Eigen::VectorXd predicted = jp.data() + (2.0 / dt) * (response * e.data());
     check::near((mid - predicted).norm(), 0, 1e-13,
@@ -453,6 +457,7 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
 
 // The response pass adds the predicted current of all species, batched kernels
 // included (64 and more particles in a cell), equal to the reference.
+template <ShapeType Staggered>
 void response_pass_predicted_current_matches_reference() {
     Domain domain;
     domain.init(Vector3I(5, 4, 6), Vector3R(0.7, 1.1, 0.9));
@@ -477,13 +482,15 @@ void response_pass_predicted_current_matches_reference() {
     for (int i = 0; i < b.capacity(); ++i) b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
     expected.setZero();
     fused.setZero();
-    for (const Species::value_type& entry : species) predicted_current_reference(*entry.second, b, expected, dt);
+    for (const Species::value_type& entry : species)
+        predicted_current_reference<Staggered>(*entry.second, b, expected, dt);
 
     std::vector<int> unknowns(3 * domain.total_size());
     std::iota(unknowns.begin(), unknowns.end(), 0);
     Operator response = ecsim_response::response_pattern(domain, {false, false, false}, unknowns, unknowns);
     const ecsim_response::ResponseLayout layout = ecsim_response::response_layout(response, domain, unknowns, unknowns);
-    ecsim_response::accumulate_species<ShapeType::Linear>(species, b, domain, dt, unknowns, layout, response, &fused);
+    ecsim_response::accumulate_species<ShapeType::Linear, Staggered>(species, b, domain, dt, unknowns, layout, response,
+                                                                     &fused);
     check::require(expected.data().norm() > 0, "nontrivial predicted current");
     check::near((fused.data() - expected.data()).norm(), 0, 1e-14 * expected.data().norm(),
                 "predicted current of the response pass equals the reference");
@@ -523,10 +530,14 @@ int main() {
         check::scenario("Quadratic current: drho/dt + div J = 0 for oblique cell crossings",
                         oblique_trajectories_obey_charge_continuity<ShapeType::Quadratic>);
         check::scenario("ECSIM gather/Jp/L give midpoint current and particle energy gain",
-                        [] { ecsim_response_matches_midpoint_current_and_work(false); });
+                        [] { ecsim_response_matches_midpoint_current_and_work<ShapeType::Linear>(false); });
         check::scenario("Spatially varying fields: ECSIM response matches midpoint current and work",
-                        [] { ecsim_response_matches_midpoint_current_and_work(true); });
+                        [] { ecsim_response_matches_midpoint_current_and_work<ShapeType::Linear>(true); });
+        check::scenario("Whitney gather/Jp/L give midpoint current and particle energy gain",
+                        [] { ecsim_response_matches_midpoint_current_and_work<ShapeType::NGP>(true); });
         check::scenario("ECSIM response pass gives the predicted current of all species",
-                        response_pass_predicted_current_matches_reference);
+                        response_pass_predicted_current_matches_reference<ShapeType::Linear>);
+        check::scenario("Whitney response pass gives the predicted current of all species",
+                        response_pass_predicted_current_matches_reference<ShapeType::NGP>);
     });
 }

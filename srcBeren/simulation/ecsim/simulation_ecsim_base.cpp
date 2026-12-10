@@ -23,7 +23,7 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
     : Simulation(system_config, particles_config, argc, argv) {
 }
 
-void SimulationEcsimBase::assembleLmat2(double dt) {
+void SimulationEcsimBase::assembleLmat2(double dt, ShapeType staggered) {
     RECORD_TIMER;
     if (occupied_cells_.size() != domain.size())
         occupied_cells_.resize(domain.size());
@@ -35,8 +35,13 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
             ecsim_response::mark_occupied_cells(*entry.second, occupied_cells_);
     field_system.cover_cells(occupied_cells_);
     field_system.zero_response();
-    ecsim_response::accumulate_species<SHAPE>(species, fieldBFull, domain, dt, field_system.unknown_index,
-                                              field_system.response_layout, field_system.L, &fieldJp);
+    if (staggered == ShapeType::NGP)
+        ecsim_response::accumulate_species<SHAPE, ShapeType::NGP>(
+            species, fieldBFull, domain, dt, field_system.unknown_index, field_system.response_layout, field_system.L,
+            &fieldJp);
+    else
+        ecsim_response::accumulate_species<SHAPE>(species, fieldBFull, domain, dt, field_system.unknown_index,
+                                                  field_system.response_layout, field_system.L, &fieldJp);
 }
 
 const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,

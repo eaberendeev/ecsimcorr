@@ -235,7 +235,7 @@ std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config
 
     std::unique_ptr<Simulation> simulation = nullptr;
 
-    if (scheme_name == "ecsim") {
+    if (scheme_name == "ecsim" || scheme_name == "ecsim_whitney") {
         simulation = std::make_unique<SimulationEcsim>(system_config, particles_config, argc, argv);
     } else if (scheme_name == "ecsim_corr") {
         simulation = std::make_unique<SimulationEcsimCorr>(system_config, particles_config, argc, argv);

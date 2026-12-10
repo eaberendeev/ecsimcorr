@@ -149,7 +149,7 @@ Configure simulation parameters by editing **`gen_config.py`** directly. This fi
 |---|---|
 | `NumCellsX/Y/Z`, `Dx`, `Dy`, `Dz` | Grid dimensions and cell size |
 | `Dt`, `MaxTime`, `Tau` | Time step, duration, injection timescale |
-| `Scheme_name` | `"ecsim"` or `"ecsim_corr"` |
+| `Scheme_name` | `"ecsim"`, `"ecsim_whitney"` or `"ecsim_corr"`. `ecsim_whitney` is ECSIM with the lowest Whitney forms for the gather, response and current (constant along an E edge and across a B face): same cost, lower electrostatic noise, no charge correction |
 | `CorrectorPasses` | `ecsim_corr` only: extra velocity pushes per step (default `0`). Use `1` when `Omega_e * Dt > 0.3`; see [the wave tests](tests/integration/wave_cases/README.md) |
 | `QuadraticPointPredictor` | `ecsim_corr` only: refine the predicted field with the current of a trial push on the quadratic force stencil (default `false`). One extra solve with the predictor matrix and no extra particle state. The point current approximates the trajectory current of a pass: in the wave and Weibel tests it matched one pass at `Omega_e * Dt` 0.4, which is not shown in general (moves near a cell, walls) |
 | `Boundary_conditions` | Open, periodic, reflecting, secondary emission |
