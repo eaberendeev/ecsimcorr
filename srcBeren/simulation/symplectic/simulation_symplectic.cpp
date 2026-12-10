@@ -373,7 +373,7 @@ void SimulationSymplectic::prepare_step(int timestep) {
         sp.currentOnGrid.setZero();
         const std::vector<ParticlesArray*>::const_iterator resident =
             std::find(device_species_.cbegin(), device_species_.cend(), &sp);
-        const bool on_device = resident != device_species_.cend();
+        [[maybe_unused]] const bool on_device = resident != device_species_.cend();
         const bool charged = !sp.is_neutral();
         std::vector<Particle>& injected = newborn_[sp.name()];
         injected.clear();
