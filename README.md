@@ -151,6 +151,7 @@ Configure simulation parameters by editing **`gen_config.py`** directly. This fi
 | `Dt`, `MaxTime`, `Tau` | Time step, duration, injection timescale |
 | `Scheme_name` | `"ecsim"` or `"ecsim_corr"` |
 | `CorrectorPasses` | `ecsim_corr` only: extra velocity pushes per step (default `0`). Use `1` when `Omega_e * Dt > 0.3`; see [the wave tests](tests/integration/wave_cases/README.md) |
+| `ResponseSolverTolerance` | `ecsim_corr` only: relative tolerance of the solves with the plasma response: the predictor `E'`, with or without corrector passes, the `QuadraticPointPredictor` update and each corrector pass (default `1e-2`); the endpoint field is always solved to `1e-10` |
 | `QuadraticPointPredictor` | `ecsim_corr` only: refine the predicted field with the current of a trial push on the quadratic force stencil (default `false`). One extra solve with the predictor matrix and no extra particle state. The point current approximates the trajectory current of a pass: in the wave and Weibel tests it matched one pass at `Omega_e * Dt` 0.4, which is not shown in general (moves near a cell, walls) |
 | `Boundary_conditions` | Open, periodic, reflecting, secondary emission |
 | `ExternalFieldB` | Uniform B-field + coil configuration |
