@@ -76,6 +76,7 @@ BEREN_HOST_DEVICE inline int support_group(const Vector3I& shifted_origin_offset
 
 SupportLayout linear_support_layout();
 RegularPositions regular_response_positions(const int* block_positions);
+ecsim_cuda::StencilColumnOffsets padded_stencil_offsets(const Vector3I& padded_strides);
 
 struct CellResponse {
     double matrix[block_entries];

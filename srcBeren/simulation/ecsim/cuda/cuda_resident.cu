@@ -1351,18 +1351,21 @@ __global__ void deposit_quadratic_point_current(ParticleView particles, const in
     }
 }
 
-// The same current, one block per cell. The particles of a cell are contiguous after the sort and
-// grouped by support octant, which fixes the 54 (component, node) entries they reach. A chunk of
-// particles stores its weights and velocity in shared memory, one thread per entry sums it over
-// the chunk, and the entries collect in the 4^3 neighbourhood of the cell before one global add.
+// The same current, one block per cell. Each block caches the cell's 4^3 electric and
+// 3^3 magnetic patches in shared memory; four warps process the eight support octants in
+// parallel without intra-octant barriers, using FP64 tensor cores (dmma.m8n8k4) for each
+// component's 6x3 outer product (2 along x 3 across_a) x (3 across_b).
 constexpr int quadratic_side = 4;
-constexpr int quadratic_entries = components * 2 * 3 * 3;
-constexpr int quadratic_cell_threads = 64;
-constexpr int quadratic_chunk = quadratic_cell_threads;
-struct QuadraticChunk {
-    double along[quadratic_chunk][components][2];
-    double across[quadratic_chunk][components][3];
-    double value[quadratic_chunk][components];
+constexpr int quadratic_warps = 4;
+constexpr int quadratic_cell_threads = quadratic_warps * warp_size;
+constexpr int quadratic_electric_entries = quadratic_side * quadratic_side * quadratic_side * components;
+constexpr int quadratic_magnetic_side = 3;
+constexpr int quadratic_magnetic_entries =
+    quadratic_magnetic_side * quadratic_magnetic_side * quadratic_magnetic_side * components;
+
+struct QuadraticWarpStage {
+    double val_along[components][2][stage_pitch];
+    double across[components][3][stage_pitch];
 };
 
 __device__ int quadratic_node(const int first[2][components], int component, int entry) {
@@ -1374,103 +1377,158 @@ __device__ int quadratic_node(const int first[2][components], int component, int
     return ((node[0] * quadratic_side + node[1]) * quadratic_side + node[2]) * components + component;
 }
 
-__global__ void __launch_bounds__(quadratic_cell_threads)
+__global__ void __launch_bounds__(quadratic_cell_threads, 4)
     deposit_quadratic_cells(ParticleView particles, const int* offsets, ResidentGrid grid, double dt_qm,
-                            double macro_charge, const double* electric, const double* magnetic,
-                            const int* storage_owner, const double* current_scale, double* current) {
-    constexpr int block_nodes = quadratic_side * quadratic_side * quadratic_side * components;
+                            double macro_charge, const double* __restrict__ electric,
+                            const double* __restrict__ magnetic, const int* storage_owner,
+                            const double* current_scale, double* current) {
     const int cell = blockIdx.x;
     if (offsets[cell * support_groups] == offsets[(cell + 1) * support_groups])
         return;
-    __shared__ QuadraticChunk chunk;
-    __shared__ double block_current[block_nodes];
-    // Node offsets (+1, so 0..3) of the first particle of the group: [0] along, [1] across.
-    __shared__ int group_first[2][components];
-    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) block_current[n] = 0.0;
-    const int entry_component = threadIdx.x / 18, entry = threadIdx.x % 18;
-    const int ea = (entry_component + 1) % components, eb = (entry_component + 2) % components;
-    for (int group = 0; group < support_groups; ++group) {
+    const int cx = (cell * components / grid.strides[0]) % grid.size[0];
+    const int cy = (cell * components / grid.strides[1]) % grid.size[1];
+    const int cz = (cell * components / grid.strides[2]) % grid.size[2];
+
+    __shared__ double s_electric[quadratic_electric_entries];
+    __shared__ double s_magnetic[quadratic_magnetic_entries];
+    __shared__ double block_current[quadratic_electric_entries];
+    __shared__ QuadraticWarpStage warp_stages[quadratic_warps];
+
+    for (int n = threadIdx.x; n < quadratic_electric_entries; n += quadratic_cell_threads) {
+        block_current[n] = 0.0;
+        const int node = n / components, comp = n % components;
+        const int gx = cx + node / (quadratic_side * quadratic_side) - 1;
+        const int gy = cy + (node / quadratic_side) % quadratic_side - 1;
+        const int gz = cz + node % quadratic_side - 1;
+        const bool stored =
+            gx >= 0 && gx < grid.size[0] && gy >= 0 && gy < grid.size[1] && gz >= 0 && gz < grid.size[2];
+        s_electric[n] =
+            stored ? __ldg(electric + gx * grid.strides[0] + gy * grid.strides[1] + gz * grid.strides[2] + comp) : 0.0;
+    }
+    if (threadIdx.x < quadratic_magnetic_entries) {
+        const int node = threadIdx.x / components, comp = threadIdx.x % components;
+        const int gx = cx + node / (quadratic_magnetic_side * quadratic_magnetic_side) - 1;
+        const int gy = cy + (node / quadratic_magnetic_side) % quadratic_magnetic_side - 1;
+        const int gz = cz + node % quadratic_magnetic_side - 1;
+        const bool stored =
+            gx >= 0 && gx < grid.size[0] && gy >= 0 && gy < grid.size[1] && gz >= 0 && gz < grid.size[2];
+        s_magnetic[threadIdx.x] =
+            stored ? __ldg(magnetic + gx * grid.strides[0] + gy * grid.strides[1] + gz * grid.strides[2] + comp) : 0.0;
+    }
+    __syncthreads();
+
+    const Vector3I e_strides(quadratic_side * quadratic_side * components, quadratic_side * components,
+                             static_cast<int>(components));
+    const Vector3I b_strides(quadratic_magnetic_side * quadratic_magnetic_side * components,
+                             quadratic_magnetic_side * components, static_cast<int>(components));
+    constexpr int e_base = ((1 * quadratic_side + 1) * quadratic_side + 1) * components;
+    constexpr int b_base = ((1 * quadratic_magnetic_side + 1) * quadratic_magnetic_side + 1) * components;
+
+    const int warp = threadIdx.x / warp_size, lane = threadIdx.x % warp_size;
+    const int row = lane / mma_particles, k = lane % mma_particles;
+    const int col0 = 2 * k;
+    const int al_row = row / 3, j_row = row % 3;
+    QuadraticWarpStage& stage = warp_stages[warp];
+
+    for (int group = warp; group < support_groups; group += quadratic_warps) {
         const int begin = offsets[cell * support_groups + group], end = offsets[cell * support_groups + group + 1];
         if (begin == end)
             continue;
-        double sum = 0.0;
-        for (int start = begin; start < end; start += quadratic_chunk) {
-            const int count = min(quadratic_chunk, end - start);
-            __syncthreads();
-            const bool active = threadIdx.x < count;
-            double along[components][2], across_weights[components][3];
-            Vector3R value(0.0, 0.0, 0.0);
-            int first[2][components] = {};
-            if (active) {
-                const int p = start + threadIdx.x;
+        const int group_first[components] = {(group >> 2) & 1, (group >> 1) & 1, group & 1};
+        MmaAccumulator mma[components];
+        for (int start = begin; start < end; start += warp_size) {
+            const int count = min(warp_size, end - start);
+            bool own = false;
+            if (lane < count) {
+                const int p = start + lane;
                 const Vector3R coord = normalized(particles.position(p), grid);
                 const Vector3I origin = cell_origin(coord);
-                const PointStencil stencil = linear_stencil(coord, origin, grid.strides);
+                PointStencil stencil_e = linear_stencil(coord, origin, e_strides);
+                stencil_e.base = e_base;
+                PointStencil stencil_b = stencil_e;
+                stencil_b.base = b_base;
                 const QuadraticAcross across = quadratic_across(coord, origin);
                 const Vector3R velocity = particles.velocity(p);
                 const Vector3R next = borisPusher::updated_velocity(
-                    velocity, dt_qm, gather_compatible_electric(electric, stencil, across, grid.strides),
-                    gather<true>(magnetic, stencil, grid.strides));
-                value = (0.5 * macro_charge) * (velocity + next);
-                for (int axis = 0; axis < components; ++axis) {
-                    first[0][axis] = stencil.shifted_origin_offset[axis] + 1;
-                    first[1][axis] = across.origin_offset[axis] + 1;
-                    along[axis][0] = stencil.weights[1][axis][0];
-                    along[axis][1] = stencil.weights[1][axis][1];
-                    for (int n = 0; n < 3; ++n) across_weights[axis][n] = across.weights[axis][n];
-                }
-                if (start == begin && threadIdx.x == 0)
-                    for (int axis = 0; axis < components; ++axis) {
-                        group_first[0][axis] = first[0][axis];
-                        group_first[1][axis] = first[1][axis];
-                    }
-            }
-            __syncthreads();
-            if (active) {
-                bool same = true;
+                    velocity, dt_qm, gather_compatible_electric(s_electric, stencil_e, across, e_strides),
+                    gather<true>(s_magnetic, stencil_b, b_strides));
+                const Vector3R value = (0.5 * macro_charge) * (velocity + next);
+                own = true;
+#pragma unroll
                 for (int axis = 0; axis < components; ++axis)
-                    same &= first[0][axis] == group_first[0][axis] && first[1][axis] == group_first[1][axis];
-                if (!same) {
-                    // A particle off the octant of its group adds its own entries.
+                    own &= stencil_e.shifted_origin_offset[axis] + 1 == group_first[axis] &&
+                           across.origin_offset[axis] + 1 == group_first[axis];
+                if (own) {
+#pragma unroll
+                    for (int axis = 0; axis < components; ++axis) {
+                        stage.val_along[axis][0][lane] = value[axis] * stencil_e.weights[1][axis][0];
+                        stage.val_along[axis][1][lane] = value[axis] * stencil_e.weights[1][axis][1];
+#pragma unroll
+                        for (int n = 0; n < 3; ++n) stage.across[axis][n][lane] = across.weights[axis][n];
+                    }
+                } else {
+                    int first[2][components];
+#pragma unroll
+                    for (int axis = 0; axis < components; ++axis) {
+                        first[0][axis] = stencil_e.shifted_origin_offset[axis] + 1;
+                        first[1][axis] = across.origin_offset[axis] + 1;
+                    }
                     for (int component = 0; component < components; ++component) {
                         const int a = (component + 1) % components, b = (component + 2) % components;
                         for (int e = 0; e < 18; ++e)
                             atomicAdd(&block_current[quadratic_node(first, component, e)],
-                                      along[component][e / 9] * across_weights[a][(e / 3) % 3] *
-                                          across_weights[b][e % 3] * value[component]);
+                                      stencil_e.weights[1][component][e / 9] * across.weights[a][(e / 3) % 3] *
+                                          across.weights[b][e % 3] * value[component]);
                     }
-                    value = Vector3R(0.0, 0.0, 0.0);
-                }
-                for (int axis = 0; axis < components; ++axis) {
-                    chunk.along[threadIdx.x][axis][0] = along[axis][0];
-                    chunk.along[threadIdx.x][axis][1] = along[axis][1];
-                    for (int n = 0; n < 3; ++n) chunk.across[threadIdx.x][axis][n] = across_weights[axis][n];
-                    chunk.value[threadIdx.x][axis] = value[axis];
                 }
             }
-            __syncthreads();
-            if (threadIdx.x < quadratic_entries) {
-                const int along = entry / 9, j = (entry / 3) % 3, k = entry % 3;
-                for (int q = 0; q < count; ++q)
-                    sum += chunk.along[q][entry_component][along] * chunk.across[q][ea][j] * chunk.across[q][eb][k] *
-                           chunk.value[q][entry_component];
+            const unsigned owned = __ballot_sync(full_mask, own);
+            __syncwarp();
+            for (int base = 0; base < count; base += mma_particles) {
+                const int q = base + k;
+                const bool valid = ((owned >> q) & 1u) != 0;
+#pragma unroll
+                for (int c = 0; c < components; ++c) {
+                    const int a = (c + 1) % components, b = (c + 2) % components;
+                    const double left =
+                        (valid && row < 6) ? stage.val_along[c][al_row][q] * stage.across[a][j_row][q] : 0.0;
+                    const double right = (valid && row < 3) ? stage.across[b][row][q] : 0.0;
+                    mma[c].add(left, right);
+                }
+            }
+            __syncwarp();
+        }
+        if (row < 6 && col0 < 3) {
+#pragma unroll
+            for (int c = 0; c < components; ++c) {
+                const int a = (c + 1) % components, b = (c + 2) % components;
+                int node[components];
+                node[c] = group_first[c] + al_row;
+                node[a] = group_first[a] + j_row;
+                node[b] = group_first[b] + col0;
+                const int idx0 =
+                    ((node[0] * quadratic_side + node[1]) * quadratic_side + node[2]) * components + c;
+                if (mma[c].first != 0.0)
+                    atomicAdd(&block_current[idx0], mma[c].first);
+                if (col0 + 1 < 3 && mma[c].second != 0.0) {
+                    node[b] = group_first[b] + col0 + 1;
+                    const int idx1 =
+                        ((node[0] * quadratic_side + node[1]) * quadratic_side + node[2]) * components + c;
+                    atomicAdd(&block_current[idx1], mma[c].second);
+                }
             }
         }
-        __syncthreads();
-        if (threadIdx.x < quadratic_entries)
-            block_current[quadratic_node(group_first, entry_component, entry)] += sum;
     }
     __syncthreads();
-    for (int n = threadIdx.x; n < block_nodes; n += blockDim.x) {
+    for (int n = threadIdx.x; n < quadratic_electric_entries; n += quadratic_cell_threads) {
         const double total = block_current[n];
         if (total == 0.0)
             continue;
         const int node = n / components;
-        const int shift[components] = {node / (quadratic_side * quadratic_side) - 1,
-                                       (node / quadratic_side) % quadratic_side - 1, node % quadratic_side - 1};
-        int index = n % components;
-        for (int axis = 0; axis < components; ++axis)
-            index += ((cell * components / grid.strides[axis]) % grid.size[axis] + shift[axis]) * grid.strides[axis];
+        const int gx = cx + node / (quadratic_side * quadratic_side) - 1;
+        const int gy = cy + (node / quadratic_side) % quadratic_side - 1;
+        const int gz = cz + node % quadratic_side - 1;
+        const int index = gx * grid.strides[0] + gy * grid.strides[1] + gz * grid.strides[2] + (n % components);
         const double scaled = current_scale[index] * total;
         if (scaled != 0.0)
             atomicAdd(current + storage_owner[index], scaled);
@@ -1715,7 +1773,7 @@ struct SparseCell {
 __global__ void __launch_bounds__(response_threads)
     assemble_sparse_cells(const BEREN_CUDA_GRID_PARAMETER ResponseSpeciesList list,
                           const BEREN_CUDA_GRID_PARAMETER ResidentGrid grid, const double* magnetic, const int* unknown,
-                          double half_dt, int cell_count, ResponseOutput output) {
+                          double half_dt, int cell_count, int sparse_limit, ResponseOutput output) {
     extern __shared__ __align__(16) unsigned char shared[];
     const int warp = threadIdx.x / warp_size, lane = threadIdx.x % warp_size;
     SparseCell& cell_data = reinterpret_cast<SparseCell*>(shared)[warp];
@@ -1726,7 +1784,7 @@ __global__ void __launch_bounds__(response_threads)
     for (int s = 0; s < list.count; ++s)
         population +=
             list.species[s].offsets[(cell + 1) * support_groups] - list.species[s].offsets[cell * support_groups];
-    if (population == 0 || population > sparse_cell_population)
+    if (population == 0 || population > sparse_limit)
         return;
     const ecsim_response::cuda::RegularPositions& positions = *output.positions;
     for (int column = lane; column < cell_columns; column += warp_size) {
@@ -2184,7 +2242,9 @@ struct ResidentState::Storage {
                                 std::find(input.boundary.response_mask, input.boundary.response_mask + nonzeros, 0) !=
                                     input.boundary.response_mask + nonzeros),
           active_response(compact_predictor && envOptions::getenvParsed<bool>("BEREN_CUDA_ACTIVE_RESPONSE", false)),
-          cache_magnetic(envOptions::getenvParsed<bool>("BEREN_CUDA_RESPONSE_SHARED_B", false)),
+          padded_stencil(stencil && envOptions::getenvParsed<bool>("BEREN_CUDA_PADDED_STENCIL", true)),
+          cache_magnetic(envOptions::getenvParsed<bool>("BEREN_CUDA_RESPONSE_SHARED_B", true)),
+          sparse_cutoff(envOptions::getenvParsed<int>("BEREN_CUDA_SPARSE_CELL_POP", sparse_cell_population)),
           reorder_interval(envOptions::getenvParsed<int>("BEREN_CUDA_REORDER_INTERVAL", 1)),
           sparse_direct_current(envOptions::getenvParsed<bool>("BEREN_CUDA_SPARSE_DIRECT_CURRENT", false)),
           matrix_entries(stencil ? std::size_t(unknown_count) * response_stencil_slots : nonzeros),
@@ -2362,11 +2422,96 @@ struct ResidentState::Storage {
         constexpr std::size_t unmapped = std::numeric_limits<std::size_t>::max();
         std::vector<std::size_t> entries(compact_predictor ? 0 : nonzeros);
         if (stencil) {
-            const std::vector<int>& row_layout = input.response_columns->row_layout;
             std::vector<int> layout(unknown_count);
             int explicit_rows = 0;
-            for (int row = 0; row < unknown_count; ++row)
-                layout[row] = row_layout[row] < 0 ? row_layout[row] : explicit_rows++;
+            int padded_total = 0;
+            StencilColumnOffsets active_offsets = input.response_columns->by_component;
+            if (padded_stencil) {
+                const Vector3I pad_size(grid.size[0] + 2, grid.size[1] + 2, grid.size[2] + 2);
+                const Vector3I pad_strides(3 * pad_size[1] * pad_size[2], 3 * pad_size[2], 3);
+                padded_total = 3 * pad_size[0] * pad_size[1] * pad_size[2];
+                const StencilColumnOffsets padded_delta = ecsim_response::cuda::padded_stencil_offsets(pad_strides);
+                std::vector<int> padded_unknown(padded_total, -1);
+                for (int pi = 0; pi < pad_size[0]; ++pi) {
+                    int oi = pi - 1;
+                    bool valid_i = true;
+                    if (periods[0] > 0) {
+                        int off = (oi - GHOST_CELLS) % periods[0];
+                        if (off < 0)
+                            off += periods[0];
+                        oi = GHOST_CELLS + off;
+                    } else if (oi < 0 || oi >= grid.size[0]) {
+                        valid_i = false;
+                    }
+                    if (!valid_i)
+                        continue;
+                    for (int pj = 0; pj < pad_size[1]; ++pj) {
+                        int oj = pj - 1;
+                        bool valid_j = true;
+                        if (periods[1] > 0) {
+                            int off = (oj - GHOST_CELLS) % periods[1];
+                            if (off < 0)
+                                off += periods[1];
+                            oj = GHOST_CELLS + off;
+                        } else if (oj < 0 || oj >= grid.size[1]) {
+                            valid_j = false;
+                        }
+                        if (!valid_j)
+                            continue;
+                        for (int pk = 0; pk < pad_size[2]; ++pk) {
+                            int ok = pk - 1;
+                            bool valid_k = true;
+                            if (periods[2] > 0) {
+                                int off = (ok - GHOST_CELLS) % periods[2];
+                                if (off < 0)
+                                    off += periods[2];
+                                ok = GHOST_CELLS + off;
+                            } else if (ok < 0 || ok >= grid.size[2]) {
+                                valid_k = false;
+                            }
+                            if (!valid_k)
+                                continue;
+                            const int p_base = pi * pad_strides[0] + pj * pad_strides[1] + pk * pad_strides[2];
+                            const int s_base = oi * grid.strides[0] + oj * grid.strides[1] + ok * grid.strides[2];
+                            for (int c = 0; c < 3; ++c)
+                                padded_unknown[p_base + c] = input.storage_to_unknown[s_base + c];
+                        }
+                    }
+                }
+                std::vector<int> row_padded(unknown_count);
+                for (int row = 0; row < unknown_count; ++row) {
+                    const int s_row = input.unknown_to_storage[row];
+                    const int comp = s_row % 3;
+                    const int si = s_row / grid.strides[0];
+                    const int sj = (s_row / grid.strides[1]) % grid.size[1];
+                    const int sk = (s_row / grid.strides[2]) % grid.size[2];
+                    const int p_row =
+                        (si + 1) * pad_strides[0] + (sj + 1) * pad_strides[1] + (sk + 1) * pad_strides[2] + comp;
+                    row_padded[row] = p_row;
+                    bool implicit = si >= 1 && si <= grid.size[0] - 2 && sj >= 1 && sj <= grid.size[1] - 2 &&
+                                    sk >= 1 && sk <= grid.size[2] - 2;
+                    const int begin = input.response_offsets[row], length = input.response_offsets[row + 1] - begin;
+                    const int irregular = input.response_slots->offsets[row];
+                    for (int slot = 0; slot < response_stencil_slots && implicit; ++slot) {
+                        const int position = irregular < 0 ? (slot < length ? slot : -1)
+                                                           : input.response_slots->slots[irregular + slot];
+                        if (position >= 0 &&
+                            padded_unknown[p_row + padded_delta.delta[comp][slot]] !=
+                                input.response_csr_columns[begin + position])
+                            implicit = false;
+                    }
+                    layout[row] = implicit ? -comp - 1 : explicit_rows++;
+                }
+                active_offsets = padded_delta;
+                padded_to_unknown.reserve(padded_total);
+                padded_to_unknown.upload(padded_unknown.data(), padded_total);
+                row_to_padded.reserve(unknown_count);
+                row_to_padded.upload(row_padded.data(), unknown_count);
+            } else {
+                const std::vector<int>& row_layout = input.response_columns->row_layout;
+                for (int row = 0; row < unknown_count; ++row)
+                    layout[row] = row_layout[row] < 0 ? row_layout[row] : explicit_rows++;
+            }
             std::vector<int> columns(std::size_t(response_stencil_slots) * explicit_rows, -1);
             std::fill(entries.begin(), entries.end(), unmapped);
             int mapped = 0;
@@ -2398,10 +2543,17 @@ struct ResidentState::Storage {
             stencil_layout.upload(layout.data());
             stencil_columns.reserve(columns.size());
             stencil_columns.upload(columns.data(), columns.size());
-            stencil_offsets.upload(&input.response_columns->by_component);
-            const DeviceStencilPattern pattern{unknown_count, stencil_layout.data(), explicit_rows,
-                                               stencil_columns.data(), stencil_offsets.data(),
-                                               response_row_index.data(), packed_response_rows};
+            stencil_offsets.upload(&active_offsets);
+            const DeviceStencilPattern pattern{unknown_count,
+                                               stencil_layout.data(),
+                                               explicit_rows,
+                                               stencil_columns.data(),
+                                               stencil_offsets.data(),
+                                               response_row_index.data(),
+                                               packed_response_rows,
+                                               padded_total,
+                                               padded_to_unknown.data(),
+                                               row_to_padded.data()};
             if (compact_predictor) {
                 // L alone: the imposed field term and the quadratic point predictor residual.
                 response_operator = std::make_unique<FieldSolver>(pattern, response_fp32.data(), false);
@@ -2654,9 +2806,8 @@ struct ResidentState::Storage {
             apply_periodic_corrector<<<field_blocks, threads>>>(unknown_count, compact_yee, guess.data(),
                                                                 pass_rhs.data());
         combine<<<field_blocks, threads>>>(unknown_count, 1.0, pass_rhs.data(), 0.5, rhs.data(), pass_rhs.data());
-        pass_delta.clear();
         predictor->solve_device(pass_rhs.data(), pass_delta.data(), SLE_SOLVER_MAX_ITERATIONS, response_tolerance,
-                                iterations);
+                                iterations, true);
         add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), pass_delta.data(),
                                                    electric_scale.data(), ep.data());
         combine<<<storage_blocks, threads>>>(field_count, 1.0, ep.data(), 1.0, external_e.data(), combined_e.data());
@@ -2697,9 +2848,8 @@ struct ResidentState::Storage {
         combine<<<field_blocks, threads>>>(unknown_count, 1.0, rhs.data(), -1.0, pass_rhs.data(), pass_rhs.data());
         profile.end();
         profile.begin(ResidentStage::quadratic_solve);
-        pass_delta.clear();
         predictor->solve_device(pass_rhs.data(), pass_delta.data(), SLE_SOLVER_MAX_ITERATIONS, response_tolerance,
-                                iterations);
+                                iterations, true);
         add_prolonged<<<storage_blocks, threads>>>(field_count, unknown.data(), pass_delta.data(),
                                                    electric_scale.data(), ep.data());
         combine<<<storage_blocks, threads>>>(field_count, 1.0, ep.data(), 1.0, external_e.data(), combined_e.data());
@@ -2747,7 +2897,7 @@ struct ResidentState::Storage {
         }
         if (list.count == 0)
             return;
-        const int cutoff = sparse ? sparse_cell_population : 0;
+        const int cutoff = sparse && sparse_cutoff > 0 ? sparse_cutoff : 0;
         if (cache_magnetic)
             assemble_cells<true><<<cell_count, response_threads,
                                    sizeof(ResponseCell) + magnetic_cell_entries * sizeof(double)>>>(
@@ -2757,10 +2907,10 @@ struct ResidentState::Storage {
                 list, grid, combined_b.data(), unknown.data(), 0.5 * dt, cutoff, output);
         check(cudaGetLastError(), "assemble resident CUDA response cells");
         // Dense species fill every cell beyond the sparse limit; only thinner ones need this pass.
-        if (sparse)
+        if (cutoff > 0)
             assemble_sparse_cells<<<(cell_count + response_warps - 1) / response_warps, response_threads,
                                     response_warps * sizeof(SparseCell)>>>(
-                list, grid, combined_b.data(), unknown.data(), 0.5 * dt, cell_count, output);
+                list, grid, combined_b.data(), unknown.data(), 0.5 * dt, cell_count, cutoff, output);
         check(cudaGetLastError(), "assemble resident CUDA sparse response cells");
     }
 
@@ -2862,7 +3012,8 @@ struct ResidentState::Storage {
     const int wall_count, dirichlet_count, divergence_nonzeros;
     unsigned wall_mask = 0;
     int wall_faces = 0;
-    const bool stencil, compact_predictor, mask_compact_response, active_response, cache_magnetic;
+    const bool stencil, compact_predictor, mask_compact_response, active_response, padded_stencil, cache_magnetic;
+    const int sparse_cutoff;
     const int reorder_interval;
     const bool sparse_direct_current;
     std::size_t steps = 0;
@@ -2870,6 +3021,7 @@ struct ResidentState::Storage {
     int packed_response_rows = 0;
     int charged_species_count = 0;
     DeviceBuffer<int> owner, unknown, response_offsets, response_columns, stencil_layout, stencil_columns;
+    DeviceBuffer<int> padded_to_unknown, row_to_padded;
     DeviceBuffer<StencilColumnOffsets> stencil_offsets;
     DeviceBuffer<int> response_slot_offsets, irregular_response_slots, response_row_index;
     DeviceBuffer<int> response_row_flags, response_row_positions;

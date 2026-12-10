@@ -145,6 +145,12 @@ __global__ void cast_matrix_values(std::size_t nonzeros, const double* input, fl
         output[index] = static_cast<float>(input[index]);
 }
 
+__global__ void cast_matrix_bf16(std::size_t nonzeros, const float* input, __nv_bfloat16* output) {
+    const std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index < nonzeros)
+        output[index] = __float2bfloat16(input[index]);
+}
+
 void residual_async(const Matrix<double>& matrix, const thrust::device_vector<double>& rhs,
                     const thrust::device_vector<double>& x, thrust::device_vector<double>& residual) {
     double* output = thrust::raw_pointer_cast(residual.data());
@@ -289,8 +295,21 @@ struct FieldSolver::Storage {
         : Storage(pattern.rows, 0) {
         const CompactYeeOperator op = fixed != nullptr ? *fixed : CompactYeeOperator{};
         full = std::make_unique<Matrix<double>>(pattern, response, op);
-        if (mixed_precision)
-            lower = std::make_unique<Matrix<float>>(pattern, response, op);
+        if (mixed_precision) {
+            const bool use_bf16 = envOptions::getenvParsed<bool>("BEREN_CUDA_BF16_REFINEMENT", false);
+            int device = 0, major = 0;
+            if (use_bf16 && cudaGetDevice(&device) == cudaSuccess &&
+                cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) == cudaSuccess && major >= 8) {
+                const int response_rows = pattern.response_row_index == nullptr ? pattern.rows : pattern.response_rows;
+                bf16_entries = std::size_t(response_rows) * response_stencil_slots;
+                device_float_values = response;
+                lower_bf16_values.reserve(std::max<std::size_t>(1, bf16_entries));
+                lower = std::make_unique<Matrix<float>>(pattern, lower_bf16_values.data(), op);
+                refresh();
+            } else {
+                lower = std::make_unique<Matrix<float>>(pattern, response, op);
+            }
+        }
     }
 
     Storage(int rows, const CompactYeeOperator& fixed, bool mixed_precision) : Storage(rows, 0) {
@@ -352,18 +371,25 @@ struct FieldSolver::Storage {
         if (lower && nonzeros != 0) {
             cast_matrix_values<<<vector_blocks(nonzeros), vector_threads>>>(nonzeros, device_values, lower_values.data());
             check(cudaGetLastError(), "refresh CUDA field matrix precision");
+        } else if (lower && bf16_entries != 0 && device_float_values != nullptr) {
+            cast_matrix_bf16<<<vector_blocks(bf16_entries), vector_threads>>>(bf16_entries, device_float_values,
+                                                                              lower_bf16_values.data());
+            check(cudaGetLastError(), "refresh CUDA bf16 field matrix precision");
         }
     }
 
     int rows;
     // Stored matrix values: a slot-major stencil holds rows * slots, past the int range on large grids.
     std::size_t nonzeros;
+    std::size_t bf16_entries = 0;
     SparseHandle sparse;
     DeviceBuffer<int> offsets;
     DeviceBuffer<int> columns;
     DeviceBuffer<double> values;
     DeviceBuffer<float> lower_values;
+    DeviceBuffer<__nv_bfloat16> lower_bf16_values;
     const double* device_values = nullptr;
+    const float* device_float_values = nullptr;
     std::unique_ptr<Matrix<double>> full;
     std::unique_ptr<Matrix<float>> lower;
     thrust::device_vector<double> b;
@@ -429,12 +455,12 @@ double FieldSolver::solve(const double* rhs, double* solution, unsigned max_iter
 }
 
 double FieldSolver::solve_device(const double* rhs, double* solution, unsigned max_iterations, double tolerance,
-                                 std::size_t* iterations) {
-    return solve_impl(rhs, solution, max_iterations, tolerance, true, iterations);
+                                 std::size_t* iterations, bool zero_guess) {
+    return solve_impl(rhs, solution, max_iterations, tolerance, true, iterations, zero_guess);
 }
 
 double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max_iterations, double tolerance,
-                               bool device, std::size_t* iterations) {
+                               bool device, std::size_t* iterations, bool zero_guess) {
     if (iterations != nullptr)
         *iterations = 0;
     if (!storage_)
@@ -453,15 +479,24 @@ double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max
         const std::size_t bytes = std::size_t(rows) * sizeof(double);
         check(cudaMemcpyAsync(thrust::raw_pointer_cast(b.data()), rhs, bytes, cudaMemcpyDeviceToDevice),
               "copy resident CUDA field RHS");
-        check(cudaMemcpyAsync(thrust::raw_pointer_cast(x.data()), solution, bytes, cudaMemcpyDeviceToDevice),
-              "copy resident CUDA field guess");
+        if (zero_guess)
+            check(cudaMemsetAsync(thrust::raw_pointer_cast(x.data()), 0, bytes), "zero resident CUDA field guess");
+        else
+            check(cudaMemcpyAsync(thrust::raw_pointer_cast(x.data()), solution, bytes, cudaMemcpyDeviceToDevice),
+                  "copy resident CUDA field guess");
     } else if (device) {
         const thrust::device_ptr<const double> device_rhs(rhs), device_solution(solution);
         thrust::copy(device_rhs, device_rhs + rows, b.begin());
-        thrust::copy(device_solution, device_solution + rows, x.begin());
+        if (zero_guess)
+            amgcl::backend::clear(x);
+        else
+            thrust::copy(device_solution, device_solution + rows, x.begin());
     } else {
         thrust::copy(rhs, rhs + rows, b.begin());
-        thrust::copy(solution, solution + rows, x.begin());
+        if (zero_guess)
+            amgcl::backend::clear(x);
+        else
+            thrust::copy(solution, solution + rows, x.begin());
     }
     const DotProduct<double>& dot = storage_->dot;
     const double rhs_norm = dot.norm(b);
@@ -480,15 +515,23 @@ double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max
     const bool scaled = rhs_norm < 2.0 * std::numeric_limits<double>::epsilon();
     if (scaled) {
         amgcl::backend::axpby(1.0 / rhs_norm, b, 0.0, b);
-        amgcl::backend::axpby(1.0 / rhs_norm, x, 0.0, x);
+        if (!zero_guess)
+            amgcl::backend::axpby(1.0 / rhs_norm, x, 0.0, x);
     }
     const double working_norm = scaled ? 1.0 : rhs_norm;
     const double target = tolerance * working_norm;
-    if (asynchronous)
-        residual_async(full, b, x, residual);
-    else
-        amgcl::backend::residual(b, full, x, residual);
-    double residual_norm = dot.norm(residual);
+    double residual_norm = working_norm;
+    if (zero_guess) {
+        check(cudaMemcpyAsync(thrust::raw_pointer_cast(residual.data()), thrust::raw_pointer_cast(b.data()),
+                              std::size_t(rows) * sizeof(double), cudaMemcpyDeviceToDevice),
+              "initialize zero-guess CUDA residual");
+    } else {
+        if (asynchronous)
+            residual_async(full, b, x, residual);
+        else
+            amgcl::backend::residual(b, full, x, residual);
+        residual_norm = dot.norm(residual);
+    }
     std::size_t used = 0;
     if (storage_->lower && max_iterations / 2 != 0 && std::isfinite(residual_norm) && residual_norm > target) {
         // Reserve part of the iteration budget for a full-precision solve if
@@ -529,7 +572,9 @@ double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max
     if (scaled)
         amgcl::backend::axpby(rhs_norm, x, 0.0, x);
     if (device)
-        thrust::copy(x.begin(), x.end(), thrust::device_ptr<double>(solution));
+        check(cudaMemcpyAsync(solution, thrust::raw_pointer_cast(x.data()), std::size_t(rows) * sizeof(double),
+                              cudaMemcpyDeviceToDevice),
+              "copy CUDA field solution");
     else
         thrust::copy(x.begin(), x.end(), solution);
     if (iterations != nullptr)

@@ -32,6 +32,12 @@ struct DeviceStencilPattern {
     // Open-boundary rows with a fully masked response have index -1.
     const int* response_row_index = nullptr;
     int response_rows = 0;
+    // Optional padded storage expansion: compact x is scattered into a padded 3D grid
+    // (zeros outside unknowns, periodic images filled) so implicit rows index
+    // x_padded[row_to_padded[row] + delta[c][s]] without explicit column arrays.
+    int padded_count = 0;
+    const int* padded_to_unknown = nullptr;
+    const int* row_to_padded = nullptr;
 };
 
 // Owns the device solver workspace and any uploaded matrix data.
@@ -51,7 +57,7 @@ class FieldSolver {
     // Uses the supplied initial guess and returns the norm of the true FP64 residual.
     double solve(const double* rhs, double* solution, unsigned max_iterations, double tolerance);
     double solve_device(const double* rhs, double* solution, unsigned max_iterations, double tolerance,
-                        std::size_t* iterations = nullptr);
+                        std::size_t* iterations = nullptr, bool zero_guess = false);
     void multiply_device(const double* input, double* output);
     void update_device_values();
 
@@ -59,6 +65,6 @@ class FieldSolver {
     struct Storage;
     std::unique_ptr<Storage> storage_;
     double solve_impl(const double* rhs, double* solution, unsigned max_iterations, double tolerance, bool device,
-                      std::size_t* iterations = nullptr);
+                      std::size_t* iterations = nullptr, bool zero_guess = false);
 };
 }   // namespace ecsim_cuda
