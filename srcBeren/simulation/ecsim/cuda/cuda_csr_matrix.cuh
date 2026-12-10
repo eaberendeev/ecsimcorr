@@ -97,6 +97,26 @@ class DeviceMatrix {
         return rows_;
     }
 
+    bool extract_inv_diagonal(T* inv_diag) const {
+        if (stencil_.rows != 0) {
+            launch_extract_stencil_inv_diag<T>(stencil_, stencil_values_, response_, response_bf16_, fixed_, inv_diag,
+                                               stream_);
+            return true;
+        }
+        if (fixed_.owner != nullptr) {
+            extract_yee_inv_diag<T><<<spmv_blocks(rows_), spmv_threads, 0, stream_>>>(rows_, fixed_, inv_diag);
+            check(cudaGetLastError(), "extract CUDA compact Maxwell inverse diagonal");
+            return true;
+        }
+        if (csr_offsets_ != nullptr) {
+            extract_csr_inv_diag<T><<<spmv_blocks(rows_), spmv_threads, 0, stream_>>>(rows_, csr_offsets_, csr_columns_,
+                                                                                      csr_values_, inv_diag);
+            check(cudaGetLastError(), "extract CUDA CSR inverse diagonal");
+            return true;
+        }
+        return false;
+    }
+
     void spmv(T alpha, const Vector& x, T beta, Vector& y) const {
         spmv(alpha, thrust::raw_pointer_cast(x.data()), beta, thrust::raw_pointer_cast(y.data()));
     }

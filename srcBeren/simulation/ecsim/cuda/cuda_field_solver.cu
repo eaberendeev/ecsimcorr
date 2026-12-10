@@ -161,10 +161,10 @@ void residual_async(const Matrix<double>& matrix, const thrust::device_vector<do
 }
 
 struct RefinementWorkspace {
-    RefinementWorkspace(int rows, cusparseHandle_t handle, bool batched)
+    RefinementWorkspace(int rows, cusparseHandle_t handle, bool batched, const float* inv_diag)
         : dot(rows), correction_rhs(rows), correction(rows), candidate(rows) {
         if (batched)
-            device_solver = std::make_unique<bicgstab::DeviceIteration<float>>(rows);
+            device_solver = std::make_unique<bicgstab::DeviceIteration<float>>(rows, inv_diag);
         else {
             solver = std::make_unique<Solver<float>>(rows, Solver<float>::params{}, handle, std::cref(dot));
             solver->prm.tol = 1e-2f;
@@ -184,7 +184,7 @@ float refinement_inner_floor(bool bf16_lower) {
         return 1e-2f;
     const char* raw = std::getenv("BEREN_CUDA_REFINEMENT_TOL");
     if (raw == nullptr || raw[0] == '\0')
-        return 1e-5f;
+        return 1e-2f;
     char* end = nullptr;
     const double parsed = std::strtod(raw, &end);
     if (end == raw || *end != '\0' || !std::isfinite(parsed) || parsed <= 0.0)
@@ -394,6 +394,34 @@ struct FieldSolver::Storage {
                                                                               lower_bf16_values.data());
             check(cudaGetLastError(), "refresh CUDA bf16 field matrix precision");
         }
+        jacobi_lower_dirty = true;
+        jacobi_full_dirty = true;
+    }
+
+    const float* ensure_lower_inv_diag() {
+        if (!lower || !envOptions::getenvParsed<bool>("BEREN_CUDA_JACOBI_PRECOND", true))
+            return nullptr;
+        if (inv_diag_lower.capacity() == 0)
+            inv_diag_lower.reserve(rows);
+        if (jacobi_lower_dirty) {
+            if (!lower->extract_inv_diagonal(inv_diag_lower.data()))
+                return nullptr;
+            jacobi_lower_dirty = false;
+        }
+        return inv_diag_lower.data();
+    }
+
+    const double* ensure_full_inv_diag() {
+        if (!full || !envOptions::getenvParsed<bool>("BEREN_CUDA_JACOBI_PRECOND", true))
+            return nullptr;
+        if (inv_diag_full.capacity() == 0)
+            inv_diag_full.reserve(rows);
+        if (jacobi_full_dirty) {
+            if (!full->extract_inv_diagonal(inv_diag_full.data()))
+                return nullptr;
+            jacobi_full_dirty = false;
+        }
+        return inv_diag_full.data();
     }
 
     int rows;
@@ -406,6 +434,10 @@ struct FieldSolver::Storage {
     DeviceBuffer<double> values;
     DeviceBuffer<float> lower_values;
     DeviceBuffer<__nv_bfloat16> lower_bf16_values;
+    DeviceBuffer<float> inv_diag_lower;
+    DeviceBuffer<double> inv_diag_full;
+    bool jacobi_lower_dirty = true;
+    bool jacobi_full_dirty = true;
     const double* device_values = nullptr;
     const float* device_float_values = nullptr;
     std::unique_ptr<Matrix<double>> full;
@@ -554,14 +586,16 @@ double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max
     if (storage_->lower && max_iterations / 2 != 0 && std::isfinite(residual_norm) && residual_norm > target) {
         // Reserve part of the iteration budget for a full-precision solve if
         // FP32 cannot resolve the system.
+        const float* inv_diag = batched ? storage_->ensure_lower_inv_diag() : nullptr;
         if (!storage_->refinement || bool(storage_->refinement->device_solver) != batched)
-            storage_->refinement = std::make_unique<RefinementWorkspace>(rows, sparse, batched);
+            storage_->refinement = std::make_unique<RefinementWorkspace>(rows, sparse, batched, inv_diag);
         used = refine(*storage_->refinement, full, *storage_->lower, dot, b, x, residual, target, max_iterations / 2,
                       residual_norm, asynchronous, storage_->bf16_entries != 0);
     }
     if (batched && std::isfinite(residual_norm) && residual_norm > target && used < max_iterations) {
+        const double* inv_diag = storage_->ensure_full_inv_diag();
         if (!storage_->device_solver)
-            storage_->device_solver = std::make_unique<bicgstab::DeviceIteration<double>>(rows);
+            storage_->device_solver = std::make_unique<bicgstab::DeviceIteration<double>>(rows, inv_diag);
         const bicgstab::State<double> state = storage_->device_solver->solve(full, thrust::raw_pointer_cast(b.data()),
             thrust::raw_pointer_cast(x.data()), static_cast<unsigned>(max_iterations - used), 0.5 * target);
         used += state.iterations;

@@ -82,16 +82,21 @@ __global__ void initialize(State<T>* state, T tolerance, T* x, unsigned budget, 
 }
 
 template <typename T>
-__global__ void update_direction(int rows, const State<T>* state, const T* r, const T* v, T* p) {
+__global__ void update_direction(int rows, const State<T>* state, const T* r, const T* v, const T* inv_diag, T* p,
+                                 T* p_hat) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= rows || state->status != Status::active)
         return;
+    T value;
     if (state->iterations == 0) {
-        p[row] = r[row];
-        return;
+        value = r[row];
+    } else {
+        const T beta = (state->next_rho / state->rho) * (state->alpha / state->omega);
+        value = r[row] + beta * (p[row] - state->omega * v[row]);
     }
-    const T beta = (state->next_rho / state->rho) * (state->alpha / state->omega);
-    p[row] = r[row] + beta * (p[row] - state->omega * v[row]);
+    p[row] = value;
+    if (inv_diag != nullptr)
+        p_hat[row] = inv_diag[row] * value;
 }
 
 template <typename T>
@@ -111,15 +116,17 @@ __global__ void finish_direction(State<T>* state, const T* sums, int count) {
 }
 
 template <typename T>
-__global__ void advance_alpha(int rows, const State<T>* state, const T* r, const T* p, const T* v, T* s,
-                              DotPartials<T> dots) {
+__global__ void advance_alpha(int rows, const State<T>* state, const T* r, const T* p_step, const T* v,
+                              const T* inv_diag, T* s, T* s_hat, DotPartials<T> dots) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     const bool active = state->status == Status::active;
     T value = 0;
     if (row < rows && active) {
-        state->x[row] += state->alpha * p[row];
+        state->x[row] += state->alpha * p_step[row];
         value = r[row] - state->alpha * v[row];
         s[row] = value;
+        if (inv_diag != nullptr)
+            s_hat[row] = inv_diag[row] * value;
     }
     store_partials(dots, row, rows, value);
 }
@@ -150,12 +157,13 @@ __global__ void finish_omega(State<T>* state, const T* sums, int count) {
 }
 
 template <typename T>
-__global__ void advance_omega(int rows, const State<T>* state, const T* s, const T* t, T* r, DotPartials<T> dots) {
+__global__ void advance_omega(int rows, const State<T>* state, const T* s, const T* s_step, const T* t, T* r,
+                              DotPartials<T> dots) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     const bool active = state->status == Status::active;
     T value = 0;
     if (row < rows && active) {
-        state->x[row] += state->omega * s[row];
+        state->x[row] += state->omega * s_step[row];
         value = s[row] - state->omega * t[row];
         r[row] = value;
     }
@@ -196,12 +204,17 @@ inline void add_graph_node(cudaGraphNode_t* node, cudaGraph_t graph, const cudaG
 template <typename T>
 class DeviceIteration {
    public:
-    explicit DeviceIteration(int rows)
-        : rows_(rows), blocks_(spmv_blocks(rows)), r_(rows), shadow_(rows), p_(rows), v_(rows), s_(rows), t_(rows),
+    explicit DeviceIteration(int rows, const T* inv_diag = nullptr)
+        : rows_(rows), blocks_(spmv_blocks(rows)), inv_diag_(inv_diag), r_(rows), shadow_(rows), p_(rows), v_(rows),
+          s_(rows), t_(rows), p_hat_(inv_diag != nullptr ? rows : 0), s_hat_(inv_diag != nullptr ? rows : 0),
           sums_(2 * std::size_t(blocks_)), state_(1) {
         // The last batch can still issue SpMV after an early exit.
         p_.clear();
         s_.clear();
+        if (inv_diag != nullptr) {
+            p_hat_.clear();
+            s_hat_.clear();
+        }
     }
 
     ~DeviceIteration() {
@@ -348,23 +361,28 @@ class DeviceIteration {
     void iterate(const DeviceMatrix<T>& matrix, cudaStream_t stream) {
         State<T>* state = state_.data();
         T* sums = sums_.data();
-        update_direction<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, r_.data(), v_.data(), p_.data());
-        multiply(matrix, p_.data(), v_.data(), shadow_.data(), nullptr, stream);
+        const T* p_step = inv_diag_ != nullptr ? p_hat_.data() : p_.data();
+        const T* s_step = inv_diag_ != nullptr ? s_hat_.data() : s_.data();
+        update_direction<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, r_.data(), v_.data(), inv_diag_, p_.data(),
+                                                               p_hat_.data());
+        multiply(matrix, p_step, v_.data(), shadow_.data(), nullptr, stream);
         finish_direction<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
-        advance_alpha<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, r_.data(), p_.data(), v_.data(), s_.data(),
-                                                             DotPartials<T>{s_.data(), nullptr, sums});
+        advance_alpha<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, r_.data(), p_step, v_.data(), inv_diag_,
+                                                            s_.data(), s_hat_.data(),
+                                                            DotPartials<T>{s_.data(), nullptr, sums});
         finish_alpha<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
-        multiply(matrix, s_.data(), t_.data(), s_.data(), t_.data(), stream);
+        multiply(matrix, s_step, t_.data(), s_.data(), t_.data(), stream);
         finish_omega<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
-        advance_omega<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, s_.data(), t_.data(), r_.data(),
-                                                             DotPartials<T>{r_.data(), shadow_.data(), sums});
+        advance_omega<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, s_.data(), s_step, t_.data(), r_.data(),
+                                                            DotPartials<T>{r_.data(), shadow_.data(), sums});
         finish_iteration<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
     }
 
     int rows_;
     int blocks_;
+    const T* inv_diag_ = nullptr;
     bool matrix_warmed_ = false;
-    DeviceBuffer<T> r_, shadow_, p_, v_, s_, t_, sums_;
+    DeviceBuffer<T> r_, shadow_, p_, v_, s_, t_, p_hat_, s_hat_, sums_;
     DeviceBuffer<State<T>> state_;
 #if CUDART_VERSION >= 12040
     cudaGraph_t graph_ = nullptr;
