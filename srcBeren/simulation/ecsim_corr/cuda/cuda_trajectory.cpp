@@ -85,7 +85,7 @@ double advance(ParticlesArray& species, const Field3d* electric, const Field3d* 
                     const Vector3I shifted = linear_half_shifted_origin(local, origin);
                     const Stencil3D<2> no = make_linear_stencil_at(local, origin);
                     const Stencil3D<2> sh = make_linear_stencil_at(local, shifted, Vector3R::Constant(0.5));
-                    const Vector3R electric_at_particle = corr_electric_at<Shape2>(*electric, local, no, sh);
+                    const Vector3R electric_at_particle = gather_quadratic_electric(*electric, start_shape, sh);
                     const Vector3R magnetic_at_particle = interpolateB(*magnetic, no, sh);
                     borisPusher::update_vEB(particle, qm, electric_at_particle, magnetic_at_particle, dt);
                     predictor_power +=
@@ -95,9 +95,13 @@ double advance(ParticlesArray& species, const Field3d* electric, const Field3d* 
                 visit_current_path<Shape2>(start_shape, start, particle, domain, policy, collect);
             }
         }
-        if (!device_current)
-            device_current = std::make_unique<TrajectoryCurrent>(domain.size(), strides, scale, current.data().data(),
-                                                                 current.size());
+        if (!device_current) {
+            const Vector3I periods(policy.periodic[0] ? domain.num_cells(0) : 0,
+                                   policy.periodic[1] ? domain.num_cells(1) : 0,
+                                   policy.periodic[2] ? domain.num_cells(2) : 0);
+            device_current = std::make_unique<TrajectoryCurrent>(domain.size(), strides, periods, scale,
+                                                                 current.data().data(), current.size());
+        }
         // One upload and one launch per batch: a per-thread transfer would
         // synchronize the device once per OpenMP thread.
         batch_segments.clear();

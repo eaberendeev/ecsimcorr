@@ -152,7 +152,10 @@ SecondaryEmissionModel secondary_emission_from_config(Face face, const nlohmann:
                                      "\"vaughan\"/\"threshold\" with an energy gate or yield < 1");
         }
     }
-    return SecondaryEmissionModel(face, product, rules);
+    const std::string position = params.value("position", std::string("reflected"));
+    if (position != "reflected" && position != "wall")
+        throw std::runtime_error("\"second_emission\": \"position\" must be \"reflected\" or \"wall\"");
+    return SecondaryEmissionModel(face, product, rules, position == "wall");
 }
 
 void add_boundary_condition(std::vector<std::unique_ptr<FieldBoundaryCondition>>& conditions_,
@@ -224,9 +227,11 @@ Rename it to "second_emission" and use the new format, e.g.:
             profile = Er0Profile::Cosine;
         } else if (profile_name == "plateau") {
             profile = Er0Profile::Plateau;
+        } else if (profile_name == "reversed") {
+            profile = Er0Profile::Reversed;
         } else {
             throw std::runtime_error("\"er0\": unsupported \"profile\": \"" + profile_name +
-                                     "\" (supported values: \"step\", \"cosine\", \"plateau\")");
+                                     "\" (supported values: \"step\", \"cosine\", \"plateau\", \"reversed\")");
         }
         const double inner_radius = params.value("inner_radius", 5.0);
         // Для косинусного профиля r0 — центр кольца; по умолчанию совпадает с inner_radius.
@@ -251,6 +256,9 @@ Rename it to "second_emission" and use the new format, e.g.:
         }
         if (profile == Er0Profile::Plateau && r0 < width) {
             throw std::runtime_error("\"er0\" plateau profile requires r0 >= width");
+        }
+        if (profile == Er0Profile::Reversed && r0 < width) {
+            throw std::runtime_error("\"er0\" reversed profile requires r0 >= width");
         }
         const std::string mode = params.value("mode", "overwrite");
         if (mode != "overwrite" && mode != "solv") {

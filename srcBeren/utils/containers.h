@@ -486,7 +486,8 @@ class Field3dBase {
     friend Field3dBase operator*(const Operator& A, const Field3dBase& field) {
         RECORD_TIMER;
         int rows = A.rows();
-        Field3dBase res(field.sizes(), field.nd());
+        // A rectangular operator, like a restriction, gives a flat result.
+        Field3dBase res = rows == field.capacity() ? Field3dBase(field.sizes(), field.nd()) : Field3dBase(rows);
 #pragma omp parallel for schedule(dynamic, 16 * 1024)
         for (int row = 0; row < rows; ++row) {
             double res_row = 0.0;

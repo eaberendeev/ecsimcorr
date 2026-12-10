@@ -113,36 +113,36 @@ inline Vector3R interpolateB(const GridNodeView<const Field3d>& field, const Ste
             gather_linear_component<2>(field, sh, sh, no)};
 }
 
-// With quadratic nodal charge, the short-path Esirkepov current has linear
-// half-shifted weights along each component and quadratic weights across it.
-template <int Component>
+template <int component>
 inline double gather_quadratic_electric_component(const GridNodeView<const Field3d>& field,
-                                                  const Stencil3D<3>& nodal, const Stencil3D<2>& shifted) {
-    constexpr Axis along = static_cast<Axis>(Component);
-    constexpr Axis across_a = static_cast<Axis>((Component + 1) % 3);
-    constexpr Axis across_b = static_cast<Axis>((Component + 2) % 3);
-    Vector3I node = nodal.origin;
+                                                  const Stencil3D<4>& quadratic, const Stencil3D<2>& sh) {
+    constexpr int nx = component == 0 ? 2 : 3;
+    constexpr int ny = component == 1 ? 2 : 3;
+    constexpr int nz = component == 2 ? 2 : 3;
+    const int i = sh.origin.x();
+    const int j = sh.origin.y();
+    const int k = sh.origin.z();
     double result = 0.0;
-    for (int i = 0; i < 2; ++i) {
-        node[along] = shifted.node(i, along);
+    for (int x = 0; x < nx; ++x) {
         double plane = 0.0;
-        for (int j = 0; j < 3; ++j) {
-            node[across_a] = nodal.node(j, across_a);
+        for (int y = 0; y < ny; ++y) {
             double row = 0.0;
-            for (int k = 0; k < 3; ++k) {
-                node[across_b] = nodal.node(k, across_b);
-                row += nodal(k, across_b) * field(node.x(), node.y(), node.z(), Component);
-            }
-            plane += nodal(j, across_a) * row;
+            for (int z = 0; z < nz; ++z)
+                row += quadratic_electric_weight<component == 2>(quadratic, sh, Axis::Z, z) *
+                       field(i + x, j + y, k + z, component);
+            plane += quadratic_electric_weight<component == 1>(quadratic, sh, Axis::Y, y) * row;
         }
-        result += shifted(i, along) * plane;
+        result += quadratic_electric_weight<component == 0>(quadratic, sh, Axis::X, x) * plane;
     }
     return result;
 }
 
-inline Vector3R gather_quadratic_electric(const GridNodeView<const Field3d>& field, const Stencil3D<3>& nodal,
-                                         const Stencil3D<2>& shifted) {
-    return {gather_quadratic_electric_component<0>(field, nodal, shifted),
-            gather_quadratic_electric_component<1>(field, nodal, shifted),
-            gather_quadratic_electric_component<2>(field, nodal, shifted)};
+// quadratic is the deposition stencil of the point (origin one node below its cell).
+inline Vector3R gather_quadratic_electric(const GridNodeView<const Field3d>& field, const Stencil3D<4>& quadratic,
+                                          const Stencil3D<2>& sh) {
+    for ([[maybe_unused]] Axis axis : {Axis::X, Axis::Y, Axis::Z})
+        assert(sh.origin[axis] - quadratic.origin[axis] == 0 || sh.origin[axis] - quadratic.origin[axis] == 1);
+    return {gather_quadratic_electric_component<0>(field, quadratic, sh),
+            gather_quadratic_electric_component<1>(field, quadratic, sh),
+            gather_quadratic_electric_component<2>(field, quadratic, sh)};
 }

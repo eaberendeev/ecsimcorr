@@ -15,8 +15,8 @@ struct CurrentSegment {
 
 class TrajectoryCurrent {
    public:
-    TrajectoryCurrent(const Vector3I& size, const Vector3I& strides, const Vector3R& scale, const double* current,
-                      std::size_t count);
+    TrajectoryCurrent(const Vector3I& size, const Vector3I& strides, const Vector3I& periods, const Vector3R& scale,
+                      const double* current, std::size_t count);
     ~TrajectoryCurrent();
     TrajectoryCurrent(const TrajectoryCurrent&) = delete;
     TrajectoryCurrent& operator=(const TrajectoryCurrent&) = delete;
@@ -27,6 +27,7 @@ class TrajectoryCurrent {
    private:
     Vector3I size_;
     Vector3I strides_;
+    Vector3I periods_;
     Vector3R scale_;
     std::size_t count_;
     double* current_ = nullptr;

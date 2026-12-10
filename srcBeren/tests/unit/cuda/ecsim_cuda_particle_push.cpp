@@ -121,7 +121,8 @@ void compatible_push_matches_corr_force(std::size_t count) {
             const Stencil3D<2> no = make_linear_stencil_at(local, origin);
             const Stencil3D<2> sh =
                 make_linear_stencil_at(local, linear_half_shifted_origin(local, origin), Vector3R::Constant(0.5));
-            const Vector3R electric = corr_electric_at<Shape2>(setup.electric, local, no, sh);
+            const Vector3R electric =
+                gather_quadratic_electric(setup.electric, make_stencil_at<Shape2, 4>(local, deposition_origin(origin)), sh);
             const Vector3R start = particle.velocity;
             borisPusher::update_vEB(particle, qm, electric, interpolateB(setup.magnetic, no, sh), dt);
             reference_power += 0.5 * reference.mpw() * reference.charge() * (start + particle.velocity).dot(electric);

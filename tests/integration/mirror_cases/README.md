@@ -26,9 +26,10 @@ The step is limited by the one-cell move of the 5 keV tail electrons;
 
 The leak over the second half (0.35 % in earlier runs at dt 0.5 to 5) is not scattering:
 these are slow electrons of the cone still on their way out.
-All schemes push with Boris, which keeps the magnetic moment and the mirror
-force at any `Omega_e dt` (it gets the gyrophase and the orbit radius wrong),
-so the case checks the coupling of the push to the field solve and the open
-walls rather than distinguishing the schemes. The
-self-consistent magnetization (diamagnetism) is not tested here: the plasma is
-a test population.
+All schemes push the same Boris orbits here, and at this field gradient
+Boris keeps the magnetic moment well enough at `Omega_e dt` up to 11 (it gets
+the gyrophase and the orbit radius wrong; in general it does not conserve the
+moment at large `Omega_e dt` in a nonuniform field). The plasma is a test
+population with no field of its own, so the predictor variants cannot differ:
+the case checks the push, the mirror field and the open walls, not the
+predictor, and it does not test the self-consistent magnetization.
