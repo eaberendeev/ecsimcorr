@@ -57,17 +57,28 @@ void measure_field_energy_and_conservation(Diagnostics& diagnostic, const Energy
                                            const IndexRange& irange, double dt, double kineticEnergy,
                                            double kineticEnergyNew, double totalLostEnergy, double totalInjectEnergy,
                                            double external_field_power, double dampingEnergy,
-                                           double filtered_current_power, double wall_transfer) {
+                                           double filtered_current_power, double wall_transfer,
+                                           const DeviceFieldEnergies* device_energies) {
     RECORD_TIMER;
     diagnostic.addValue("totalLostEnergy", totalLostEnergy);
     diagnostic.addValue("energyDamping", dampingEnergy);
-    // In code units, field energy is 1/2 sum_active |F|^2; irange excludes ghost copies.
-    diagnostic.addValue("energyFieldE", 0.5 * dot_product_sum(fields.En, fields.En, irange));
-    diagnostic.addValue("energyFieldB", 0.5 * dot_product_sum(fields.Bn, fields.Bn, irange));
-    const Field3d total_magnetic = fields.Bn + fields.B_prescribed;
-    diagnostic.addValue("energyFieldBFull", 0.5 * dot_product_sum(total_magnetic, total_magnetic, irange));
-    double energyFieldEold = 0.5 * dot_product_sum(fields.E, fields.E, irange);
-    double energyFieldBold = 0.5 * dot_product_sum(fields.B, fields.B, irange);
+    double energyFieldEold = 0.0;
+    double energyFieldBold = 0.0;
+    if (device_energies != nullptr) {
+        diagnostic.addValue("energyFieldE", device_energies->energy_e);
+        diagnostic.addValue("energyFieldB", device_energies->energy_b);
+        diagnostic.addValue("energyFieldBFull", device_energies->energy_b_full);
+        energyFieldEold = device_energies->energy_e_old;
+        energyFieldBold = device_energies->energy_b_old;
+    } else {
+        // In code units, field energy is 1/2 sum_active |F|^2; irange excludes ghost copies.
+        diagnostic.addValue("energyFieldE", 0.5 * dot_product_sum(fields.En, fields.En, irange));
+        diagnostic.addValue("energyFieldB", 0.5 * dot_product_sum(fields.Bn, fields.Bn, irange));
+        const Field3d total_magnetic = fields.Bn + fields.B_prescribed;
+        diagnostic.addValue("energyFieldBFull", 0.5 * dot_product_sum(total_magnetic, total_magnetic, irange));
+        energyFieldEold = 0.5 * dot_product_sum(fields.E, fields.E, irange);
+        energyFieldBold = 0.5 * dot_product_sum(fields.B, fields.B, irange);
+    }
 
     double energyFieldDifference =
         diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] - energyFieldBold - energyFieldEold;
@@ -127,9 +138,9 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
 void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const EnergyFields& fields,
                          const IndexRange& irange, double dt, double damping_energy, double filtered_current_power,
                          double birth_field_energy, double wall_transfer,
-                         const std::map<std::string, ParticleMoments>* moments) {
+                         const std::map<std::string, ParticleMoments>* moments,
+                         const DeviceFieldEnergies* device_energies) {
     RECORD_TIMER;
-    const Field3d fieldEn12 = 0.5 * (fields.E + fields.En);
     double kineticEnergy = 0;
     double kineticEnergyNew = 0;
     double external_field_power = 0;
@@ -138,20 +149,30 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
 
     collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy, moments);
 
-    for (const Species::value_type& kv : species) {
-        const ParticlesArray& sp = *kv.second;
-        external_field_power += dot_product_sum(fields.E_external, sp.currentOnGrid, irange);
-        particle_current_power += dot_product_sum(fieldEn12, sp.currentOnGrid, irange);
+    if (device_energies != nullptr) {
+        external_field_power = device_energies->external_power;
+        particle_current_power = device_energies->current_power;
+    } else {
+        const Field3d fieldEn12 = 0.5 * (fields.E + fields.En);
+        for (const Species::value_type& kv : species) {
+            const ParticlesArray& sp = *kv.second;
+            external_field_power += dot_product_sum(fields.E_external, sp.currentOnGrid, irange);
+            particle_current_power += dot_product_sum(fieldEn12, sp.currentOnGrid, irange);
+        }
     }
 
     diagnostic.addValue("energyBirthField", birth_field_energy);
     measure_field_energy_and_conservation(diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew,
                                           totalLostEnergy, diagnostic.values["totalInjectEnergy"] + birth_field_energy,
-                                          external_field_power, damping_energy, filtered_current_power, wall_transfer);
+                                          external_field_power, damping_energy, filtered_current_power, wall_transfer,
+                                          device_energies);
 
-    double energyFieldDifference = diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] -
-                                   0.5 * dot_product_sum(fields.E, fields.E, irange) -
-                                   0.5 * dot_product_sum(fields.B, fields.B, irange);
+    const double old_field_energy = device_energies != nullptr
+                                        ? device_energies->energy_e_old + device_energies->energy_b_old
+                                        : 0.5 * dot_product_sum(fields.E, fields.E, irange) +
+                                              0.5 * dot_product_sum(fields.B, fields.B, irange);
+    const double energyFieldDifference =
+        diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] - old_field_energy;
 
     diagnostic.addValue("deltaKinetic", kineticEnergyNew - kineticEnergy);
     diagnostic.addValue("deltaField", energyFieldDifference);

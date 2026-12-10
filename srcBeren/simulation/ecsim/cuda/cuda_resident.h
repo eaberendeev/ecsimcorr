@@ -26,6 +26,18 @@ struct ResidentGrid {
     Vector3R cylinder_center;
     double cylinder_radius;
     bool use_cylinder;
+    Vector3I active_start;
+    Vector3I active_end;
+};
+
+struct ResidentFieldEnergies {
+    double energy_e_old;
+    double energy_b_old;
+    double energy_e;
+    double energy_b;
+    double energy_b_full;
+    double external_power;
+    double current_power;
 };
 
 struct HostCsr {
@@ -133,6 +145,11 @@ class ResidentState {
     void download_energy_response(double* field);
     void download_particles(int species, ResidentParticle* particles) const;
     void download_current(int species, double* current);
+    // Download only the requested 2D storage planes (axis, storage index) of E, B and each
+    // non-null species current directly into their positions in the host Field3d buffers.
+    void download_field_planes(const std::vector<int>& axes, const std::vector<int>& positions, double* electric,
+                               double* magnetic, const std::vector<double*>& species_currents);
+    ResidentFieldEnergies field_energies() const;
     // Diagnostic deposits on the device, without the particle snapshot: the quadratic charge density
     // q mpw S (one value per storage node, no boundary condition) and the six raw second moments
     // m mpw v_a v_b in cylindrical components about `center` (six values per node), complete on
