@@ -10,6 +10,7 @@
 #include <amgcl/solver/bicgstab.hpp>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -178,13 +179,27 @@ struct RefinementWorkspace {
     thrust::device_vector<double> candidate;
 };
 
+float refinement_inner_floor(bool bf16_lower) {
+    if (bf16_lower)
+        return 1e-2f;
+    const char* raw = std::getenv("BEREN_CUDA_REFINEMENT_TOL");
+    if (raw == nullptr || raw[0] == '\0')
+        return 1e-5f;
+    char* end = nullptr;
+    const double parsed = std::strtod(raw, &end);
+    if (end == raw || *end != '\0' || !std::isfinite(parsed) || parsed <= 0.0)
+        throw std::invalid_argument(std::string("Environment variable BEREN_CUDA_REFINEMENT_TOL must be positive, got \"") +
+                                    raw + "\"");
+    return static_cast<float>(parsed);
+}
+
 std::size_t refine(RefinementWorkspace& workspace, const Matrix<double>& full, const Matrix<float>& lower,
                    const DotProduct<double>& dot, const thrust::device_vector<double>& rhs, thrust::device_vector<double>& x,
                    thrust::device_vector<double>& residual, double target, std::size_t budget, double& residual_norm,
                    bool asynchronous, bool bf16_lower) {
     std::size_t used = 0;
     const int rows = static_cast<int>(rhs.size());
-    const float inner_floor = bf16_lower ? 1e-2f : envOptions::getenvParsed<float>("BEREN_CUDA_REFINEMENT_TOL", 1e-5f);
+    const float inner_floor = refinement_inner_floor(bf16_lower);
     while (used < budget && residual_norm > target) {
         const double previous_norm = residual_norm;
         if (asynchronous) {

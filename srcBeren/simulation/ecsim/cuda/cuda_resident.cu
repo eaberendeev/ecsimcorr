@@ -67,9 +67,6 @@ constexpr int brick_nodes = brick_side * brick_side * brick_depth;
 // One block assembles the response of one cell; its warps take 32-particle chunks.
 constexpr int response_warps = 4;
 constexpr int response_threads = response_warps * warp_size;
-// Cells with at most this many particles skip the shared cell block: each octant
-// writes its products straight to the predictor.
-constexpr int sparse_cell_population = 32;
 constexpr int total_slots = 64;
 static_assert(response_nodes * mma_particles == warp_size && 2 * path_nodes * mma_particles == warp_size);
 
