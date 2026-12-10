@@ -149,11 +149,21 @@ void open_cylinder_with_coils_and_injection() {
     compare_runs(cylinder_settings(), nlohmann::json::array({electrons, thermal_species("Ions", 1, 20, 0.1, column)}),
                  8, "open cylinder");
 }
+
+void open_cylinder_with_er0_plate() {
+    nlohmann::json cfg = cylinder_settings();
+    cfg["Boundary_conditions"] = nlohmann::json::parse(R"([{"open":[{"face":"CYLINDER"},{"face":"ZMAX"}]},
+        {"er0":{"face":"ZMIN","profile":"cosine","r0":1.25,"width":1.0,"potential_drop":0.1,"mode":"solv"}}])");
+    const nlohmann::json column = {{"type", "cylinder_z"}, {"center", {3, 3, 2}}, {"radius", 2.4}, {"half_length", 2}};
+    compare_runs(cfg, nlohmann::json::array({thermal_species("Electrons", -1, 1, 0.2, column)}), 6,
+                 "open cylinder er0");
+}
 }   // namespace
 
 int main() {
     return check::run([] {
         periodic_plasma();
         open_cylinder_with_coils_and_injection();
+        open_cylinder_with_er0_plate();
     });
 }

@@ -50,7 +50,11 @@ NumCellsZ = 5                 # number of cells in Z (thin = 2D-like)
 #                 "mean": [0.0, 0.0, 0.0]}},                     # kT per component (keV), mean = drift velocity in code units
 #     {"species": "Ions2", "yield": 0.5,
 #      "energy": {"type": "fraction", "fraction": 0.5}}          # 0..1 of incident kinetic energy
-# ]}}
+# ], "position": "wall"}}
+# "position": "reflected" (default) starts a secondary at the mirror image of
+# the exit point; "wall" starts it where the incident particle crossed the
+# face. In ECSIM-Corr wall-born secondaries add their birth current to E of the
+# step that emits them, so div E includes them (space-charge limited emission).
 #   yield = mean secondaries per physical incident particle. Forms:
 #     {"species": "Electrons", "yield": 0.1, ...}                          # constant
 #     {"species": "Electrons", "yield": {"type": "threshold", "yield": 2.0,
@@ -63,6 +67,9 @@ NumCellsZ = 5                 # number of cells in Z (thin = 2D-like)
 # Er0 — radial electric field ring at Z boundary:
 # {"er0": {"face": "ZMIN", "inner_radius": 5.0, "width": 2.0,
 #          "potential_drop": 0.1 / MC2}}
+# "profile": "step" (default) | "cosine" (ring at r0) | "plateau" (flat Er on
+# [width, r0]) | "reversed" (two opposite rings meeting at r0); "mode": "solv"
+# makes the plate values Dirichlet rows of the field solve.
 
 # Electron reflection — reflect electrons at Z within radius R
 # if z-kinetic energy below threshold (replaces open for that face):

@@ -2663,9 +2663,9 @@ struct ResidentState::Storage {
         check(cudaGetLastError(), "resident CUDA corrector pass");
     }
 
-    // SimulationEcsimCorr::refine_quadratic_point_predictor: the residual of the predictor at E'
-    // with the compatible point current, dt/2 (Jp - Jc) + L E', is solved with the predictor
-    // matrix (zero initial guess) and added to E'.
+    // SimulationEcsimCorr::quadratic_point_residual: residual of
+    // (I-M) E' = E^n + dt/2 (curl B - J_q) on the unknowns, solved with the
+    // predictor matrix (zero initial guess) and added to E'.
     void quadratic_point_predictor(std::size_t* iterations) {
         const unsigned storage_blocks = blocks(field_count), field_blocks = blocks(unknown_count);
         trial_total.reserve(field_count);
@@ -2687,13 +2687,14 @@ struct ResidentState::Storage {
                     sp.view(), sp.offsets.data(), grid, dt * sp.charge_to_mass, sp.macro_charge, combined_e.data(),
                     combined_b.data(), storage_owner.data(), current_scale.data(), trial_total.data());
         }
-        restrict_field<<<field_blocks, threads>>>(unknown_count, owner.data(), combined_e.data(), guess.data());
-        response_operator->multiply_device(guess.data(), pass_rhs.data());
-        restrict_combination<<<field_blocks, threads>>>(unknown_count, owner.data(), 0.5 * dt,
-                                                        current_predicted.data(), -0.5 * dt, trial_total.data(),
-                                                        pass_delta.data());
-        combine<<<field_blocks, threads>>>(unknown_count, 1.0, pass_rhs.data(), 1.0, pass_delta.data(),
-                                           pass_rhs.data());
+        build_rhs(trial_total.data(), nullptr, false);
+        restrict_field<<<field_blocks, threads>>>(unknown_count, owner.data(), ep.data(), guess.data());
+        if (corrector)
+            corrector->multiply_device(guess.data(), pass_rhs.data());
+        else
+            apply_periodic_corrector<<<field_blocks, threads>>>(unknown_count, compact_yee, guess.data(),
+                                                                pass_rhs.data());
+        combine<<<field_blocks, threads>>>(unknown_count, 1.0, rhs.data(), -1.0, pass_rhs.data(), pass_rhs.data());
         profile.end();
         profile.begin(ResidentStage::quadratic_solve);
         pass_delta.clear();

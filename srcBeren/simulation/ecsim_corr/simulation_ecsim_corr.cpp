@@ -107,7 +107,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
             if (pushed)
             coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
         else
-            fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
+            fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid,
                                              result.predictor_power, policy);
         sp.currentOnGrid *= 0.5;
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
@@ -129,7 +129,7 @@ void SimulationEcsimCorr::deposit_trial_current() {
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
         const ParticlesArray& sp = kv.second.get();
         trial_current_ = sp.currentOnGrid;
-        trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, 0.5 * dt_, trial_current_,
+        trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, trial_current_,
                                          bc_handler.path_policy(sp, domain));
         trial_current_ *= 0.5;
         bc_handler.apply_to_fields(trial_current_, FieldType::CURRENT, domain);
@@ -137,91 +137,21 @@ void SimulationEcsimCorr::deposit_trial_current() {
     }
 }
 
-namespace {
-void deposit_compatible_point_current(const ParticlesArray& species,
-                                      const Field3d& electric, const Field3d& magnetic,
-                                      double dt, Field3d& current) {
-    const Domain& domain = species.get_domain();
-    const GridNodeView<const Field3d> e(electric);
-    const GridNodeView<const Field3d> magnetic_view(magnetic);
-    const Array3D<std::vector<Particle>>& midpoint = species.cells();
-    const double weight = species.charge() * species.mpw();
-    const double qm = species.charge() / species.mass();
-#pragma omp parallel for schedule(dynamic, 64)
-    for (int bin = 0; bin < midpoint.capacity(); ++bin) {
-        const std::vector<Particle>& particles = midpoint(bin);
-        if (particles.empty())
-            continue;
-        const Vector3I cell = checked_floor_index(domain.to_cell_coordinates(particles.front().coord));
-        const Vector3I origin = deposition_origin(cell);
-        CurrentBuffer<4> buffer;
-        buffer.zero();
-        for (const Particle& first : particles) {
-            const Vector3R coord = domain.to_cell_coordinates(first.coord);
-            const Stencil3D<2> no = make_linear_stencil_at(coord, cell);
-            const Stencil3D<2> sh = make_linear_stencil_at(
-                coord, linear_half_shifted_origin(coord, cell), Vector3R::Constant(0.5));
-            const Stencil3D<3> quadratic = make_point_stencil<ShapeType::Quadratic>(coord);
-            Particle last = first;
-            borisPusher::update_vEB(last, qm, gather_quadratic_electric(e, quadratic, sh),
-                                    interpolateB(magnetic_view, no, sh), dt);
-            const Vector3R value = (0.5 * weight) * (first.velocity + last.velocity);
-            for (int d = 0; d < 3; ++d) {
-                const Axis along = static_cast<Axis>(d);
-                const Axis a = static_cast<Axis>((d + 1) % 3);
-                const Axis b = static_cast<Axis>((d + 2) % 3);
-                Vector3I index;
-                for (int i = 0; i < 2; ++i) {
-                    index[along] = sh.node(i, along) - origin[along];
-                    for (int j = 0; j < 3; ++j) {
-                        index[a] = quadratic.node(j, a) - origin[a];
-                        for (int k = 0; k < 3; ++k) {
-                            index[b] = quadratic.node(k, b) - origin[b];
-                            buffer(index.x(), index.y(), index.z(), d) +=
-                                value[d] * sh(i, along) * quadratic(j, a) * quadratic(k, b);
-                        }
-                    }
-                }
-            }
-        }
-        flush_current_buffer(current, buffer, to_storage_index(origin));
-    }
-}
-}
-
-// The quadratic response is evaluated as a current on the midpoint particles.
-// The predictor matrix containing the linear response is reused as the
-// preconditioner for a single correction. The trajectory current is untouched.
-void SimulationEcsimCorr::refine_quadratic_point_predictor(const Operator& matrix, bool check) {
+// Residual of (I-M) E' = E^n + dt/2 (curl B - J_q) on the unknowns, with J_q the
+// trial point current at E'+E_external and the predictor's Dirichlet rows and
+// fixed components. It includes what the linear solve and the walls left in E'.
+Field3d SimulationEcsimCorr::quadratic_point_residual() {
     RECORD_TIMER;
     const double dt = dt_;
-    const std::function<Field3d()> residual_at_predictor = [&]() -> Field3d {
-        const Field3d electric = fieldEp + fieldE_external;
-        Field3d current = Field3d::Zero(domain.size(), 3);
-        for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
-            deposit_compatible_point_current(entry.second.get(), electric, fieldBFull, dt, current);
-        bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
-        return 0.5 * dt * field_system.restrict(fieldJp - current) +
-               field_system.L * field_system.restrict(electric);
-    };
-    const Field3d rhs = residual_at_predictor();
-    const double before = rhs.norm();
-    if (before == 0)
-        return;
-    Field3d zero = rhs;
-    zero.setZero();
-    Field3d update = zero;
-    const double error = solve_linear_system<BicgstabSolver<Field3d>>(matrix, rhs, update, zero, response_tolerance_);
-    Field3d correction(domain.size(), 3);
-    field_system.prolong(update, correction);
-    fieldEp += correction;
-    bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
-    LOG_STEP("  quadratic predictor: initial residual=" << before << " solver error=" << error << "\n");
-    if (check) {
-        const Field3d after = residual_at_predictor() - matrix * update;
-        LOG_STEP("  quadratic predictor check: |new residual|=" << after.norm()
-                 << " relative=" << after.norm() / before << "\n");
-    }
+    const Field3d electric = smoothed_field(fieldEp) + fieldE_external;
+    Field3d current(domain.size(), 3);
+    current.setZero();
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+        deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt, current);
+    bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+    smoothing_.apply_storage(current);
+    Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
+    return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);
 }
 
 // Particles are pushed by the predicted field E', while E^{n+1} follows from
@@ -431,6 +361,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     ChargeContinuityResidual resident_norms{};
     if (resident_step(true, corrector_passes_, check_continuity ? &resident_norms : nullptr, response_tolerance_,
                       &wall_transfer_, quadratic_point_predictor_)) {
+        birth_field_energy_ = 0;
         collect_current(fieldJe);
         if (check_continuity)
             continuity_ = resident_norms;
@@ -448,8 +379,27 @@ void SimulationEcsimCorr::make_step(const int timestep) {
         const Operator& A =
             predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp, response_tolerance_);
         bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
-        if (quadratic_point_predictor_)
-            refine_quadratic_point_predictor(A, timestep == system_config.value("StartTimeStep", 0) + 1);
+        // The predictor current Jp and the response L use the linear shape, while the
+        // particles feel the compatible quadratic-across force. The mismatch acts as a
+        // hyper-resistivity on the transverse field. One quasi-Newton step replaces the
+        // linear point current by the compatible one, with I-M+L as the approximate
+        // derivative; the trajectory current and the scheme's conservation are untouched.
+        if (quadratic_point_predictor_) {
+            const Field3d residual = quadratic_point_residual();
+            if (residual.norm() != 0.0) {
+                Field3d update(field_system.unknowns());
+                update.setZero();
+                const double error = smoothing_.active()
+                                         ? solve_smoothed_predictor(residual, update, response_tolerance_)
+                                         : solve_field(A, residual, update, response_tolerance_);
+                Field3d correction(domain.size(), 3);
+                field_system.prolong(update, correction);
+                fieldEp += correction;
+                bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
+                LOG_STEP("  quadratic predictor: initial residual=" << residual.norm() << " solver error=" << error
+                                                                    << "\n");
+            }
+        }
         for (int pass = 0; pass < corrector_passes_; ++pass) {
             deposit_trial_current();
             refine_predicted_field(A);
@@ -471,12 +421,34 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 
     if (check_continuity) {
         const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
+        // The secondaries are not in charge_after yet; their birth current is not in fieldJe.
         continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
     }
 
     // Secondaries did not contribute to this step's current/response.
     // Make them visible to endpoint diagnostics and the next step.
+    add_wall_birth_field();
     bc_handler.flush_species(species);
+}
+
+// Secondaries born on a wall carry its charge back into the domain: their
+// birth current enters E^{n+1} as an impulse, -dt J_birth, so div E holds
+// their charge in the same step. The change of field energy is a source,
+// like the kinetic energy of the secondaries.
+void SimulationEcsimCorr::add_wall_birth_field() {
+    RECORD_TIMER;
+    birth_field_energy_ = 0;
+    if (!has_wall_births(bc_handler.pending_secondaries()))
+        return;
+    Field3d current(domain.size(), 3);
+    current.setZero();
+    deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current);
+    bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+    const IndexRange irange = bc_handler.active_range(domain.grid);
+    const double energy_before = 0.5 * dot_product_sum(fieldEn, fieldEn, irange);
+    fieldEn -= dt_ * current;
+    bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
+    birth_field_energy_ = 0.5 * dot_product_sum(fieldEn, fieldEn, irange) - energy_before;
 }
 
 void SimulationEcsimCorr::prepare_diagnostic_currents() {
@@ -487,7 +459,7 @@ void SimulationEcsimCorr::prepare_diagnostic_currents() {
 void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     diagnostic.charge_continuity = continuity_;
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
-                        filtered_current_power_, wall_transfer_, resident_moments());
+                        filtered_current_power_, birth_field_energy_, wall_transfer_, resident_moments());
     if (local_correction_)
         diagnostic.addValue("energyLocalWorkResidual", local_work_residual_);
 }

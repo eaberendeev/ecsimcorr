@@ -43,6 +43,13 @@ def analyse(workdir):
     if table.size == 0 or not np.all(np.isfinite(table)):
         return "empty or non-finite energy data"
     time, count = table[:, head.index("Time")], table[:, head.index("ElectronsParticles")]
+    # A run that stopped early would pass with the electrons lost so far.
+    interval = next(o["interval"] for o in config["diagnostics"]["outputs"] if o["type"] == "energy_balance")
+    end = config["LastTimestep"] * config["Dt"]
+    if time[-1] < end - interval * config["Dt"] * (1 + 1e-9):
+        return f"run ended at t = {time[-1]:g} before {end:g}"
+    if np.any(np.diff(time) <= 0) or np.any(np.diff(count) > 0):
+        return "time must increase and the electron count must not grow"
     half = np.argmin(np.abs(time - 0.5 * time[-1]))
     escaped = 1 - count[-1] / count[0]
     leak = (count[half] - count[-1]) / count[0]

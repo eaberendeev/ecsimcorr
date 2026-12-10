@@ -43,8 +43,9 @@ void validate_symplectic_config(const nlohmann::json& system) {
         throw std::invalid_argument("symplectic supports InitialFieldE but no prescribed ExternalFieldE");
 
     for (const nlohmann::json& boundary : system.at("Boundary_conditions"))
-        if (boundary.size() != 1 || (!boundary.contains("periodic") && !boundary.contains("open")))
-            throw std::invalid_argument("symplectic supports periodic and absorbing open boundaries");
+        if (boundary.size() != 1 ||
+            (!boundary.contains("periodic") && !boundary.contains("open") && !boundary.contains("er0")))
+            throw std::invalid_argument("symplectic supports periodic, absorbing open and er0 boundaries");
 
     const nlohmann::json config = system.value("Symplectic", nlohmann::json::object());
     for (nlohmann::json::const_iterator it = config.begin(); it != config.end(); ++it)

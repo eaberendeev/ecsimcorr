@@ -65,7 +65,11 @@ inline Particle before_push(const Particle& after, const Vector3R& middle, const
     const Vector3I origin = checked_floor_index(u);
     const Stencil3D<2> no = make_linear_stencil_at(u, origin);
     const Stencil3D<2> sh = make_linear_stencil_at(u, linear_half_shifted_origin(u, origin), Vector3R::Constant(0.5));
-    const Vector3R e = corr_electric_at<shape>(predictor, u, no, sh);
+    Vector3R e;
+    if constexpr (shape == Shape2)
+        e = gather_quadratic_electric(predictor, make_stencil_at<Shape2, 4>(u, deposition_origin(origin)), sh);
+    else
+        e = interpolateE(predictor, no, sh);
     const Vector3R b = interpolateB(magnetic, no, sh);
     Particle first = after;
     borisPusher::update_vEB(first, qm, e, b, -dt);

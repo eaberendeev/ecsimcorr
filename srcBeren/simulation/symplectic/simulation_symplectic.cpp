@@ -48,13 +48,16 @@ void copy_periodic_images(Field3d& field, const Grid& grid, const FieldBoundaryC
 }
 
 #ifdef BEREN_ENABLE_CUDA
-// 1 where the wall conditions of `type` keep a vector-field entry.
+// 1 where the wall conditions of `type` keep a free vector-field entry
+// (neither zeroed nor overwritten with a prescribed value such as er0).
 std::vector<unsigned char> field_mask(const Domain& domain, BoundaryConditionHandler& boundaries, FieldType type) {
-    Field3d ones(domain.size(), 3);
+    Field3d ones(domain.size(), 3), zeros(domain.size(), 3);
     ones.data().setOnes();
+    zeros.setZero();
     boundaries.apply_to_fields(ones, type, domain);
+    boundaries.apply_to_fields(zeros, type, domain);
     std::vector<unsigned char> mask(ones.capacity());
-    for (int i = 0; i < ones.capacity(); ++i) mask[i] = ones[i] != 0.0;
+    for (int i = 0; i < ones.capacity(); ++i) mask[i] = ones[i] != zeros[i];
     return mask;
 }
 #endif
@@ -467,10 +470,14 @@ void SimulationSymplectic::apply_curl(const ThreadPartitionedSparseMatrix<double
         bc_handler.apply_to_fields(scratch_, result, domain);
 }
 
+// The wall conditions apply to E itself, not to its increment: er0 writes the
+// prescribed plate values, which must not be added every step.
 void SimulationSymplectic::magnetic_flow(double dt) {
     RECORD_TIMER;
-    apply_curl(maxwell.curlB, magnetic, FieldType::ELECTRIC);
+    spmv(maxwell.curlB, magnetic, scratch_);
     blas::axpby(dt, scratch_, 1.0, electric);
+    if (open_)
+        bc_handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
 }
 
 void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
@@ -529,8 +536,10 @@ void SimulationSymplectic::field_flow() {
 void SimulationSymplectic::restore_kick_field() {
     RECORD_TIMER;
     // From the end state, E - dt/2 curlB B is the E between the two HB.
-    apply_curl(maxwell.curlB, magnetic, FieldType::ELECTRIC);
+    spmv(maxwell.curlB, magnetic, scratch_);
     blas::axpby(1.0, electric, -0.5 * pending_dt_, scratch_);
+    if (open_)
+        bc_handler.apply_to_fields(scratch_, FieldType::ELECTRIC, domain);
     kick_field_ = scratch_;
 }
 

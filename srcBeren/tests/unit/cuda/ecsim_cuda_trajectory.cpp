@@ -95,7 +95,7 @@ void push_matches_production(const Vector3R& position, const Vector3R& velocity)
     reference_current.setZero();
     device_current.setZero();
     double reference_power = 0.0, device_power = 0.0;
-    fused_push_and_deposit<ShapeType::Quadratic>(reference, electric, magnetic, dt, half_dt, reference_current,
+    fused_push_and_deposit<ShapeType::Quadratic>(reference, electric, magnetic, dt, reference_current,
                                                  reference_power, PathPolicy::none());
     ecsim_cuda::push_and_deposit(device, electric, magnetic, dt, half_dt, device_current, device_power,
                                  PathPolicy::none());
