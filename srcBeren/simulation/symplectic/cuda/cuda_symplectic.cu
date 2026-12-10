@@ -45,6 +45,23 @@ __device__ int thread_index() {
     return blockIdx.x * blockDim.x + threadIdx.x;
 }
 
+__device__ int warp_reserve(int* counter, int key) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+    const unsigned active = __activemask();
+    const unsigned peers = __match_any_sync(active, key);
+    const int leader = __ffs(peers) - 1;
+    const int lane = threadIdx.x & 31;
+    int base = 0;
+    if (lane == leader)
+        base = atomicAdd(counter + key, __popc(peers));
+    base = __shfl_sync(peers, base, leader);
+    const unsigned lower = (1u << lane) - 1u;
+    return base + __popc(peers & lower);
+#else
+    return atomicAdd(counter + key, 1);
+#endif
+}
+
 // Positions and velocities of one species, one plane per coordinate.
 struct ParticleView {
     double* data;
@@ -256,6 +273,7 @@ struct Bucket {
     const double* magnetic;   // shared patches
     const double* electric;
     double* current;
+    double (*local_j)[4];
     int origin[3];   // logical node of patch node (0, 0, 0)
 };
 
@@ -270,11 +288,22 @@ __device__ void add_segment(const Bucket& bucket, Lane& lane, int axis, int node
     lane.velocity[b] += rotation * ba;
     if (charge == 0.0)
         return;
+    const double w00 = charge * (1 - fa) * (1 - fb);
+    const double w01 = charge * (1 - fa) * fb;
+    const double w10 = charge * fa * (1 - fb);
+    const double w11 = charge * fa * fb;
+    if (node == bucket_node) {
+        bucket.local_j[axis][0] += w00;
+        bucket.local_j[axis][1] += w01;
+        bucket.local_j[axis][2] += w10;
+        bucket.local_j[axis][3] += w11;
+        return;
+    }
     const int edge = node + axis;
-    atomicAdd(&bucket.current[edge], charge * (1 - fa) * (1 - fb));
-    atomicAdd(&bucket.current[edge + patch_stride(b)], charge * (1 - fa) * fb);
-    atomicAdd(&bucket.current[edge + patch_stride(a)], charge * fa * (1 - fb));
-    atomicAdd(&bucket.current[edge + patch_stride(a) + patch_stride(b)], charge * fa * fb);
+    atomicAdd(&bucket.current[edge], w00);
+    atomicAdd(&bucket.current[edge + patch_stride(b)], w01);
+    atomicAdd(&bucket.current[edge + patch_stride(a)], w10);
+    atomicAdd(&bucket.current[edge + patch_stride(a) + patch_stride(b)], w11);
 }
 
 // Exact flow of H_axis to `coordinate`, as advance_axis in whitney_pic.cpp.
@@ -358,7 +387,7 @@ __device__ bool advance_open_axis(const Bucket& bucket, const PassArguments& arg
 // storage cell, or -1 when a wall removed it.
 __global__ void __launch_bounds__(bucket_threads)
     advance_buckets(ParticleView particles, const int* occupied, const int* cell_begin, const PassArguments args,
-                    double* current, int* keys, DeviceLosses* losses, int* error) {
+                    double* current, int* keys, int* next_counts, DeviceLosses* losses, int* error) {
     const int cell = occupied[blockIdx.x];
     const int begin = cell_begin[cell], end = cell_begin[cell + 1];
     const Mesh& mesh = args.mesh;
@@ -384,9 +413,11 @@ __global__ void __launch_bounds__(bucket_threads)
     }
     __syncthreads();
 
+    double local_j[3][4] = {};
     const Bucket bucket{magnetic,
                         electric,
                         patch_current,
+                        local_j,
                         {storage[0] - GHOST_CELLS - 1, storage[1] - GHOST_CELLS - 1, storage[2] - GHOST_CELLS - 1}};
     const bool near_wall = args.wall_buckets != nullptr && args.wall_buckets[cell] != 0;
     for (int i = begin + threadIdx.x; i < end; i += blockDim.x) {
@@ -423,9 +454,25 @@ __global__ void __launch_bounds__(bucket_threads)
                 atomicExch(error, 2);
         }
         keys[i] = key;
+        if (next_counts != nullptr && key >= 0)
+            warp_reserve(next_counts, key);
         for (int d = 0; d < 3; ++d) {
             particles.at(d, i) = lane.coord[d];
             particles.at(3 + d, i) = lane.velocity[d];
+        }
+    }
+    const int lane_id = threadIdx.x & 31;
+#pragma unroll
+    for (int axis = 0; axis < 3; ++axis) {
+        const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+        const int edge = bucket_node + axis;
+        const int offsets[4] = {0, patch_stride(b), patch_stride(a), patch_stride(a) + patch_stride(b)};
+#pragma unroll
+        for (int c = 0; c < 4; ++c) {
+            double v = local_j[axis][c];
+            for (int d = 16; d > 0; d /= 2) v += __shfl_down_sync(0xffffffffu, v, d);
+            if (lane_id == 0 && v != 0.0)
+                atomicAdd(&patch_current[edge + offsets[c]], v);
         }
     }
     __syncthreads();
@@ -458,7 +505,7 @@ __global__ void particle_keys(ParticleView particles, int count, Mesh mesh, int*
 __global__ void count_keys(int count, const int* keys, int* counts) {
     const int i = thread_index();
     if (i < count && keys[i] >= 0)
-        atomicAdd(&counts[keys[i]], 1);
+        warp_reserve(counts, keys[i]);
 }
 
 __global__ void scatter_particles(ParticleView from, ParticleView to, int count, const int* keys, const int* cell_begin,
@@ -466,7 +513,8 @@ __global__ void scatter_particles(ParticleView from, ParticleView to, int count,
     const int i = thread_index();
     if (i >= count || keys[i] < 0)
         return;
-    const int slot = cell_begin[keys[i]] + atomicAdd(&heads[keys[i]], 1);
+    const int key = keys[i];
+    const int slot = cell_begin[key] + warp_reserve(heads, key);
     for (int plane = 0; plane < 6; ++plane) to.at(plane, slot) = from.at(plane, i);
 }
 
@@ -641,8 +689,11 @@ struct State::Storage {
     DeviceBuffer<int> div_e_offsets, div_e_columns;
     DeviceBuffer<double> div_e_values;
     YeeCurl curl_e, curl_b;
-    DeviceBuffer<int> heads, error, selected;
+    DeviceBuffer<int> heads, next_counts, error, selected;
     DeviceBuffer<unsigned char> scan_temp;
+    std::size_t select_bytes = 0, scan_bytes = 0;
+    ecsim_cuda::PinnedValue<int> host_error, host_count, host_occupied;
+    ecsim_cuda::PinnedValue<DeviceLosses> host_losses_sp, host_losses_born;
     // newborn[i]: the particles of species i injected since its last pass.
     std::vector<DeviceSpecies> species, newborn;
 
@@ -659,36 +710,36 @@ struct State::Storage {
             throw std::runtime_error(std::string(operation) + ": particle outside the field storage");
     }
 
-    // Counting sort of a species by storage cell; drops the particles with key -1.
-    void sort(DeviceSpecies& sp) {
+    void enqueue_sort_from_counts(DeviceSpecies& sp, const int* counts) {
         const int count = sp.count;
-        check(cudaMemset(sp.cell_begin.data(), 0, (cell_count + 1) * sizeof(int)), "clear CUDA cell counts");
-        if (count > 0)
-            count_keys<<<blocks(count), threads>>>(count, sp.keys.data(), sp.cell_begin.data());
-        // The cells with a nonzero count, in storage order.
         const thrust::counting_iterator<int> cells(0);
-        std::size_t select_bytes = 0, bytes = 0;
-        check(cub::DeviceSelect::Flagged(nullptr, select_bytes, cells, sp.cell_begin.data(), sp.occupied.data(),
-                                         selected.data(), cell_count),
-              "size CUDA cell selection");
-        check(cub::DeviceScan::ExclusiveSum(nullptr, bytes, sp.cell_begin.data(), sp.cell_begin.data(), cell_count + 1),
-              "size CUDA cell scan");
-        scan_temp.reserve(std::max(select_bytes, bytes));
-        check(cub::DeviceSelect::Flagged(scan_temp.data(), select_bytes, cells, sp.cell_begin.data(),
-                                         sp.occupied.data(), selected.data(), cell_count),
+        std::size_t sb = select_bytes;
+        std::size_t scb = scan_bytes;
+        check(cub::DeviceSelect::Flagged(scan_temp.data(), sb, cells, counts, sp.occupied.data(), selected.data(),
+                                         cell_count),
               "select CUDA cells");
-        check(cub::DeviceScan::ExclusiveSum(scan_temp.data(), bytes, sp.cell_begin.data(), sp.cell_begin.data(),
-                                            cell_count + 1),
+        check(cub::DeviceScan::ExclusiveSum(scan_temp.data(), scb, counts, sp.cell_begin.data(), cell_count + 1),
               "scan CUDA cells");
         heads.clear();
         if (count > 0)
             scatter_particles<<<blocks(count), threads>>>(view(sp.particles, sp.capacity), view(sp.spare, sp.capacity),
                                                           count, sp.keys.data(), sp.cell_begin.data(), heads.data());
         sp.particles.swap(sp.spare);
-        check(cudaMemcpy(&sp.count, sp.cell_begin.data() + cell_count, sizeof(int), cudaMemcpyDeviceToHost),
-              "download CUDA particle count");
-        selected.download(&sp.occupied_count, 1);
         sp.sorted = true;
+    }
+
+    // Counting sort of a species by storage cell; drops the particles with key -1.
+    void sort(DeviceSpecies& sp) {
+        const int count = sp.count;
+        check(cudaMemsetAsync(sp.cell_begin.data(), 0, (cell_count + 1) * sizeof(int)), "clear CUDA cell counts");
+        if (count > 0)
+            count_keys<<<blocks(count), threads>>>(count, sp.keys.data(), sp.cell_begin.data());
+        enqueue_sort_from_counts(sp, sp.cell_begin.data());
+        host_count.download(sp.cell_begin.data() + cell_count);
+        host_occupied.download(selected.data());
+        check(cudaStreamSynchronize(nullptr), "sync CUDA particle sort");
+        sp.count = host_count.value();
+        sp.occupied_count = host_occupied.value();
     }
 
     void sort_by_position(DeviceSpecies& sp) {
@@ -700,11 +751,11 @@ struct State::Storage {
     }
 
     // Moves the sorted particles of sp by `args`; they keep their slots and get their new keys.
-    void advance(DeviceSpecies& sp, const PassArguments& args) {
+    void advance(DeviceSpecies& sp, const PassArguments& args, int* counts_out) {
         if (sp.occupied_count > 0)
             advance_buckets<<<sp.occupied_count, bucket_threads>>>(
                 view(sp.particles, sp.capacity), sp.occupied.data(), sp.cell_begin.data(), args, deposit.data(),
-                sp.keys.data(), sp.losses.data(), error.data());
+                sp.keys.data(), counts_out, sp.losses.data(), error.data());
     }
 
     // Appends the particles of `from` and their keys to `to`, which has the room.
@@ -765,7 +816,18 @@ State::State(const Input& input, const std::vector<SpeciesInput>& species) : sto
     s.curl_b = ecsim_cuda::yee_curl<-1>(input.mesh.strides, periods, input.mesh.cell_size, s.curl_b_flags.data());
 
     s.heads.reserve(s.cell_count);
+    s.next_counts.reserve(s.cell_count + 1);
     s.selected.reserve(1);
+    {
+        const thrust::counting_iterator<int> cells(0);
+        check(cub::DeviceSelect::Flagged(nullptr, s.select_bytes, cells, s.next_counts.data(), s.heads.data(),
+                                         s.selected.data(), s.cell_count),
+              "size CUDA cell selection");
+        check(cub::DeviceScan::ExclusiveSum(nullptr, s.scan_bytes, s.next_counts.data(), s.next_counts.data(),
+                                            s.cell_count + 1),
+              "size CUDA cell scan");
+        s.scan_temp.reserve(std::max(s.select_bytes, s.scan_bytes));
+    }
     s.kinetic.reserve(3);
     s.field_sums.reserve(1);
     s.error.reserve(1);
@@ -856,26 +918,36 @@ bool State::particle_pass(double kick_dt, const std::vector<Flow>& flows, double
         args.impulse = kick_dt * args.qm;
         args.kinetic_scale = first.kinetic_scale = 0.5 * sp.mpw * sp.mass;
         s.deposit.clear();
-        s.advance(sp, args);
-        if (born.count > 0) {
+        s.next_counts.clear();
+        s.advance(sp, args, s.next_counts.data());
+        const bool has_born = born.count > 0;
+        if (has_born) {
             s.sort_by_position(born);
-            s.advance(born, first);
+            s.advance(born, first, s.next_counts.data());
             Storage::append(sp, born);
         }
         fold_images<<<blocks(s.field_count), threads>>>(s.field_count, s.owner.data(), s.deposit.data());
         apply_current<<<blocks(s.field_count), threads>>>(s.field_count, s.owner.data(), s.electric_mask.data(),
                                                           s.deposit.data(), 1.0 / dt, s.electric.data(),
                                                           sp.current.data());
-        int error = 0;
-        s.error.download(&error, 1);
+        s.enqueue_sort_from_counts(sp, s.next_counts.data());
+        s.host_error.download(s.error.data());
+        s.host_count.download(sp.cell_begin.data() + s.cell_count);
+        s.host_occupied.download(s.selected.data());
+        s.host_losses_sp.download(sp.losses.data());
+        if (has_born)
+            s.host_losses_born.download(born.losses.data());
+        check(cudaStreamSynchronize(nullptr), "sync symplectic CUDA particle pass");
+        const int error = s.host_error.value();
         if (error != 0) {
             valid = error;
             break;
         }
-        s.sort(sp);
-        DeviceLosses losses, born_losses;
-        sp.losses.download(&losses, 1);
-        born.losses.download(&born_losses, 1);
+        sp.count = s.host_count.value();
+        sp.occupied_count = s.host_occupied.value();
+        const DeviceLosses& losses = s.host_losses_sp.value();
+        const DeviceLosses empty_losses{};
+        const DeviceLosses& born_losses = has_born ? s.host_losses_born.value() : empty_losses;
         for (int face = 0; face < face_count; ++face) {
             sp.host_losses.energy[face] = losses.energy[face] + born_losses.energy[face];
             sp.host_losses.count[face] = losses.count[face] + born_losses.count[face];
@@ -892,7 +964,7 @@ void State::field_flow(double dt) {
     const int n = s.field_count;
     const double half = 0.5 * dt;
     add_curl<<<blocks(n), threads>>>(n, s.curl_b, s.electric_mask.data(), s.magnetic.data(), half, s.electric.data());
-    check(cudaMemcpy(s.kick_field.data(), s.electric.data(), n * sizeof(double), cudaMemcpyDeviceToDevice),
+    check(cudaMemcpyAsync(s.kick_field.data(), s.electric.data(), n * sizeof(double), cudaMemcpyDeviceToDevice),
           "copy CUDA kick field");
     add_curl<<<blocks(n), threads>>>(n, s.curl_e, s.magnetic_mask.data(), s.kick_field.data(), -dt, s.magnetic.data());
     add_curl<<<blocks(n), threads>>>(n, s.curl_b, s.electric_mask.data(), s.magnetic.data(), half, s.electric.data());
