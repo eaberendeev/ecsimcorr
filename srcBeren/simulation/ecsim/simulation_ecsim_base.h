@@ -10,6 +10,8 @@
 #include <memory>
 #include <vector>
 
+#include "diagnostics/EnergyMeasurements.h"
+#include "diagnostics/FieldSlices.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "field_smoothing.h"
 #include "field_system.h"
@@ -74,6 +76,8 @@ class SimulationEcsimBase : public Simulation {
                        bool quadratic_predictor = false);
     bool download_resident_energy_response(Field3d& response) const;
     const std::map<std::string, ParticleMoments>* resident_moments() const;
+    const DeviceFieldEnergies* resident_field_energies() const;
+    bool resident_fields_lazy() const;
     double solve_field(const Operator& matrix, const Field3d& rhs, Field3d& solution,
                        double tolerance = SLE_SOLVER_TOLERANCE) const;
     // The predictor with FieldSmoothing, solved by its product.
@@ -105,7 +109,13 @@ class SimulationEcsimBase : public Simulation {
     int resident_species_index(const std::string& name) const;
     const ResidentParticleSnapshots particle_snapshots_;
     std::map<std::string, ParticleMoments> resident_moments_;
+    DeviceFieldEnergies resident_field_energies_{};
+    bool has_resident_field_energies_ = false;
+    bool resident_fields_lazy_ = false;
+    bool resident_fields_current_ = true;
     void synchronize_resident_particles();
+    void synchronize_resident_fields();
+    void synchronize_resident_field_planes(const SliceIndices& planes);
     double solve_predictor(const Field3d& rhs, Field3d& solution, double tolerance);
     // Initialized with the fields; fixed while stepping and reconstructed on restart.
     DampingParameters damping_parameters_;

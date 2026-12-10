@@ -175,6 +175,7 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
                 }
             }
         }
+        const IndexRange active_range = bc_handler.active_range(domain.grid);
         const ecsim_cuda::ResidentGrid grid{ecsim_cuda::vector_field_strides(domain.grid),
                                             domain.size(),
                                             domain.cell_size(),
@@ -185,7 +186,9 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
                                             fieldE.capacity(),
                                             domain.geom.cyl_center,
                                             domain.geom.cyl_radius,
-                                            domain.geom.use_cylinder};
+                                            domain.geom.use_cylinder,
+                                            active_range.start,
+                                            active_range.end};
         std::vector<unsigned char> cylinder_nodes;
         if (domain.geom.use_cylinder) {
             const Vector3I size = domain.size();
@@ -252,8 +255,13 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
         resident_state_ = std::make_shared<ecsim_cuda::ResidentState>(input, input_species);
     }
 
+    const bool lazy_fields =
+        correction && particle_snapshots_ == ResidentParticleSnapshots::OnDemand &&
+        envOptions::getenvParsed<bool>("BEREN_CUDA_LAZY_FIELDS", true);
+    resident_fields_lazy_ = lazy_fields;
     if (damping_parameters_.type != DampingType::None)
-        dampingEnergy_ = resident_state_->apply_damping(fieldE.data().data(), fieldB.data().data());
+        dampingEnergy_ = resident_state_->apply_damping(lazy_fields ? nullptr : fieldE.data().data(),
+                                                        lazy_fields ? nullptr : fieldB.data().data());
     ecsim_cuda::ResidentContinuity norms;
     filtered_current_power_ =
         resident_state_->step(correction, corrector_passes, continuity != nullptr ? &norms : nullptr,
@@ -262,13 +270,19 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
         *continuity = {norms.l2, norms.linf};
     if (wall_work != nullptr)
         *wall_work = resident_state_->wall_work();
-    resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(),
-                                     correction ? nullptr : fieldEp.data().data(),
-                                     correction ? nullptr : fieldJp.data().data());
+    const ecsim_cuda::ResidentFieldEnergies fe = resident_state_->field_energies();
+    resident_field_energies_ = {fe.energy_e_old, fe.energy_b_old,   fe.energy_e,     fe.energy_b,
+                                fe.energy_b_full, fe.external_power, fe.current_power};
+    has_resident_field_energies_ = correction;
+    resident_fields_current_ = !lazy_fields;
+    if (!lazy_fields)
+        resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(),
+                                         correction ? nullptr : fieldEp.data().data(),
+                                         correction ? nullptr : fieldJp.data().data());
     for (int i = 0; i < std::ssize(resident_species_); ++i) {
         ParticlesArray& sp = *resident_species_[i];
         resident_moments_[sp.name()] = {resident_state_->kinetic_components(i), resident_state_->particle_count(i)};
-        if (correction ? !sp.is_neutral() : sp.charge() != 0.0)
+        if (!lazy_fields && (correction ? !sp.is_neutral() : sp.charge() != 0.0))
             resident_state_->download_current(i, sp.currentOnGrid.data().data());
         const ecsim_cuda::ResidentWallEvents events = resident_state_->wall_events(i);
         for (Face face : ALL_FACES) {
@@ -304,8 +318,50 @@ void SimulationEcsimBase::synchronize_resident_particles() {
 #endif
 }
 
+void SimulationEcsimBase::synchronize_resident_fields() {
+#ifdef BEREN_ENABLE_CUDA
+    if (!resident_state_ || resident_fields_current_)
+        return;
+    RECORD_TIMER;
+    resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(), nullptr, nullptr);
+    for (int i = 0; i < std::ssize(resident_species_); ++i) {
+        ParticlesArray& sp = *resident_species_[i];
+        if (!sp.is_neutral())
+            resident_state_->download_current(i, sp.currentOnGrid.data().data());
+    }
+    resident_fields_current_ = true;
+#endif
+}
+
+void SimulationEcsimBase::synchronize_resident_field_planes([[maybe_unused]] const SliceIndices& planes) {
+#ifdef BEREN_ENABLE_CUDA
+    if (!resident_state_ || resident_fields_current_)
+        return;
+    RECORD_TIMER;
+    std::vector<int> axes, positions;
+    for (int axis = 0; axis < 3; ++axis)
+        for (int pos : planes[axis]) {
+            axes.push_back(axis);
+            positions.push_back(pos);
+        }
+    std::vector<double*> currents(resident_species_.size(), nullptr);
+    for (int i = 0; i < std::ssize(resident_species_); ++i)
+        if (!resident_species_[i]->is_neutral())
+            currents[i] = resident_species_[i]->currentOnGrid.data().data();
+    resident_state_->download_field_planes(axes, positions, fieldEn.data().data(), fieldBn.data().data(), currents);
+#endif
+}
+
 const std::map<std::string, ParticleMoments>* SimulationEcsimBase::resident_moments() const {
     return resident_state_ ? &resident_moments_ : nullptr;
+}
+
+const DeviceFieldEnergies* SimulationEcsimBase::resident_field_energies() const {
+    return resident_state_ && has_resident_field_energies_ ? &resident_field_energies_ : nullptr;
+}
+
+bool SimulationEcsimBase::resident_fields_lazy() const {
+    return resident_state_ && resident_fields_lazy_;
 }
 
 bool SimulationEcsimBase::download_resident_energy_response([[maybe_unused]] Field3d& response) const {
@@ -496,6 +552,9 @@ void SimulationEcsimBase::init_fields() {
     resident_state_.reset();
     resident_species_.clear();
     resident_moments_.clear();
+    has_resident_field_energies_ = false;
+    resident_fields_lazy_ = false;
+    resident_fields_current_ = true;
     damping_parameters_ = damping_parameters_from_config(system_config);
     {
         MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
@@ -562,7 +621,8 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
         ParticlesArray& sp = *kv.second;
         if (resident_state_) {
             sp.step_state.begin_step(resident_moments_.at(sp.name()).energy());
-            sp.currentOnGrid.setZero();
+            if (!resident_fields_lazy_)
+                sp.currentOnGrid.setZero();
         } else {
             sp.begin_step();
         }
@@ -586,9 +646,11 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
     }
 
     dampingEnergy_ = uses_resident_cuda() ? 0.0 : damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
-    fieldE = fieldEn;
-    fieldB = fieldBn;
-    fieldJp.setZero();
+    if (!resident_fields_lazy_) {
+        fieldE = fieldEn;
+        fieldB = fieldBn;
+        fieldJp.setZero();
+    }
 }
 
 SimulationEcsimBase::~SimulationEcsimBase() = default;
@@ -607,6 +669,27 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     }
 
     initialize_diagnostic_outputs();
+
+    if (resident_state_ && resident_fields_lazy_ && !resident_fields_current_) {
+        bool need_full_fields = false;
+        bool need_planes = false;
+        SliceIndices planes{};
+        for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
+            if (!out->reads_fields(timestep))
+                continue;
+            const SliceIndices* out_planes = out->read_field_planes(timestep);
+            if (out_planes == nullptr) {
+                need_full_fields = true;
+                break;
+            }
+            include_slice_indices(planes, *out_planes);
+            need_planes = true;
+        }
+        if (need_full_fields)
+            synchronize_resident_fields();
+        else if (need_planes)
+            synchronize_resident_field_planes(planes);
+    }
 
     if (!resident_state_)
         prepare_diagnostic_currents();

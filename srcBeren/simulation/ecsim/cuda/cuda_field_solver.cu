@@ -181,9 +181,10 @@ struct RefinementWorkspace {
 std::size_t refine(RefinementWorkspace& workspace, const Matrix<double>& full, const Matrix<float>& lower,
                    const DotProduct<double>& dot, const thrust::device_vector<double>& rhs, thrust::device_vector<double>& x,
                    thrust::device_vector<double>& residual, double target, std::size_t budget, double& residual_norm,
-                   bool asynchronous) {
+                   bool asynchronous, bool bf16_lower) {
     std::size_t used = 0;
     const int rows = static_cast<int>(rhs.size());
+    const float inner_floor = bf16_lower ? 1e-2f : envOptions::getenvParsed<float>("BEREN_CUDA_REFINEMENT_TOL", 1e-5f);
     while (used < budget && residual_norm > target) {
         const double previous_norm = residual_norm;
         if (asynchronous) {
@@ -198,7 +199,9 @@ std::size_t refine(RefinementWorkspace& workspace, const Matrix<double>& full, c
         }
         std::tuple<std::size_t, float> result;
         if (workspace.device_solver) {
-            const float threshold = asynchronous ? 1e-2f : 1e-2f * workspace.dot.norm(workspace.correction_rhs);
+            const float desired = static_cast<float>(0.25 * target / previous_norm);
+            const float rel_tol = std::clamp(desired, inner_floor, 1e-1f);
+            const float threshold = asynchronous ? rel_tol : rel_tol * workspace.dot.norm(workspace.correction_rhs);
             const bicgstab::State<float> state = workspace.device_solver->solve(lower,
                 thrust::raw_pointer_cast(workspace.correction_rhs.data()),
                 thrust::raw_pointer_cast(workspace.correction.data()), static_cast<unsigned>(budget - used), threshold,
@@ -539,7 +542,7 @@ double FieldSolver::solve_impl(const double* rhs, double* solution, unsigned max
         if (!storage_->refinement || bool(storage_->refinement->device_solver) != batched)
             storage_->refinement = std::make_unique<RefinementWorkspace>(rows, sparse, batched);
         used = refine(*storage_->refinement, full, *storage_->lower, dot, b, x, residual, target, max_iterations / 2,
-                      residual_norm, asynchronous);
+                      residual_norm, asynchronous, storage_->bf16_entries != 0);
     }
     if (batched && std::isfinite(residual_norm) && residual_norm > target && used < max_iterations) {
         if (!storage_->device_solver)

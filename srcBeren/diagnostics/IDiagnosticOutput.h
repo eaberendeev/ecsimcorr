@@ -1,5 +1,7 @@
 #pragma once
 
+#include "diagnostics/FieldSlices.h"
+
 class Diagnostics;
 class DiagnosticMeasurements;
 
@@ -24,6 +26,10 @@ class IDiagnosticOutput {
         return true;
     }
 
+    // When non-null, this output reads fields/currents only on these 2D planes at this step.
+    virtual const SliceIndices* read_field_planes(int) const {
+        return nullptr;
+    }
     // Continuity needs both endpoints of the selected step, before output time.
     virtual bool checks_charge_continuity(int) const {
         return false;

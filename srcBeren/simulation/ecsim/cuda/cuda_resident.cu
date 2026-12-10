@@ -1059,6 +1059,138 @@ __global__ void push_particles(ParticleView particles, ParticleView destination,
         add_push_sums<threads>(sums, push.sums);
 }
 
+// Cell-grouped second half-step: caches the cell's 4^3 electric and 3^3 magnetic
+// patches in shared memory once per cell block, avoiding per-particle global field loads.
+template <bool Commit, bool DirectCurrent>
+__global__ void __launch_bounds__(threads, 4)
+    push_particles_cells(ParticleView particles, ParticleView destination, const int* offsets,
+                         const BEREN_CUDA_GRID_PARAMETER DriftArguments args, PushArguments push, BinGrid bins,
+                         int* keys, int* counts, double* current, int* error) {
+    const int cell = blockIdx.x;
+    const int begin = offsets[cell * support_groups], end = offsets[(cell + 1) * support_groups];
+    if (begin == end)
+        return;
+    const ResidentGrid& grid = args.grid;
+    const int cx = (cell * components / grid.strides[0]) % grid.size[0];
+    const int cy = (cell * components / grid.strides[1]) % grid.size[1];
+    const int cz = (cell * components / grid.strides[2]) % grid.size[2];
+
+    constexpr int e_side = 4;
+    constexpr int e_entries = e_side * e_side * e_side * components;
+    constexpr int b_side = 3;
+    constexpr int b_entries = b_side * b_side * b_side * components;
+    __shared__ double s_electric[e_entries];
+    __shared__ double s_magnetic[b_entries];
+    for (int n = threadIdx.x; n < e_entries; n += threads) {
+        const int node = n / components, comp = n % components;
+        const int gx = cx + node / (e_side * e_side) - 1;
+        const int gy = cy + (node / e_side) % e_side - 1;
+        const int gz = cz + node % e_side - 1;
+        const bool stored =
+            gx >= 0 && gx < grid.size[0] && gy >= 0 && gy < grid.size[1] && gz >= 0 && gz < grid.size[2];
+        s_electric[n] = stored
+                            ? __ldg(push.electric + gx * grid.strides[0] + gy * grid.strides[1] + gz * grid.strides[2] +
+                                    comp)
+                            : 0.0;
+    }
+    if (threadIdx.x < b_entries) {
+        const int node = threadIdx.x / components, comp = threadIdx.x % components;
+        const int gx = cx + node / (b_side * b_side) - 1;
+        const int gy = cy + (node / b_side) % b_side - 1;
+        const int gz = cz + node % b_side - 1;
+        const bool stored =
+            gx >= 0 && gx < grid.size[0] && gy >= 0 && gy < grid.size[1] && gz >= 0 && gz < grid.size[2];
+        s_magnetic[threadIdx.x] =
+            stored ? __ldg(push.magnetic + gx * grid.strides[0] + gy * grid.strides[1] + gz * grid.strides[2] + comp)
+                   : 0.0;
+    }
+    __syncthreads();
+
+    const Vector3I e_strides(e_side * e_side * components, e_side * components, static_cast<int>(components));
+    const Vector3I b_strides(b_side * b_side * components, b_side * components, static_cast<int>(components));
+    constexpr int e_base = ((1 * e_side + 1) * e_side + 1) * components;
+    constexpr int b_base = ((1 * b_side + 1) * b_side + 1) * components;
+
+    PushSums sums{};
+    for (int base = begin; base < end; base += threads) {
+        const int i = base + threadIdx.x;
+        int key = -1;
+        if (i < end) {
+            Vector3R position = particles.position(i);
+            const Vector3R coord = normalized(position, grid);
+            const Vector3I origin = cell_origin(coord);
+            PointStencil stencil_e = linear_stencil(coord, origin, e_strides);
+            stencil_e.base = e_base;
+            PointStencil stencil_b = stencil_e;
+            stencil_b.base = b_base;
+            const Vector3R e =
+                gather_compatible_electric(s_electric, stencil_e, quadratic_across(coord, origin), e_strides);
+            const Vector3R b = gather<true>(s_magnetic, stencil_b, b_strides);
+            const Vector3R velocity = particles.velocity(i);
+            Vector3R next = borisPusher::updated_velocity(velocity, push.dt_qm, e, b);
+            double particle_kinetic = 0.0;
+            if constexpr (Commit) {
+                sums.power += 0.5 * args.macro_charge * (velocity + next).dot(e);
+                particle_kinetic = args.kinetic_scale * next.squaredNorm();
+                sums.kinetic += particle_kinetic;
+            }
+            const Vector3R start = position;
+            const Vector3R end_pos = position + args.drift * next;
+            position = wrap(end_pos, grid, args.periods);
+            if (args.has_walls && !inside_domain(position, grid)) {
+                int face = -1;
+                const WallOutcome outcome = finish_wall_path(position, next, start, end_pos, grid, args.periods,
+                                                             args.transport, args.macro_charge, args.dt, current, error,
+                                                             face, push.wall_current);
+                if constexpr (Commit) {
+                    if (outcome == WallOutcome::reflected) {
+                        next[2] = -next[2];
+                        atomicAdd(&push.totals->reflected[face], 1);
+                        destination.store(i, position, next);
+                        for (int axis = 0; axis < 3; ++axis)
+                            sums.components[axis] += args.kinetic_scale * next[axis] * next[axis];
+                    } else {
+                        if (outcome == WallOutcome::absorbed) {
+                            atomicAdd(&push.totals->lost[face], 1);
+                            atomicAdd(&push.totals->late_lost_energy[face], particle_kinetic);
+                            if (push.wall_current.fields != nullptr) {
+                                const double before = args.kinetic_scale * velocity.squaredNorm();
+                                atomicAdd(&push.totals->lost_predictor_work[face], particle_kinetic - before);
+                                deposit_first_leg_of_lost_particle(start, velocity, args,
+                                                                   push.wall_current.flight(face), error);
+                            }
+                        }
+                        atomicAdd(&push.totals->late_lost, 1);
+                        destination.remove(i);
+                    }
+                }
+            } else {
+                if constexpr (Commit || !DirectCurrent)
+                    destination.store(i, position, next);
+                if constexpr (DirectCurrent)
+                    deposit_complete_path(position - args.drift * next, position, grid, args.periods, args.macro_charge,
+                                          args.dt, current, error);
+                else {
+                    key = path_bin_of(position, next, args, bins);
+                    if (key < 0)
+                        deposit_complete_path(position - args.drift * next, position, grid, args.periods,
+                                              args.macro_charge, args.dt, current, error);
+                }
+                if constexpr (Commit)
+                    for (int axis = 0; axis < 3; ++axis)
+                        sums.components[axis] += args.kinetic_scale * next[axis] * next[axis];
+            }
+            if constexpr (!DirectCurrent)
+                keys[i] = key;
+        }
+        if constexpr (!DirectCurrent)
+            if (key >= 0)
+                warp_reserve(counts, key);
+    }
+    if constexpr (Commit)
+        add_push_sums<threads>(sums, push.sums);
+}
+
 __global__ void order_paths(const int* stored, const int* keys, const int* offsets, int* heads, int* order) {
     const int i = thread_index();
     if (i < *stored && keys[i] >= 0)
@@ -1981,6 +2113,85 @@ __global__ void expand_current(int count, const int* storage_owner, const double
         out[i] = scale[i] * current[storage_owner[i]];
 }
 
+struct SumFieldEnergies {
+    __host__ __device__ ResidentFieldEnergies operator()(const ResidentFieldEnergies& a,
+                                                         const ResidentFieldEnergies& b) const {
+        return {a.energy_e_old + b.energy_e_old,     a.energy_b_old + b.energy_b_old,
+                a.energy_e + b.energy_e,             a.energy_b + b.energy_b,
+                a.energy_b_full + b.energy_b_full,   a.external_power + b.external_power,
+                a.current_power + b.current_power};
+    }
+};
+
+__global__ void reduce_field_energies(ResidentGrid grid, const double* e_old, const double* e_new, const double* b_old,
+                                      const double* b_new, const double* external_b, const double* external_e,
+                                      const double* current_total, const int* storage_owner,
+                                      const double* current_scale, ResidentFieldEnergies* out) {
+    using Reduction = cub::BlockReduce<ResidentFieldEnergies, threads>;
+    __shared__ typename Reduction::TempStorage temp;
+    const int nx = grid.active_end[0] - grid.active_start[0];
+    const int ny = grid.active_end[1] - grid.active_start[1];
+    const int nz = grid.active_end[2] - grid.active_start[2];
+    const int total_nodes = nx * ny * nz;
+    const int idx = thread_index();
+    ResidentFieldEnergies part{};
+    if (idx < total_nodes) {
+        const int i = grid.active_start[0] + idx / (ny * nz);
+        const int j = grid.active_start[1] + (idx / nz) % ny;
+        const int k = grid.active_start[2] + idx % nz;
+        const int base = i * grid.strides[0] + j * grid.strides[1] + k * grid.strides[2];
+#pragma unroll
+        for (int c = 0; c < 3; ++c) {
+            const int pos = base + c;
+            const double eo = e_old[pos];
+            const double en = e_new[pos];
+            const double bo = b_old[pos];
+            const double bn = b_new[pos];
+            const double bf = bn + external_b[pos];
+            part.energy_e_old += 0.5 * eo * eo;
+            part.energy_b_old += 0.5 * bo * bo;
+            part.energy_e += 0.5 * en * en;
+            part.energy_b += 0.5 * bn * bn;
+            part.energy_b_full += 0.5 * bf * bf;
+            if (current_total != nullptr) {
+                const double jv = current_scale[pos] * current_total[storage_owner[pos]];
+                part.external_power += external_e[pos] * jv;
+                part.current_power += 0.5 * (eo + en) * jv;
+            }
+        }
+    }
+    const ResidentFieldEnergies total = Reduction(temp).Reduce(part, SumFieldEnergies{});
+    if (threadIdx.x == 0) {
+        atomicAdd(&out->energy_e_old, total.energy_e_old);
+        atomicAdd(&out->energy_b_old, total.energy_b_old);
+        atomicAdd(&out->energy_e, total.energy_e);
+        atomicAdd(&out->energy_b, total.energy_b);
+        atomicAdd(&out->energy_b_full, total.energy_b_full);
+        atomicAdd(&out->external_power, total.external_power);
+        atomicAdd(&out->current_power, total.current_power);
+    }
+}
+
+__global__ void pack_field_plane(ResidentGrid grid, int axis, int position, const double* field,
+                                 const int* storage_owner, const double* scale, double* out) {
+    const int a0 = axis == 0 ? 1 : 0;
+    const int a1 = axis == 2 ? 1 : 2;
+    const int n0 = grid.size[a0], n1 = grid.size[a1];
+    const int total = n0 * n1 * components;
+    const int idx = thread_index();
+    if (idx >= total)
+        return;
+    const int comp = idx % components;
+    const int node = idx / components;
+    const int i0 = node / n1, i1 = node % n1;
+    int coords[3];
+    coords[axis] = position;
+    coords[a0] = i0;
+    coords[a1] = i1;
+    const int pos = coords[0] * grid.strides[0] + coords[1] * grid.strides[1] + coords[2] * grid.strides[2] + comp;
+    out[idx] = scale != nullptr ? scale[pos] * field[storage_owner[pos]] : field[pos];
+}
+
 __global__ void fold_predicted_current(int count, const int* storage_owner, const double* raw,
                                        const double* port_field, double* current, double* power) {
     const int i = thread_index();
@@ -2226,7 +2437,7 @@ struct ResidentState::Storage {
           has_nonperiodic(periods[0] == 0 || periods[1] == 0 || periods[2] == 0),
           use_fft(fft_enabled(input)),
           matrix_free_open(has_nonperiodic && input.divergence.rows != 0 &&
-                           envOptions::getenvParsed<bool>("BEREN_CUDA_MATRIX_FREE_OPEN_CORRECTOR", false)),
+                           envOptions::getenvParsed<bool>("BEREN_CUDA_MATRIX_FREE_OPEN_CORRECTOR", true)),
           chebyshev(!use_fft && !has_nonperiodic && input.divergence.rows != 0 &&
                             envOptions::getenvParsed<bool>("BEREN_CUDA_CHEBYSHEV_CORRECTOR", false)
                         ? periodic_corrector_schedule(dt, grid.cell_size)
@@ -2244,7 +2455,7 @@ struct ResidentState::Storage {
           active_response(compact_predictor && envOptions::getenvParsed<bool>("BEREN_CUDA_ACTIVE_RESPONSE", false)),
           padded_stencil(stencil && envOptions::getenvParsed<bool>("BEREN_CUDA_PADDED_STENCIL", true)),
           cache_magnetic(envOptions::getenvParsed<bool>("BEREN_CUDA_RESPONSE_SHARED_B", true)),
-          sparse_cutoff(envOptions::getenvParsed<int>("BEREN_CUDA_SPARSE_CELL_POP", sparse_cell_population)),
+          sparse_cutoff(envOptions::getenvParsed<int>("BEREN_CUDA_SPARSE_CELL_POP", 8)),
           reorder_interval(envOptions::getenvParsed<int>("BEREN_CUDA_REORDER_INTERVAL", 1)),
           sparse_direct_current(envOptions::getenvParsed<bool>("BEREN_CUDA_SPARSE_DIRECT_CURRENT", false)),
           matrix_entries(stencil ? std::size_t(unknown_count) * response_stencil_slots : nonzeros),
@@ -2276,6 +2487,7 @@ struct ResidentState::Storage {
           response(compact_predictor ? 0 : matrix_entries),
           predictor_values(compact_predictor ? 0 : matrix_entries),
           error(1),
+          field_energies_device(1),
           e(field_count),
           en(field_count),
           b(field_count),
@@ -2766,14 +2978,24 @@ struct ResidentState::Storage {
                                  sp.totals.data(), Commit ? wall_current(sp) : WallCurrent{}};
         const int* stored = &sp.totals.data()->stored;
         const unsigned particle_blocks = blocks(sp.stored);
+        const bool cell_cached = !sp.indexed_response && envOptions::getenvParsed<bool>("BEREN_CUDA_PUSH_CELL_CACHE", true);
         if (sp.direct_current) {
-            push_particles<Commit, true><<<particle_blocks, threads>>>(
-                sp.view(), destination, stored, args, push, bins, nullptr, nullptr, current, error.data());
+            if (cell_cached)
+                push_particles_cells<Commit, true><<<cell_count, threads>>>(
+                    sp.view(), destination, sp.offsets.data(), args, push, bins, nullptr, nullptr, current, error.data());
+            else
+                push_particles<Commit, true><<<particle_blocks, threads>>>(
+                    sp.view(), destination, stored, args, push, bins, nullptr, nullptr, current, error.data());
         } else {
             path_counts.clear();
-            push_particles<Commit, false><<<particle_blocks, threads>>>(
-                sp.view(), destination, stored, args, push, bins, sp.path_keys.data(), path_counts.data(), current,
-                error.data());
+            if (cell_cached)
+                push_particles_cells<Commit, false><<<cell_count, threads>>>(
+                    sp.view(), destination, sp.offsets.data(), args, push, bins, sp.path_keys.data(),
+                    path_counts.data(), current, error.data());
+            else
+                push_particles<Commit, false><<<particle_blocks, threads>>>(
+                    sp.view(), destination, stored, args, push, bins, sp.path_keys.data(), path_counts.data(), current,
+                    error.data());
             deposit_binned_paths(sp, args, destination, current, stored);
         }
         check(cudaGetLastError(), "push resident CUDA particles");
@@ -2893,7 +3115,7 @@ struct ResidentState::Storage {
             list.species[list.count++] = {sp.view(), sp.offsets.data(),
                                           sp.indexed_response ? sp.response_order.data() : nullptr,
                                           0.5 * sp.charge_to_mass * dt, sp.macro_charge};
-            sparse |= sp.stored < 2 * sparse_cell_population * std::size_t(cell_count);
+            sparse |= sparse_cutoff > 0 && sp.stored < std::size_t(sparse_cutoff) * std::size_t(cell_count);
         }
         if (list.count == 0)
             return;
@@ -3036,6 +3258,9 @@ struct ResidentState::Storage {
     DeviceBuffer<double> fixed, response, predictor_values;
     DeviceBuffer<float> response_fp32;
     DeviceBuffer<int> error;
+    DeviceBuffer<ResidentFieldEnergies> field_energies_device;
+    PinnedValue<ResidentFieldEnergies> downloaded_field_energies;
+    DeviceBuffer<double> plane_scratch;
     DeviceBuffer<double> e, en, b, bn, ep;
     DeviceBuffer<double> external_e, external_b, damping, damping_energy, combined_e, combined_b;
     DeviceBuffer<double> curl, dynamic_term, fixed_term, storage_rhs, rhs, guess;
@@ -3095,8 +3320,10 @@ double ResidentState::apply_damping(double* damped_electric, double* damped_magn
     check(cudaGetLastError(), "damp resident CUDA fields");
     double loss = 0.0;
     s.damping_energy.download(&loss);
-    s.e.download(damped_electric);
-    s.b.download(damped_magnetic);
+    if (damped_electric != nullptr)
+        s.e.download(damped_electric);
+    if (damped_magnetic != nullptr)
+        s.b.download(damped_magnetic);
     return loss;
 }
 
@@ -3268,11 +3495,23 @@ double ResidentState::step(bool correction, int corrector_passes, ResidentContin
     }
     advance_magnetic<<<storage_blocks, threads>>>(s.field_count, s.curl_e, s.combined_e.data(), s.b.data(), 0.5 * s.dt,
                                                   s.magnetic_scale.data(), s.bn.data());
+    {
+        const int active_nodes = (s.grid.active_end[0] - s.grid.active_start[0]) *
+                                 (s.grid.active_end[1] - s.grid.active_start[1]) *
+                                 (s.grid.active_end[2] - s.grid.active_start[2]);
+        s.field_energies_device.clear();
+        if (active_nodes > 0)
+            reduce_field_energies<<<blocks(active_nodes), threads>>>(
+                s.grid, s.e.data(), s.en.data(), s.b.data(), s.bn.data(), s.external_b.data(), s.external_e.data(),
+                correction ? s.current_total.data() : nullptr, s.storage_owner.data(), s.current_scale.data(),
+                s.field_energies_device.data());
+    }
     check(cudaGetLastError(), "advance resident CUDA fields");
     s.profile.end();
     s.profile.begin(ResidentStage::download);
     s.downloaded_error.download(s.error.data());
     s.downloaded_port.download(s.port_power.data());
+    s.downloaded_field_energies.download(s.field_energies_device.data());
     if (correction && (s.use_fft || s.chebyshev.degree != 0))
         s.downloaded_norms.download(s.corrector_norms.data());
     for (const std::unique_ptr<DeviceSpecies>& entry : s.species)
@@ -3356,6 +3595,91 @@ void ResidentState::download_current(int species, double* current) {
                                                        sp.current.data(), s.combined_e.data());
     check(cudaGetLastError(), "snapshot resident CUDA deposited current");
     s.combined_e.download(current);
+}
+
+ResidentFieldEnergies ResidentState::field_energies() const {
+    return state_->downloaded_field_energies.value();
+}
+
+void ResidentState::download_field_planes(const std::vector<int>& axes, const std::vector<int>& positions,
+                                          double* electric, double* magnetic,
+                                          const std::vector<double*>& species_currents) {
+    if (axes.empty())
+        return;
+    Storage& s = *state_;
+    std::vector<std::size_t> plane_counts(axes.size());
+    std::size_t total_per_field = 0;
+    for (std::size_t p = 0; p < axes.size(); ++p) {
+        const int axis = axes[p];
+        const int a0 = axis == 0 ? 1 : 0;
+        const int a1 = axis == 2 ? 1 : 2;
+        plane_counts[p] = std::size_t(s.grid.size[a0]) * s.grid.size[a1] * components;
+        total_per_field += plane_counts[p];
+    }
+    struct TargetField {
+        const double* device;
+        double* host;
+        bool is_current;
+    };
+    std::vector<TargetField> targets;
+    if (electric != nullptr)
+        targets.push_back({s.e.data(), electric, false});
+    if (magnetic != nullptr)
+        targets.push_back({s.b.data(), magnetic, false});
+    for (std::size_t sp = 0; sp < species_currents.size(); ++sp)
+        if (species_currents[sp] != nullptr)
+            targets.push_back({s.species.at(sp)->current.data(), species_currents[sp], true});
+    if (targets.empty() || total_per_field == 0)
+        return;
+
+    const std::size_t total_values = total_per_field * targets.size();
+    s.plane_scratch.reserve(total_values);
+    std::size_t offset = 0;
+    for (const TargetField& target : targets) {
+        for (std::size_t p = 0; p < axes.size(); ++p) {
+            const int axis = axes[p];
+            const int position = positions[p];
+            if (position >= 0 && position < s.grid.size[axis])
+                pack_field_plane<<<blocks(plane_counts[p]), threads>>>(
+                    s.grid, axis, position, target.device,
+                    target.is_current ? s.storage_owner.data() : nullptr,
+                    target.is_current ? s.current_scale.data() : nullptr,
+                    s.plane_scratch.data() + offset);
+            offset += plane_counts[p];
+        }
+    }
+    check(cudaGetLastError(), "pack resident CUDA field planes");
+    std::vector<double> host_buffer(total_values);
+    s.plane_scratch.download(host_buffer.data(), total_values);
+
+    offset = 0;
+    for (const TargetField& target : targets) {
+        for (std::size_t p = 0; p < axes.size(); ++p) {
+            const int axis = axes[p];
+            const int position = positions[p];
+            if (position >= 0 && position < s.grid.size[axis]) {
+                const int a0 = axis == 0 ? 1 : 0;
+                const int a1 = axis == 2 ? 1 : 2;
+                const int n0 = s.grid.size[a0], n1 = s.grid.size[a1];
+                const double* src = host_buffer.data() + offset;
+                for (int i0 = 0; i0 < n0; ++i0) {
+                    int coords[3];
+                    coords[axis] = position;
+                    coords[a0] = i0;
+                    for (int i1 = 0; i1 < n1; ++i1) {
+                        coords[a1] = i1;
+                        const int dst_base = coords[0] * s.grid.strides[0] + coords[1] * s.grid.strides[1] +
+                                             coords[2] * s.grid.strides[2];
+                        const std::size_t src_base = (std::size_t(i0) * n1 + i1) * components;
+                        target.host[dst_base] = src[src_base];
+                        target.host[dst_base + 1] = src[src_base + 1];
+                        target.host[dst_base + 2] = src[src_base + 2];
+                    }
+                }
+            }
+            offset += plane_counts[p];
+        }
+    }
 }
 
 void ResidentState::download_density(int species, double* density) {

@@ -24,11 +24,13 @@ class Fields2DOutput : public IDiagnosticOutput {
 
    public:
     Fields2DOutput(const Domain& domain, const SliceOutputSettings& settings, const std::vector<OutputField>& fields);
-
     bool reads_fields(int timestep) const override {
         return average_steps_ > 0 || (interval_ > 0 && timestep % interval_ == 0);
     }
 
+    const SliceIndices* read_field_planes(int timestep) const override {
+        return reads_fields(timestep) ? &average_.planes() : nullptr;
+    }
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
     void finalize() override;
 };
@@ -42,12 +44,14 @@ class Species2DOutput : public IDiagnosticOutput {
     Species2DOutput(const Species& species, const Domain& domain, const SliceOutputSettings& settings,
                     const std::vector<std::string>& species_names, SpeciesGridQuantity quantity);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
-
     bool reads_fields(int timestep) const override {
         return quantity_ == SpeciesGridQuantity::Current &&
                (average_steps_ > 0 || (interval_ > 0 && timestep % interval_ == 0));
     }
 
+    const SliceIndices* read_field_planes(int timestep) const override {
+        return reads_fields(timestep) ? &average_.planes() : nullptr;
+    }
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) override;
     void finalize() override;
 
@@ -71,10 +75,12 @@ class TotalGrid2DOutput : public IDiagnosticOutput {
    public:
     TotalGrid2DOutput(const Domain& domain, const DiagnosticPlanes& planes, int interval, TotalGridQuantity quantity);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
-
     bool reads_fields(int timestep) const override {
         return quantity_ == TotalGridQuantity::Current && timestep % interval_ == 0;
     }
 
+    const SliceIndices* read_field_planes(int timestep) const override {
+        return reads_fields(timestep) ? &planes_ : nullptr;
+    }
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) override;
 };

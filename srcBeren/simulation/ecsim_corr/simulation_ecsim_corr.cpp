@@ -77,7 +77,8 @@ void SimulationEcsimCorr::init_fields() {
 
 void SimulationEcsimCorr::prepare_step(int timestep) {
     SimulationEcsimBase::prepare_step(timestep);
-    fieldJe.setZero();
+    if (!resident_fields_lazy())
+        fieldJe.setZero();
 }
 
 SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velocities_and_deposit_second_half_current() {
@@ -362,7 +363,8 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     if (resident_step(true, corrector_passes_, check_continuity ? &resident_norms : nullptr, response_tolerance_,
                       &wall_transfer_, quadratic_point_predictor_)) {
         birth_field_energy_ = 0;
-        collect_current(fieldJe);
+        if (!resident_fields_lazy())
+            collect_current(fieldJe);
         if (check_continuity)
             continuity_ = resident_norms;
         return;
@@ -459,7 +461,8 @@ void SimulationEcsimCorr::prepare_diagnostic_currents() {
 void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     diagnostic.charge_continuity = continuity_;
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
-                        filtered_current_power_, birth_field_energy_, wall_transfer_, resident_moments());
+                        filtered_current_power_, birth_field_energy_, wall_transfer_, resident_moments(),
+                        resident_field_energies());
     if (local_correction_)
         diagnostic.addValue("energyLocalWorkResidual", local_work_residual_);
 }
