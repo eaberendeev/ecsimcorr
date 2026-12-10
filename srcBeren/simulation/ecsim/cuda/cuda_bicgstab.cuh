@@ -198,7 +198,7 @@ class DeviceIteration {
    public:
     explicit DeviceIteration(int rows)
         : rows_(rows), blocks_(spmv_blocks(rows)), r_(rows), shadow_(rows), p_(rows), v_(rows), s_(rows), t_(rows),
-          sums_(2 * std::size_t(blocks_) * spmv_warps), state_(1) {
+          sums_(2 * std::size_t(blocks_)), state_(1) {
         // The last batch can still issue SpMV after an early exit.
         p_.clear();
         s_.clear();
@@ -231,8 +231,7 @@ class DeviceIteration {
         check(cudaMemcpyAsync(shadow_.data(), r_.data(), vector_bytes, cudaMemcpyDeviceToDevice),
               "initialize BiCGStab shadow residual");
         dot_partials<<<blocks_, spmv_threads>>>(rows_, r_.data(), DotPartials<T>{r_.data(), nullptr, sums_.data()});
-        initialize<<<1, reducer_threads>>>(state_.data(), tolerance, x, budget, sums_.data(), blocks_ * spmv_warps,
-                                           zero_guess);
+        initialize<<<1, reducer_threads>>>(state_.data(), tolerance, x, budget, sums_.data(), blocks_, zero_guess);
         check(cudaGetLastError(), "initialize CUDA BiCGStab");
 
         State<T> host_state{};
@@ -351,15 +350,15 @@ class DeviceIteration {
         T* sums = sums_.data();
         update_direction<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, r_.data(), v_.data(), p_.data());
         multiply(matrix, p_.data(), v_.data(), shadow_.data(), nullptr, stream);
-        finish_direction<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_ * spmv_warps);
+        finish_direction<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
         advance_alpha<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, r_.data(), p_.data(), v_.data(), s_.data(),
                                                              DotPartials<T>{s_.data(), nullptr, sums});
-        finish_alpha<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_ * spmv_warps);
+        finish_alpha<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
         multiply(matrix, s_.data(), t_.data(), s_.data(), t_.data(), stream);
-        finish_omega<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_ * spmv_warps);
+        finish_omega<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
         advance_omega<<<blocks_, spmv_threads, 0, stream>>>(rows_, state, s_.data(), t_.data(), r_.data(),
                                                              DotPartials<T>{r_.data(), shadow_.data(), sums});
-        finish_iteration<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_ * spmv_warps);
+        finish_iteration<<<1, reducer_threads, 0, stream>>>(state, sums, blocks_);
     }
 
     int rows_;

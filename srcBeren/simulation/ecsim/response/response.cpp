@@ -591,6 +591,19 @@ cuda::RegularPositions cuda::regular_response_positions(const int* block_positio
     return positions;
 }
 
+ecsim_cuda::StencilColumnOffsets cuda::padded_stencil_offsets(const Vector3I& padded_strides) {
+    ecsim_cuda::StencilColumnOffsets offsets{};
+    for (int component = 0; component < 3; ++component) {
+        const std::vector<std::array<int, 4>> couplings = ordered_couplings(component);
+        for (int slot = 0; slot < ecsim_cuda::response_stencil_slots; ++slot) {
+            const std::array<int, 4>& c = couplings[slot];
+            offsets.delta[component][slot] = c[0] * padded_strides[0] + c[1] * padded_strides[1] +
+                                             c[2] * padded_strides[2] + (c[3] - component);
+        }
+    }
+    return offsets;
+}
+
 cuda::HostStencilColumns cuda::stencil_columns(const Operator& response, const Domain& domain,
                                                const std::vector<int>& storage_index,
                                                const std::vector<char>& regular_rows) {
