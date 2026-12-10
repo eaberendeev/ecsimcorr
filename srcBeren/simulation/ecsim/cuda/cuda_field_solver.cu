@@ -399,7 +399,7 @@ struct FieldSolver::Storage {
     }
 
     const float* ensure_lower_inv_diag() {
-        if (!lower || !envOptions::getenvParsed<bool>("BEREN_CUDA_JACOBI_PRECOND", true))
+        if (!lower || !envOptions::getenvParsed<bool>("BEREN_CUDA_JACOBI_PRECOND", false))
             return nullptr;
         if (inv_diag_lower.capacity() == 0)
             inv_diag_lower.reserve(rows);
@@ -412,7 +412,7 @@ struct FieldSolver::Storage {
     }
 
     const double* ensure_full_inv_diag() {
-        if (!full || !envOptions::getenvParsed<bool>("BEREN_CUDA_JACOBI_PRECOND", true))
+        if (!full || !envOptions::getenvParsed<bool>("BEREN_CUDA_JACOBI_PRECOND", false))
             return nullptr;
         if (inv_diag_full.capacity() == 0)
             inv_diag_full.reserve(rows);
