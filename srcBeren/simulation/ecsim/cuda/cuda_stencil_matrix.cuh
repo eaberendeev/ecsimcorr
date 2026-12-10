@@ -106,19 +106,25 @@ __global__ void __launch_bounds__(spmv_threads)
         const std::size_t response_rows = pattern.response_row_index == nullptr ? pattern.rows : pattern.response_rows;
         T sum = 0;
         if (response_row >= 0) {
+            const Coefficient* __restrict__ col_ptr = values + response_row;
             if (layout < 0) {
                 const int* offsets = delta[-layout - 1];
                 const int base = Padded ? pattern.row_to_padded[row] : row;
                 const T* __restrict__ source = Padded ? x_padded : x;
 #pragma unroll 8
-                for (int s = 0; s < response_stencil_slots; ++s)
-                    sum += load_coeff<T>(values, s * response_rows + response_row) * __ldg(source + base + offsets[s]);
+                for (int s = 0; s < response_stencil_slots; ++s) {
+                    sum += load_coeff<T>(col_ptr, 0) * __ldg(source + base + offsets[s]);
+                    col_ptr += response_rows;
+                }
             } else {
                 const std::size_t explicit_rows = pattern.explicit_rows;
+                const int* __restrict__ explicit_ptr = pattern.explicit_columns + layout;
                 for (int s = 0; s < response_stencil_slots; ++s) {
-                    const int column = pattern.explicit_columns[s * explicit_rows + layout];
+                    const int column = explicit_ptr[0];
                     if (column >= 0)
-                        sum += load_coeff<T>(values, s * response_rows + response_row) * __ldg(x + column);
+                        sum += load_coeff<T>(col_ptr, 0) * __ldg(x + column);
+                    col_ptr += response_rows;
+                    explicit_ptr += explicit_rows;
                 }
             }
         }
@@ -205,5 +211,99 @@ void apply_stencil_matrix(DeviceStencilPattern pattern, const T* values, const f
         launch_stencil_spmv<T, Dots, float, true>(pattern, response, x, x_padded, fixed, alpha, beta, y, dots, stream);
     }
     check(cudaGetLastError(), "apply CUDA response stencil");
+}
+template <typename T>
+__device__ inline T safe_reciprocal(double diag) {
+    const double abs_diag = fabs(diag);
+    return abs_diag > 1e-30 && isfinite(diag) ? static_cast<T>(1.0 / diag) : T(1);
+}
+
+template <typename T, typename Coefficient, bool Fixed>
+__global__ void __launch_bounds__(spmv_threads)
+    extract_stencil_inv_diag(DeviceStencilPattern pattern, const Coefficient* __restrict__ values,
+                             CompactYeeOperator fixed, T* __restrict__ inv_diag) {
+    __shared__ int diag_slot[3];
+    if (threadIdx.x < 3) {
+        int found = -1;
+        for (int s = 0; s < response_stencil_slots; ++s) {
+            if (pattern.columns_by_component->delta[threadIdx.x][s] == 0) {
+                found = s;
+                break;
+            }
+        }
+        diag_slot[threadIdx.x] = found;
+    }
+    __syncthreads();
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= pattern.rows)
+        return;
+    double diag = Fixed ? fixed.diagonal(row) : 0.0;
+    const int response_row = pattern.response_row_index == nullptr ? row : pattern.response_row_index[row];
+    if (response_row >= 0) {
+        const std::size_t response_rows = pattern.response_row_index == nullptr ? pattern.rows : pattern.response_rows;
+        const int layout = pattern.row_layout[row];
+        if (layout < 0) {
+            const int slot = diag_slot[-layout - 1];
+            if (slot >= 0)
+                diag += load_coeff<double>(values, std::size_t(slot) * response_rows + response_row);
+        } else {
+            const std::size_t explicit_rows = pattern.explicit_rows;
+            for (int s = 0; s < response_stencil_slots; ++s) {
+                if (pattern.explicit_columns[std::size_t(s) * explicit_rows + layout] == row) {
+                    diag += load_coeff<double>(values, std::size_t(s) * response_rows + response_row);
+                    break;
+                }
+            }
+        }
+    }
+    inv_diag[row] = safe_reciprocal<T>(diag);
+}
+
+template <typename T>
+__global__ void __launch_bounds__(spmv_threads)
+    extract_yee_inv_diag(int rows, CompactYeeOperator fixed, T* __restrict__ inv_diag) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row < rows)
+        inv_diag[row] = safe_reciprocal<T>(fixed.diagonal(row));
+}
+
+template <typename T>
+__global__ void __launch_bounds__(spmv_threads)
+    extract_csr_inv_diag(int rows, const int* __restrict__ offsets, const int* __restrict__ columns,
+                         const T* __restrict__ values, T* __restrict__ inv_diag) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= rows)
+        return;
+    double diag = 0.0;
+    for (int p = offsets[row]; p < offsets[row + 1]; ++p) {
+        if (columns[p] == row) {
+            diag = static_cast<double>(values[p]);
+            break;
+        }
+    }
+    inv_diag[row] = safe_reciprocal<T>(diag);
+}
+
+template <typename T>
+void launch_extract_stencil_inv_diag(DeviceStencilPattern pattern, const T* values, const float* response,
+                                     const __nv_bfloat16* response_bf16, const CompactYeeOperator& fixed,
+                                     T* inv_diag, cudaStream_t stream) {
+    const unsigned blocks = spmv_blocks(pattern.rows);
+    if (response_bf16 != nullptr) {
+        if (fixed.owner == nullptr)
+            extract_stencil_inv_diag<T, __nv_bfloat16, false><<<blocks, spmv_threads, 0, stream>>>(
+                pattern, response_bf16, {}, inv_diag);
+        else
+            extract_stencil_inv_diag<T, __nv_bfloat16, true><<<blocks, spmv_threads, 0, stream>>>(
+                pattern, response_bf16, fixed, inv_diag);
+    } else if (response == nullptr) {
+        extract_stencil_inv_diag<T, T, false><<<blocks, spmv_threads, 0, stream>>>(pattern, values, {}, inv_diag);
+    } else if (fixed.owner == nullptr) {
+        extract_stencil_inv_diag<T, float, false><<<blocks, spmv_threads, 0, stream>>>(pattern, response, {}, inv_diag);
+    } else {
+        extract_stencil_inv_diag<T, float, true><<<blocks, spmv_threads, 0, stream>>>(pattern, response, fixed,
+                                                                                      inv_diag);
+    }
+    check(cudaGetLastError(), "extract CUDA response stencil inverse diagonal");
 }
 }   // namespace ecsim_cuda

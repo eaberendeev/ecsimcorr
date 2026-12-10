@@ -1056,138 +1056,6 @@ __global__ void push_particles(ParticleView particles, ParticleView destination,
         add_push_sums<threads>(sums, push.sums);
 }
 
-// Cell-grouped second half-step: caches the cell's 4^3 electric and 3^3 magnetic
-// patches in shared memory once per cell block, avoiding per-particle global field loads.
-template <bool Commit, bool DirectCurrent>
-__global__ void __launch_bounds__(threads, 4)
-    push_particles_cells(ParticleView particles, ParticleView destination, const int* offsets,
-                         const BEREN_CUDA_GRID_PARAMETER DriftArguments args, PushArguments push, BinGrid bins,
-                         int* keys, int* counts, double* current, int* error) {
-    const int cell = blockIdx.x;
-    const int begin = offsets[cell * support_groups], end = offsets[(cell + 1) * support_groups];
-    if (begin == end)
-        return;
-    const ResidentGrid& grid = args.grid;
-    const int cx = (cell * components / grid.strides[0]) % grid.size[0];
-    const int cy = (cell * components / grid.strides[1]) % grid.size[1];
-    const int cz = (cell * components / grid.strides[2]) % grid.size[2];
-
-    constexpr int e_side = 4;
-    constexpr int e_entries = e_side * e_side * e_side * components;
-    constexpr int b_side = 3;
-    constexpr int b_entries = b_side * b_side * b_side * components;
-    __shared__ double s_electric[e_entries];
-    __shared__ double s_magnetic[b_entries];
-    for (int n = threadIdx.x; n < e_entries; n += threads) {
-        const int node = n / components, comp = n % components;
-        const int gx = cx + node / (e_side * e_side) - 1;
-        const int gy = cy + (node / e_side) % e_side - 1;
-        const int gz = cz + node % e_side - 1;
-        const bool stored =
-            gx >= 0 && gx < grid.size[0] && gy >= 0 && gy < grid.size[1] && gz >= 0 && gz < grid.size[2];
-        s_electric[n] = stored
-                            ? __ldg(push.electric + gx * grid.strides[0] + gy * grid.strides[1] + gz * grid.strides[2] +
-                                    comp)
-                            : 0.0;
-    }
-    if (threadIdx.x < b_entries) {
-        const int node = threadIdx.x / components, comp = threadIdx.x % components;
-        const int gx = cx + node / (b_side * b_side) - 1;
-        const int gy = cy + (node / b_side) % b_side - 1;
-        const int gz = cz + node % b_side - 1;
-        const bool stored =
-            gx >= 0 && gx < grid.size[0] && gy >= 0 && gy < grid.size[1] && gz >= 0 && gz < grid.size[2];
-        s_magnetic[threadIdx.x] =
-            stored ? __ldg(push.magnetic + gx * grid.strides[0] + gy * grid.strides[1] + gz * grid.strides[2] + comp)
-                   : 0.0;
-    }
-    __syncthreads();
-
-    const Vector3I e_strides(e_side * e_side * components, e_side * components, static_cast<int>(components));
-    const Vector3I b_strides(b_side * b_side * components, b_side * components, static_cast<int>(components));
-    constexpr int e_base = ((1 * e_side + 1) * e_side + 1) * components;
-    constexpr int b_base = ((1 * b_side + 1) * b_side + 1) * components;
-
-    PushSums sums{};
-    for (int base = begin; base < end; base += threads) {
-        const int i = base + threadIdx.x;
-        int key = -1;
-        if (i < end) {
-            Vector3R position = particles.position(i);
-            const Vector3R coord = normalized(position, grid);
-            const Vector3I origin = cell_origin(coord);
-            PointStencil stencil_e = linear_stencil(coord, origin, e_strides);
-            stencil_e.base = e_base;
-            PointStencil stencil_b = stencil_e;
-            stencil_b.base = b_base;
-            const Vector3R e =
-                gather_compatible_electric(s_electric, stencil_e, quadratic_across(coord, origin), e_strides);
-            const Vector3R b = gather<true>(s_magnetic, stencil_b, b_strides);
-            const Vector3R velocity = particles.velocity(i);
-            Vector3R next = borisPusher::updated_velocity(velocity, push.dt_qm, e, b);
-            double particle_kinetic = 0.0;
-            if constexpr (Commit) {
-                sums.power += 0.5 * args.macro_charge * (velocity + next).dot(e);
-                particle_kinetic = args.kinetic_scale * next.squaredNorm();
-                sums.kinetic += particle_kinetic;
-            }
-            const Vector3R start = position;
-            const Vector3R end_pos = position + args.drift * next;
-            position = wrap(end_pos, grid, args.periods);
-            if (args.has_walls && !inside_domain(position, grid)) {
-                int face = -1;
-                const WallOutcome outcome = finish_wall_path(position, next, start, end_pos, grid, args.periods,
-                                                             args.transport, args.macro_charge, args.dt, current, error,
-                                                             face, push.wall_current);
-                if constexpr (Commit) {
-                    if (outcome == WallOutcome::reflected) {
-                        next[2] = -next[2];
-                        atomicAdd(&push.totals->reflected[face], 1);
-                        destination.store(i, position, next);
-                        for (int axis = 0; axis < 3; ++axis)
-                            sums.components[axis] += args.kinetic_scale * next[axis] * next[axis];
-                    } else {
-                        if (outcome == WallOutcome::absorbed) {
-                            atomicAdd(&push.totals->lost[face], 1);
-                            atomicAdd(&push.totals->late_lost_energy[face], particle_kinetic);
-                            if (push.wall_current.fields != nullptr) {
-                                const double before = args.kinetic_scale * velocity.squaredNorm();
-                                atomicAdd(&push.totals->lost_predictor_work[face], particle_kinetic - before);
-                                deposit_first_leg_of_lost_particle(start, velocity, args,
-                                                                   push.wall_current.flight(face), error);
-                            }
-                        }
-                        atomicAdd(&push.totals->late_lost, 1);
-                        destination.remove(i);
-                    }
-                }
-            } else {
-                if constexpr (Commit || !DirectCurrent)
-                    destination.store(i, position, next);
-                if constexpr (DirectCurrent)
-                    deposit_complete_path(position - args.drift * next, position, grid, args.periods, args.macro_charge,
-                                          args.dt, current, error);
-                else {
-                    key = path_bin_of(position, next, args, bins);
-                    if (key < 0)
-                        deposit_complete_path(position - args.drift * next, position, grid, args.periods,
-                                              args.macro_charge, args.dt, current, error);
-                }
-                if constexpr (Commit)
-                    for (int axis = 0; axis < 3; ++axis)
-                        sums.components[axis] += args.kinetic_scale * next[axis] * next[axis];
-            }
-            if constexpr (!DirectCurrent)
-                keys[i] = key;
-        }
-        if constexpr (!DirectCurrent)
-            if (key >= 0)
-                warp_reserve(counts, key);
-    }
-    if constexpr (Commit)
-        add_push_sums<threads>(sums, push.sums);
-}
-
 __global__ void order_paths(const int* stored, const int* keys, const int* offsets, int* heads, int* order) {
     const int i = thread_index();
     if (i < *stored && keys[i] >= 0)
@@ -2975,24 +2843,14 @@ struct ResidentState::Storage {
                                  sp.totals.data(), Commit ? wall_current(sp) : WallCurrent{}};
         const int* stored = &sp.totals.data()->stored;
         const unsigned particle_blocks = blocks(sp.stored);
-        const bool cell_cached = !sp.indexed_response && envOptions::getenvParsed<bool>("BEREN_CUDA_PUSH_CELL_CACHE", true);
         if (sp.direct_current) {
-            if (cell_cached)
-                push_particles_cells<Commit, true><<<cell_count, threads>>>(
-                    sp.view(), destination, sp.offsets.data(), args, push, bins, nullptr, nullptr, current, error.data());
-            else
-                push_particles<Commit, true><<<particle_blocks, threads>>>(
-                    sp.view(), destination, stored, args, push, bins, nullptr, nullptr, current, error.data());
+            push_particles<Commit, true><<<particle_blocks, threads>>>(
+                sp.view(), destination, stored, args, push, bins, nullptr, nullptr, current, error.data());
         } else {
             path_counts.clear();
-            if (cell_cached)
-                push_particles_cells<Commit, false><<<cell_count, threads>>>(
-                    sp.view(), destination, sp.offsets.data(), args, push, bins, sp.path_keys.data(),
-                    path_counts.data(), current, error.data());
-            else
-                push_particles<Commit, false><<<particle_blocks, threads>>>(
-                    sp.view(), destination, stored, args, push, bins, sp.path_keys.data(), path_counts.data(), current,
-                    error.data());
+            push_particles<Commit, false><<<particle_blocks, threads>>>(
+                sp.view(), destination, stored, args, push, bins, sp.path_keys.data(), path_counts.data(), current,
+                error.data());
             deposit_binned_paths(sp, args, destination, current, stored);
         }
         check(cudaGetLastError(), "push resident CUDA particles");

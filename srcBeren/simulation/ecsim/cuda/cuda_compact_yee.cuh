@@ -33,6 +33,24 @@ struct CompactYeeOperator {
         }
     };
 
+    struct UnitField {
+        const int* unknown;
+        int target_row;
+
+        BEREN_HOST_DEVICE double operator()(int row) const {
+            return unknown[row] == target_row ? 1.0 : 0.0;
+        }
+    };
+
+    struct UnitElectricCurl {
+        const YeeCurl& curl;
+        UnitField field;
+
+        BEREN_HOST_DEVICE double operator()(int row) const {
+            return curl.apply_field(row, field);
+        }
+    };
+
     template <typename T>
     BEREN_HOST_DEVICE double apply(int row, const T* values) const {
         if (identity_rows != nullptr && identity_rows[row] != 0)
@@ -40,6 +58,14 @@ struct CompactYeeOperator {
         const CompactField<T> field{unknown, values};
         const ElectricCurl<T> magnetic{curl_e, field};
         return values[row] + curl_scale * curl_b.apply_field(owner[row], magnetic);
+    }
+
+    BEREN_HOST_DEVICE double diagonal(int row) const {
+        if (identity_rows != nullptr && identity_rows[row] != 0)
+            return 1.0;
+        const UnitField field{unknown, row};
+        const UnitElectricCurl magnetic{curl_e, field};
+        return 1.0 + curl_scale * curl_b.apply_field(owner[row], magnetic);
     }
 };
 
