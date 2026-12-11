@@ -7,6 +7,7 @@
 #include "runtime/profiler.h"
 #include "simulation/ecsim/response/response.h"
 #include "simulation_eccapfim.h"
+#include "utils/blas.h"
 
 // Crank-Nicolson response of the point push at x^n with the Linear Yee
 // weights: (dt/2) dJ/dE = (dt/2)^2 q^2 w / m R(beta), beta = dt q B / 2m.
@@ -31,6 +32,7 @@ Operator SimulationEccapfim::mapped_response() const {
     const Operator& L = field_system_.L;
     const int n = maxwell_row_.rows();
     std::vector<int> unknown_of(n, -1);
+#pragma omp parallel for schedule(static)
     for (int u = 0; u < field_system_.unknowns(); ++u)
         if (response_row_[u] >= 0)
             unknown_of[response_row_[u]] = u;
@@ -71,19 +73,17 @@ Operator SimulationEccapfim::mapped_response() const {
 // PETSc GMRES, rtol 1e-6), or sparse LU.
 void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
-    {
-        RECORD_TIMER_NAMED("mass matrix assembly");
-        assemble_mass_matrix(magnetic);
-    }
+    assemble_mass_matrix(magnetic);
 
-    timer::TreeTimer factorization_timer("mass matrix factorization");
     Operator matrix = maxwell_row_ + mapped_response();
     if (mass_matrix_lu_) {
+        timer::commonTimer timerLu("mass matrix sparse LU");
         mass_preconditioner_ = matrix;
         mass_solver_.analyzePattern(mass_preconditioner_);
         mass_solver_.factorize(mass_preconditioner_);
         if (mass_solver_.info() != Eigen::Success)
             throw std::runtime_error("ECCAPFIM: mass-matrix factorization failed: " + mass_solver_.lastErrorMessage());
+        timerLu.finish();
     }
     mass_system_.factor(std::move(matrix));
 
@@ -116,7 +116,7 @@ SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& r
         mass_solve_iterations_ += iterations;
     }
 
-    if (!solution.allFinite())
+    if (!blas::allFinite(solution))
         throw std::runtime_error("ECCAPFIM: nonfinite mass-matrix solution");
     return solution;
 }

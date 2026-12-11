@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
         algorithmsECCAPFIM::OrbitBoundaryEvents events;
         const Particle end = algorithmsECCAPFIM::advance_particle(
             initial, electric, magnetic, current, solver.at("charge_mass"), solver.at("charge_weight"), dt, domain,
-            solver.at("tolerance"), solver.at("max_iterations"), &bc, bc.path_policy(species, domain), &events);
+            solver.at("tolerance"), solver.at("max_iterations"), bc, bc.path_policy(species, domain), &events);
         // Count periodic owner nodes once; open axes retain all storage nodes.
         IndexRange owners;
         for (int d = 0; d < 3; ++d) {
@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
                                     {"position", json_vector(end.coord)},
                                     {"velocity", json_vector(end.velocity)},
                                     {"removed_face", static_cast<int>(events.removed)},
-                                    {"reflections", events.reflected},
+                                    {"reflections", events.reflected_counts},
                                     {"kinetic_change", kinetic_change},
                                     {"electric_work", work},
                                     {"energy_residual", kinetic_change - work}};

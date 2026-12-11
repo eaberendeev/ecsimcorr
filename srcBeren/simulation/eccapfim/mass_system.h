@@ -15,7 +15,7 @@ class MassSystem {
     using Vector = Eigen::VectorXd;
 
     // Takes A and prepares the products and the preconditioner.
-    void factor(Operator matrix);
+    void factor(Operator&& matrix);
 
     const Operator& matrix() const {
         return matrix_;
@@ -28,8 +28,7 @@ class MassSystem {
     void multiply(const Vector& x, Vector& y) const;
     void apply_preconditioner(const Vector& x, Vector& y) const;
     // Returns false if not converged within `max_iterations`.
-    bool solve_gmres(const Vector& rhs, Vector& x, double tolerance, int restart, int max_iterations,
-                     int& iterations) const;
+    bool solve_gmres(const Vector& rhs, Vector& x, double tolerance, int restart, int max_iterations, int& iterations);
 
    private:
     Operator matrix_;
@@ -39,9 +38,9 @@ class MassSystem {
     std::vector<Eigen::Matrix3d> block_inverse_;
     // GMRES workspace kept between solves: fresh vectors would pay the page
     // faults of their first touch on every call.
-    mutable Vector residual_;
-    mutable Vector product_;
-    mutable Vector preconditioned_;
-    mutable std::vector<Vector> basis_;
+    Vector residual_;
+    Vector product_;
+    Vector preconditioned_;
+    std::vector<Vector> basis_;
 };
 }   // namespace eccapfim

@@ -3,13 +3,6 @@
 #include <Eigen/IterativeLinearSolvers>
 #include <Eigen/SparseLU>
 #include <algorithm>
-#include <amgcl/adapter/eigen.hpp>
-#include <amgcl/amg.hpp>
-#include <amgcl/backend/builtin.hpp>
-#include <amgcl/coarsening/smoothed_aggregation.hpp>
-#include <amgcl/make_solver.hpp>
-#include <amgcl/relaxation/spai0.hpp>
-#include <amgcl/solver/cg.hpp>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -17,8 +10,6 @@
 #include <numeric>
 #include <utility>
 #include <vector>
-
-AMGCL_USE_EIGEN_VECTORS_WITH_BUILTIN_BACKEND();
 
 #include "algorithms_eccapfim.h"
 #include "block_jacobi.h"
@@ -36,7 +27,8 @@ class SimulationEccapfim : public Simulation {
     // Field momentum sum E x B over the cells, with E and B averaged to the
     // cell centres from their Yee positions (exact for uniform fields).
     Vector3R field_momentum(const Field3d& electric, const Field3d& magnetic) const;
-    using Simulation::Simulation;
+    SimulationEccapfim();
+    SimulationEccapfim(const nlohmann::json& s_config, const nlohmann::json& p_config, int argc, char** argv);
     ~SimulationEccapfim() override;
     void init() override;
     void init_fields() override;
@@ -69,6 +61,7 @@ class SimulationEccapfim : public Simulation {
 
    protected:
     using Vector = Eigen::VectorXd;
+    struct AmgclMaxwellSolver;
 
     // ---- Particles: sources J[E_h, B_h] of one field iterate ---------------
     // The kinetic ECCAPFIM backend; other particle models override the
@@ -77,7 +70,7 @@ class SimulationEccapfim : public Simulation {
     virtual void evaluate_current(const Field3d& electric, const Field3d& magnetic);
     virtual void accept_nonlinear_step();
 
-    struct ParticleIteration {
+    struct StepParticleState {
         ParticlesArray* species;   // x^n, v^n: unchanged until accept_particles
         Array3D<std::vector<Particle>> trial;
         Array3D<std::vector<algorithmsECCAPFIM::OrbitBoundaryEvents>> events;
@@ -85,13 +78,13 @@ class SimulationEccapfim : public Simulation {
         bool warm = false;   // `trial` holds orbits of a previous field iterate
     };
 
-    using ParticleIterations = std::map<std::string, ParticleIteration>;
-    // Snapshots live only inside make_step; no iterative state is needed in recovery.
-    ParticleIterations save_particles();
-    void push_particles_and_deposit_current(ParticleIterations& states, const Field3d& electric,
+    using StepParticleStates = std::map<std::string, StepParticleState>;
+    // Step-local trial buffers live only inside make_step; no iterative state is needed in recovery.
+    StepParticleStates init_step_particles() const;
+    void push_particles_and_deposit_current(StepParticleStates& states, const Field3d& electric,
                                             const Field3d& magnetic);
-    void accept_particles(ParticleIterations& states);
-    ParticleIterations kinetic_states_;
+    void accept_particles(StepParticleStates& states);
+    StepParticleStates kinetic_states_;
     std::vector<Field3d> kinetic_thread_current_;   // per-thread kinetic current of one push
 
     // ---- Reduced field unknowns (independent Yee nodes) ---------------------
@@ -109,24 +102,20 @@ class SimulationEccapfim : public Simulation {
     Vector electric_free_;
     Field3d density_free_;
     EcsimFieldSystem field_system_;
-    Eigen::SparseMatrix<double> maxwell_;   // I + dt^2/4 curl_B curl_E on the unknowns
+    Eigen::SparseMatrix<double> maxwell_;   // I + dt^2/4 curl_B curl_E on the unknowns (E-only CG solvers)
 
-    // ---- E-only solve (B^n in the Lorentz force), eccapfim_coupled_fields.cpp for E+B
+    // ---- E-only solve (B^n in the Lorentz force), simulation_eccapfim_coupled_fields.cpp for E+B
+    enum class Preconditioner { Diagonal, IncompleteCholesky, Amgcl, BlockJacobi, MassMatrix };
     void solve_electric_field();
     Operator maxwell_row_;   // maxwell_ by rows
     Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> maxwell_solver_;
     Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower, Eigen::IncompleteCholesky<double>>
         maxwell_ic_solver_;
-    using AmgBackend = amgcl::backend::builtin<double>;
-    using AmgPreconditioner = amgcl::amg<AmgBackend, amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::spai0>;
-    using AmgSolver = amgcl::make_solver<AmgPreconditioner, amgcl::solver::cg<AmgBackend>>;
-    std::unique_ptr<AmgSolver> amgcl_solver_;
+    std::unique_ptr<AmgclMaxwellSolver> amgcl_solver_;
     using BlockJacobiSolver = Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper,
                                                        eccapfim::BlockJacobi<Eigen::SparseMatrix<double>>>;
     BlockJacobiSolver maxwell_block_solver_;
-    bool use_ic_ = false;
-    bool use_amgcl_ = false;
-    bool use_block_jacobi_ = false;
+    Preconditioner preconditioner_ = Preconditioner::Diagonal;
     bool use_ngmres_ = false;
     size_t amgcl_iterations_ = 0;
     double amgcl_error_ = 0;
@@ -138,7 +127,7 @@ class SimulationEccapfim : public Simulation {
     int history_ = 6;
     int particle_iterations_ = 100;
 
-    // ---- Coupled E_h, B_h solve (eccapfim_coupled_fields.cpp) ---------------
+    // ---- Coupled E_h, B_h solve (simulation_eccapfim_coupled_fields.cpp) ----
     // Anderson and NGMRES use the mass matrix as nonlinear preconditioner.
     enum class CoupledSolver { Anderson, Ngmres, NewtonKrylov };
     void solve_fields_coupled();
@@ -193,7 +182,7 @@ class SimulationEccapfim : public Simulation {
     double orbit_tolerance_ = 0.0;         // of the next evaluation; 0: configured
     void set_orbit_tolerance(double relative_residual, double contraction);
 
-    // ---- Mass matrix (eccapfim_mass_matrix.cpp) -----------------------------
+    // ---- Mass matrix (simulation_eccapfim_mass_matrix.cpp) ------------------
     // (dt/2) dJ/dE of the Crank-Nicolson point push of the particles at x^n
     // (Angus et al. 2023 freeze the orbits; the matrix is only a
     // preconditioner and is rebuilt every few steps anyway): the ECSIM
@@ -213,7 +202,6 @@ class SimulationEccapfim : public Simulation {
     eccapfim::MassSystem mass_system_;   // maxwell_ + (dt/2) M_p
     Eigen::SparseMatrix<double> mass_preconditioner_;
     Eigen::SparseLU<Eigen::SparseMatrix<double>> mass_solver_;
-    bool use_mass_matrix_ = false;
     bool mass_matrix_ready_ = false;
     bool mass_matrix_every_iteration_ = false;
     int mass_matrix_every_steps_ = 10;   // steps between rebuilds of the mass matrix

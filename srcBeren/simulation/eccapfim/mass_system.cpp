@@ -7,7 +7,7 @@
 #include "utils/blas.h"
 
 namespace eccapfim {
-void MassSystem::factor(Operator matrix) {
+void MassSystem::factor(Operator&& matrix) {
     RECORD_TIMER;
     matrix_ = std::move(matrix);
     matrix_.makeCompressed();
@@ -28,6 +28,7 @@ void MassSystem::factor(Operator matrix) {
 }
 
 void MassSystem::multiply(const Vector& x, Vector& y) const {
+    RECORD_TIMER;
     y.resize(rows());
     spmv(partitioned_, x, y);
 }
@@ -42,16 +43,19 @@ void MassSystem::apply_preconditioner(const Vector& x, Vector& y) const {
 
 // GMRES(m) on A P^{-1} u = b, x = P^{-1} u, P the node-block Jacobi matrix.
 bool MassSystem::solve_gmres(const Vector& rhs, Vector& x, double tolerance, int restart, int max_iterations,
-                             int& iterations) const {
+                             int& iterations) {
+    RECORD_TIMER;
     iterations = 0;
-    x = Vector::Zero(rows());
-    const double target = tolerance * std::sqrt(blas::squaredNorm(rhs));
+    x.resize(rows());
+    blas::fill(x, 0.0);
+    const double target = tolerance * blas::norm(rhs);
     if (target == 0.0)
         return true;
     Vector& r = residual_;
     Vector& w = product_;
     Vector& z = preconditioned_;
-    r = rhs;
+    r.resize(rows());
+    blas::copy(rhs, r);
     w.resize(rows());
     z.resize(rows());
     // Basis vectors are added as the Krylov space grows (most solves stop long
@@ -63,7 +67,7 @@ bool MassSystem::solve_gmres(const Vector& rhs, Vector& x, double tolerance, int
     Eigen::VectorXd cs(restart);
     Eigen::VectorXd sn(restart);
     Eigen::VectorXd g(restart + 1);
-    double beta = std::sqrt(blas::squaredNorm(r));
+    double beta = blas::norm(r);
     while (iterations < max_iterations) {
         if (beta <= target)
             return true;
@@ -81,7 +85,7 @@ bool MassSystem::solve_gmres(const Vector& rhs, Vector& x, double tolerance, int
                 blas::axpby(-h(i, k), basis[i], 1.0, w);
             }
 
-            h(k + 1, k) = std::sqrt(blas::squaredNorm(w));
+            h(k + 1, k) = blas::norm(w);
             if (static_cast<int>(basis.size()) < k + 2)
                 basis.emplace_back(rows());
             if (h(k + 1, k) > 0)
@@ -113,7 +117,7 @@ bool MassSystem::solve_gmres(const Vector& rhs, Vector& x, double tolerance, int
         blas::axpby(1.0, z, 1.0, x);
         multiply(x, w);
         blas::sum(1.0, rhs, -1.0, w, r);
-        beta = std::sqrt(blas::squaredNorm(r));
+        beta = blas::norm(r);
         if (!std::isfinite(beta))
             return false;
     }

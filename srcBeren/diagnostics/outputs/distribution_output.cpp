@@ -1,4 +1,4 @@
-#include "DistributionOutput.h"
+#include "distribution_output.h"
 
 #include <fstream>
 #include <iomanip>
@@ -13,10 +13,10 @@
 DistributionOutput::DistributionOutput(const std::vector<std::string>& species_names,
                                        const DistributionRequest& request, int interval, std::string basename)
     : species_names_(species_names), request_(request), interval_(interval), basename_(std::move(basename)) {
-    ensure_directory(".//Particles");
+    ensure_directory("./Particles");
     for (const std::string& name : species_names_) {
-        ensure_directory(".//Particles//" + name);
-        ensure_directory(".//Particles//" + name + "//Distribution");
+        ensure_directory("./Particles/" + name);
+        ensure_directory("./Particles/" + name + "/Distribution");
     }
 }
 
@@ -34,8 +34,8 @@ void DistributionOutput::output(int timestep, const Diagnostics&, const Diagnost
     for (const std::string& name : species_names_) {
         const Distribution& f = measured.distribution(name, basename_);
         std::ostringstream filename;
-        filename << ".//Particles//" << name << "//Distribution//" << basename_ << "_" << std::setw(6)
-                 << std::setfill('0') << timestep << ".txt";
+        filename << "./Particles/" << name << "/Distribution/" << basename_ << "_" << std::setw(6) << std::setfill('0')
+                 << timestep << ".txt";
         std::ofstream out(filename.str());
         if (!out.is_open())
             throw std::runtime_error("Cannot open " + filename.str() + " for writing");
@@ -51,8 +51,7 @@ void DistributionOutput::output(int timestep, const Diagnostics&, const Diagnost
         const double db = (y.max - y.min) / y.bins;
         for (int i = 0; i < x.bins; ++i)
             for (int j = 0; j < y.bins; ++j)
-                out << x.min + (i + 0.5) * da << " " << y.min + (j + 0.5) * db << " "
-                    << f.values[static_cast<size_t>(i) * y.bins + j] << "\n";
+                out << x.min + (i + 0.5) * da << " " << y.min + (j + 0.5) * db << " " << f.values(i, j) << "\n";
         close_output(out, filename.str());
     }
 }

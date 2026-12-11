@@ -140,8 +140,8 @@ void coupled_invariants() {
                     sim->fieldEn(i, j, k, 1) = 0.02 * std::sin(2 * M_PI * (i - 1) / 4);
                     sim->fieldBn(i, j, k, 2) = 0.03 * std::cos(2 * M_PI * (i - 1) / 4);
                 }
-        algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldEn, sim->domain);
-        algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldBn, sim->domain);
+        algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldEn, sim->domain, sim->bc_handler);
+        algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldBn, sim->domain, sim->bc_handler);
         if (particles) {
             // Charge-neutral initial positions include a corner and the periodic seam.
             for (const Vector3R& r : {Vector3R(2.79, 5.49, 2.69), Vector3R(0.35, 1.1, 0.45), Vector3R(1.5, 2.3, 1.4)}) {
@@ -239,7 +239,7 @@ void cylinder_er0_damping_balance() {
     config["DampingType"] = "Rectangle";
     config["DampCellsX_glob"] = {0, 0};
     config["DampCellsY_glob"] = {0, 0};
-    config["DampCellsZ_glob"] = {0, 5};
+    config["DampCellsZ_glob"] = {3, 5};
     config["Eccapfim"] = {{"preconditioner", "mass_matrix"}, {"coupled_fields", true}};
     std::unique_ptr<SimulationEccapfim> sim = simulation(config);
     sim->fieldBInit.data().setConstant(0.2);
@@ -323,7 +323,7 @@ void grazing_cylinder_orbit() {
                            {0.0007919688820674304, -0.0036242047577712943, -0.03936669479247835});
     algorithmsECCAPFIM::OrbitBoundaryEvents event;
     const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1.0, -0.001, 10.0,
-                                                              domain, 1e-3, 100, &sim->bc_handler, policy, &event);
+                                                              domain, 1e-3, 100, sim->bc_handler, policy, &event);
     const double radius = std::hypot(end.coord.x() - 30.0, end.coord.y() - 30.0);
     check::require(radius <= 30.0 + 1e-12, "grazing orbit ends outside the cylinder");
     if (event.removed == Face::CYLINDER)
@@ -368,7 +368,7 @@ struct MassProbe : SimulationEccapfim {
     }
 
     void start() {
-        kinetic_states_ = save_particles();
+        kinetic_states_ = init_step_particles();
     }
 
     Eigen::SparseMatrix<double> mass() {
@@ -434,7 +434,7 @@ void mass_matrix_response() {
     const auto current = [&](int i, int j, int k, int c, double value) {
         electric.setZero();
         electric(i + GHOST_CELLS, j + GHOST_CELLS, k + GHOST_CELLS, c) = value;
-        algorithmsECCAPFIM::copy_periodic_nodes(electric, sim.domain);
+        algorithmsECCAPFIM::copy_periodic_nodes(electric, sim.domain, sim.bc_handler);
         return sim.current(electric);
     };
     Eigen::Matrix3d response_sum = Eigen::Matrix3d::Zero();
@@ -606,6 +606,27 @@ void anderson_stall() {
             check::require(sim->nonlinear_iterations == 60 + 2, "without anderson_stall Anderson runs to the limit");
         else
             check::require(sim->nonlinear_iterations < 30, "anderson_stall stops Anderson on a residual floor");
+        sim->finalize();
+    }
+
+    // Anderson with coupled_history=0 (fallback to NGMRES) and coupled_history=1 (trimming 1x1 Gram).
+    for (const int history : {0, 1}) {
+        nlohmann::json config = settings();
+        config["Eccapfim"] = {{"preconditioner", "mass_matrix"},
+                              {"coupled_fields", true},
+                              {"coupled_solver", "anderson"},
+                              {"coupled_history", history},
+                              {"coupled_max_outer", 4},
+                              {"coupled_atol", 1e-30},
+                              {"coupled_rtol", 0.0},
+                              {"anderson_stall", 0},
+                              {"fallback_max_outer", 2},
+                              {"accept_rtol", 1.0}};
+        std::unique_ptr<SimulationEccapfim> sim = simulation(config);
+        sim->species.at("Electrons")->add_particle(Particle({2.79, 1.0, 1.0}, {0.3, 0.1, 0}));
+        sim->prepare_step(1);
+        sim->make_step(1);
+        check::require(sim->nonlinear_iterations == 4 + 2, "Anderson fallback with small history finishes cleanly");
         sim->finalize();
     }
 }

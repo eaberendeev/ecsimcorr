@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "runtime/profiler.h"
+
 namespace eccapfim {
 
 // Block-Jacobi preconditioner for a field matrix laid out as three consecutive
@@ -40,6 +42,7 @@ class BlockJacobi {
 
     template <typename MatType>
     BlockJacobi& compute(const MatType& mat) {
+        RECORD_TIMER;
         if (mat.rows() != mat.cols() || mat.rows() % 3 != 0)
             throw std::invalid_argument("block-Jacobi requires a square matrix with three components per node");
         const int blocks = static_cast<int>(mat.rows() / 3);
@@ -70,6 +73,7 @@ class BlockJacobi {
 
     template <typename Rhs, typename Dest>
     void _solve_impl(const Rhs& b, Dest& x) const {
+        RECORD_TIMER_PARAMS(static_cast<int64_t>(b.rows()) * (2 + 3) * sizeof(Scalar), timer::MeasureUnit::byte);
         x.resize(b.rows());
         if (b.rows() != rows())
             throw std::invalid_argument("block-Jacobi rhs size mismatch");

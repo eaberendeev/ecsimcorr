@@ -9,12 +9,12 @@
 
 #include "config/json_settings.h"
 #include "coupling/stencil.h"
-#include "diagnostics/outputs/DistributionOutput.h"
 #include "diagnostics/outputs/EnergySpectrumOutput.h"
 #include "diagnostics/outputs/ProbeOutput.h"
 #include "diagnostics/outputs/SliceOutputs.h"
 #include "diagnostics/outputs/StateOutputs.h"
 #include "diagnostics/outputs/TableOutputs.h"
+#include "diagnostics/outputs/distribution_output.h"
 #include "io/text_input.h"
 #include "runtime/logger.h"
 

@@ -44,13 +44,17 @@ struct DistributionRequest {
     // Markers with region_min <= r < region_max.
     Vector3R region_min;
     Vector3R region_max;
+
+    bool contains(const Vector3R& r) const;
 };
 
-// f(a, b) = (sum of marker weights in the bin) / (da db), row-major in (a, b);
+// f(a, b) = (sum of marker weights in the bin) / (da db);
 // sum f da db is the weight of the markers in the box within the axis ranges.
 struct Distribution {
     DistributionRequest request;
-    std::vector<double> values;
+    Array2D<double> values;
+
+    void add(double a, double b, double weight);
 };
 
 struct ProbeSample {

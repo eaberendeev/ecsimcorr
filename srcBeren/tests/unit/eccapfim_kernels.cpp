@@ -10,6 +10,14 @@
 namespace {
 constexpr int Z = static_cast<int>(Axis::Z);
 
+BoundaryConditionHandler make_periodic_bc(const Domain& domain) {
+    const nlohmann::json config = {
+        {"Boundary_conditions",
+         nlohmann::json::parse(
+             R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])")}};
+    return boundary_conditions_from_config(config, domain);
+}
+
 double physical_sum(const Field3d& field, const Domain& domain) {
     const int g = GHOST_CELLS;
     const Vector3I n = domain.num_cells();
@@ -48,11 +56,12 @@ void orbit_invariants() {
     for (const int ghost : {GHOST_CELLS}) {
         Domain domain;
         domain.init({5, 6, 7}, {0.7, 1.1, 0.4});
+        const BoundaryConditionHandler bc = make_periodic_bc(domain);
         Field3d electric(domain.size(), 3);
         Field3d magnetic(domain.size(), 3);
         magnetic.setZero();
         for (int p = 0; p < electric.capacity(); ++p) electric[p] = std::sin(0.13 * p);
-        algorithmsECCAPFIM::copy_periodic_nodes(electric, domain);
+        algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
         // Zero orbit, negative coordinates, exact half-grid planes, reverse paths,
         // corner crossing and several whole periods. Different x/y/z strides matter.
         const std::vector<std::pair<Vector3R, Vector3R>> paths = {
@@ -70,14 +79,14 @@ void orbit_invariants() {
             before.setZero();
             after.setZero();
             current.setZero();
-            algorithmsECCAPFIM::deposit_charge(before, start, charge, domain);
-            algorithmsECCAPFIM::deposit_charge(after, end, charge, domain);
+            algorithmsECCAPFIM::deposit_charge(before, start, charge, domain, bc);
+            algorithmsECCAPFIM::deposit_charge(after, end, charge, domain, bc);
             const Vector3R velocity = (end - start) / dt;
-            algorithmsECCAPFIM::deposit_orbit(current, start, end, velocity, charge, domain);
+            algorithmsECCAPFIM::deposit_orbit(current, start, end, velocity, charge, domain, bc);
             continuity(before, after, current, dt, domain, 2e-14);
             check::near(physical_sum(before, domain), charge, 2e-15, "charge normalization");
             const algorithmsECCAPFIM::OrbitFields gather =
-                algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain);
+                algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain, bc);
             // Explicit physical range avoids counting the duplicated periodic nodes.
             IndexRange range;
             range.start = Vector3I::Constant(ghost);
@@ -89,7 +98,7 @@ void orbit_invariants() {
         electric.data().setConstant(0.3);
         magnetic.data().setConstant(-0.2);
         const algorithmsECCAPFIM::OrbitFields gathered =
-            algorithmsECCAPFIM::gather_orbit(electric, magnetic, {-0.5, 0.3, 2.7}, {4.5, 7.0, -0.3}, domain);
+            algorithmsECCAPFIM::gather_orbit(electric, magnetic, {-0.5, 0.3, 2.7}, {4.5, 7.0, -0.3}, domain, bc);
         check::vector(gathered.electric, Vector3R::Constant(0.3), 2e-15, "constant electric field partition of unity");
         check::vector(gathered.magnetic, Vector3R::Constant(-0.2), 2e-15,
                       "quadratic magnetic gather partition of unity");
@@ -107,31 +116,31 @@ void orbit_invariants() {
         const double dt = 2.3;
         const double qm = -0.8;
         const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, qm, -0.7, dt,
-                                                                  domain, 1e-13, 100);
+                                                                  domain, 1e-13, 100, bc);
         const Vector3R b(0, 0, 0.5 * dt * qm * 1.7);
         const Vector3R vh =
             (initial.velocity + initial.velocity.cross(b) + b * initial.velocity.dot(b)) / (1 + b.dot(b));
         check::vector(end.velocity, 2.0 * vh - initial.velocity, 2e-13, "analytic CN gyro rotation");
         check::near(end.velocity.dot(end.velocity), initial.velocity.dot(initial.velocity), 2e-14,
                     "magnetic work is zero");
-        check::vector(end.coord, algorithmsECCAPFIM::wrap_position(initial.coord + dt * vh, domain), 2e-13,
+        check::vector(end.coord, algorithmsECCAPFIM::wrap_position(initial.coord + dt * vh, domain, bc), 2e-13,
                       "CN midpoint drift");
         check::require(algorithmsECCAPFIM::periodic_node(-1, 0, domain) == g + 4, "negative physical index mapping");
 
         // A spatially varying force with only four fixed-point iterations forces
         // time subdivision. Its J must still use the full dt normalization.
         for (int p = 0; p < electric.capacity(); ++p) electric[p] = 0.2 * std::sin(0.13 * p);
-        algorithmsECCAPFIM::copy_periodic_nodes(electric, domain);
+        algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
         magnetic.setZero();
         current.setZero();
-        const Particle subcycled =
-            algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, qm, -0.7, dt, domain, 1e-10, 4);
+        const Particle subcycled = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, qm, -0.7,
+                                                                        dt, domain, 1e-10, 4, bc);
         Field3d before(domain.size(), 1);
         Field3d after(domain.size(), 1);
         before.setZero();
         after.setZero();
-        algorithmsECCAPFIM::deposit_charge(before, initial.coord, -0.7, domain);
-        algorithmsECCAPFIM::deposit_charge(after, subcycled.coord, -0.7, domain);
+        algorithmsECCAPFIM::deposit_charge(before, initial.coord, -0.7, domain, bc);
+        algorithmsECCAPFIM::deposit_charge(after, subcycled.coord, -0.7, domain, bc);
         continuity(before, after, current, dt, domain, 3e-13);
         IndexRange range;
         range.start = Vector3I::Constant(ghost);
@@ -206,12 +215,12 @@ void wall_orbits() {
             algorithmsECCAPFIM::OrbitBoundaryEvents event;
             const Particle end =
                 algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, dt, domain, 1e-13,
-                                                     100, &sim->bc_handler, policy, &event);
+                                                     100, sim->bc_handler, policy, &event);
             const Face face = high ? Face::ZMAX : Face::ZMIN;
             check::near(end.velocity.squaredNorm(), initial.velocity.squaredNorm(), 1e-14, "wall does no kinetic work");
             if (reflecting) {
                 check::require(event.removed == Face::UNAVAILABLE, "reflected electron removed");
-                check::require(event.reflected[static_cast<size_t>(face)] == 1, "wall reflection count");
+                check::require(event.reflected(face) == 1, "wall reflection count");
                 check::near(end.coord.z(), high ? length - 0.3 : 0.3, 1e-13, "remaining-time reflected drift");
                 check::near(end.velocity.z(), -initial.velocity.z(), 1e-14, "specular reflected velocity");
             } else {
@@ -236,10 +245,9 @@ void wall_orbits() {
             algorithmsECCAPFIM::OrbitBoundaryEvents event;
             const Particle end =
                 algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, 3 * length, domain,
-                                                     1e-13, 100, &sim->bc_handler, policy, &event);
+                                                     1e-13, 100, sim->bc_handler, policy, &event);
             check::near(end.coord.z(), length - 0.2, 2e-12, "multiple wall hits in one step");
-            check::require(event.reflected[static_cast<size_t>(Face::ZMIN)] == 1 &&
-                               event.reflected[static_cast<size_t>(Face::ZMAX)] == 2,
+            check::require(event.reflected(Face::ZMIN) == 1 && event.reflected(Face::ZMAX) == 2,
                            "multiple reflection counts");
         }
 
@@ -274,7 +282,7 @@ void accelerated_wall_orbits() {
                 algorithmsECCAPFIM::OrbitBoundaryEvents event;
                 const Particle end =
                     algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, dt, domain,
-                                                         1e-12, 100, &sim->bc_handler, policy, &event);
+                                                         1e-12, 100, sim->bc_handler, policy, &event);
                 const double rest = dt - hit_time;
                 check::near(end.coord.z(),
                             reflecting ? wall + sign * (-hit_speed * rest + 0.5 * acceleration * rest * rest) : wall,
@@ -322,7 +330,7 @@ void decelerating_wall_orbits() {
             algorithmsECCAPFIM::OrbitBoundaryEvents event;
             const Particle end =
                 algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, -1, -0.7, dt, domain, 1e-14,
-                                                     100, &sim->bc_handler, policy, &event);
+                                                     100, sim->bc_handler, policy, &event);
             const double rest = dt - hit_time;
             const double final_speed = reflecting ? -hit_speed - acceleration * rest : hit_speed;
             const double final_position =
@@ -333,8 +341,7 @@ void decelerating_wall_orbits() {
             check::near(end.coord.x(), initial.coord.x() + initial.velocity.x() * (reflecting ? dt : hit_time), 1e-12,
                         "decelerating wall impact time from transverse drift");
             check::require(event.removed == (reflecting ? Face::UNAVAILABLE : face), "decelerating wall fate");
-            check::require(event.reflected[static_cast<size_t>(face)] == (reflecting ? 1 : 0),
-                           "decelerating wall reflection count");
+            check::require(event.reflected(face) == (reflecting ? 1 : 0), "decelerating wall reflection count");
             const IndexRange range = sim->bc_handler.active_range(domain.grid);
             check::near(0.5 * 0.7 * (end.velocity.squaredNorm() - initial.velocity.squaredNorm()),
                         dt * dot_product_sum(electric, current, range), 2e-13,
@@ -345,8 +352,8 @@ void decelerating_wall_orbits() {
             Field3d after(domain.size(), 1);
             before.setZero();
             after.setZero();
-            algorithmsECCAPFIM::deposit_charge(before, initial.coord, -0.7, domain, &sim->bc_handler);
-            algorithmsECCAPFIM::deposit_charge(after, end.coord, -0.7, domain, &sim->bc_handler);
+            algorithmsECCAPFIM::deposit_charge(before, initial.coord, -0.7, domain, sim->bc_handler);
+            algorithmsECCAPFIM::deposit_charge(after, end.coord, -0.7, domain, sim->bc_handler);
             const int ghost = GHOST_CELLS;
             Vector3I nodes = domain.num_cells();
             ++nodes[Z];
@@ -357,7 +364,7 @@ void decelerating_wall_orbits() {
                         double divergence = 0;
                         for (int d = 0; d < 3; ++d) {
                             Vector3I prev = node;
-                            prev[d] = algorithmsECCAPFIM::node_owner(node[d] - ghost - 1, d, domain, &sim->bc_handler);
+                            prev[d] = algorithmsECCAPFIM::node_owner(node[d] - ghost - 1, d, domain, sim->bc_handler);
                             divergence +=
                                 (current(node.x(), node.y(), node.z(), d) - current(prev.x(), prev.y(), prev.z(), d)) /
                                 domain.cell_size(d);
@@ -392,7 +399,7 @@ void mixed_boundary_deposit() {
             Field3d magnetic(domain.size(), 3);
             magnetic.setZero();
             for (int p = 0; p < electric.capacity(); ++p) electric[p] = std::sin(0.13 * p);
-            algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, &bc);
+            algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
             for (bool upper : {false, true}) {
                 Vector3R start = domain.geom.box_max - Vector3R::Constant(0.01);
                 start[axis] = upper ? domain.geom.box_max[axis] - 0.1 : 0.1;
@@ -406,11 +413,11 @@ void mixed_boundary_deposit() {
                 before.setZero();
                 at_wall.setZero();
                 current.setZero();
-                algorithmsECCAPFIM::deposit_charge(before, start, charge, domain, &bc);
-                algorithmsECCAPFIM::deposit_charge(at_wall, end, charge, domain, &bc);
-                algorithmsECCAPFIM::deposit_orbit(current, start, end, (end - start) / dt, charge, domain, &bc);
+                algorithmsECCAPFIM::deposit_charge(before, start, charge, domain, bc);
+                algorithmsECCAPFIM::deposit_charge(at_wall, end, charge, domain, bc);
+                algorithmsECCAPFIM::deposit_orbit(current, start, end, (end - start) / dt, charge, domain, bc);
                 const algorithmsECCAPFIM::OrbitFields fields =
-                    algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain, &bc);
+                    algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain, bc);
                 check::near(dt * dot_product_sum(electric, current, bc.active_range(domain.grid)),
                             charge * (end - start).dot(fields.electric), 2e-13,
                             "mixed boundary gather/scatter work with periodic corner crossing");
@@ -423,7 +430,7 @@ void mixed_boundary_deposit() {
                             double divergence = 0;
                             for (int d = 0; d < 3; ++d) {
                                 Vector3I prev = node;
-                                prev[d] = algorithmsECCAPFIM::node_owner(node[d] - ghost - 1, d, domain, &bc);
+                                prev[d] = algorithmsECCAPFIM::node_owner(node[d] - ghost - 1, d, domain, bc);
                                 divergence += (current(node.x(), node.y(), node.z(), d) -
                                                current(prev.x(), prev.y(), prev.z(), d)) /
                                               domain.cell_size(d);
@@ -447,6 +454,7 @@ void mixed_boundary_deposit() {
 void magnetized_orbits() {
     Domain domain;
     domain.init({8, 8, 8}, {1, 1, 1});
+    const BoundaryConditionHandler bc = make_periodic_bc(domain);
     Field3d electric(domain.size(), 3);
     Field3d magnetic(domain.size(), 3);
     Field3d current(domain.size(), 3);
@@ -461,8 +469,8 @@ void magnetized_orbits() {
                     electric(i + g, j + g, k + g, c) = 0.1 * std::sin(0.13 * (3 * ((i * 8 + j) * 8 + k) + c));
                     magnetic(i + g, j + g, k + g, c) = c == 2 ? 1.0 : 0.0;
                 }
-    algorithmsECCAPFIM::copy_periodic_nodes(electric, domain);
-    algorithmsECCAPFIM::copy_periodic_nodes(magnetic, domain);
+    algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
+    algorithmsECCAPFIM::copy_periodic_nodes(magnetic, domain, bc);
     std::mt19937 rng(3);
     std::uniform_real_distribution<double> position(0.0, 8.0);
     std::normal_distribution<double> thermal(0.0, 0.1);
@@ -474,11 +482,11 @@ void magnetized_orbits() {
                                {thermal(rng), thermal(rng), thermal(rng)});
         current.setZero();
         const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, qm, -1e-3, dt,
-                                                                  domain, 1e-12, 100);
+                                                                  domain, 1e-12, 100, bc);
         Vector3R displacement = end.coord - initial.coord;
         for (int a = 0; a < 3; ++a) displacement[a] -= 8.0 * std::round(displacement[a] / 8.0);
-        const algorithmsECCAPFIM::OrbitFields fields =
-            algorithmsECCAPFIM::gather_orbit(electric, magnetic, initial.coord, initial.coord + displacement, domain);
+        const algorithmsECCAPFIM::OrbitFields fields = algorithmsECCAPFIM::gather_orbit(
+            electric, magnetic, initial.coord, initial.coord + displacement, domain, bc);
         const Vector3R vh = 0.5 * (initial.velocity + end.velocity);
         const double velocity_residual =
             (end.velocity - initial.velocity - dt * qm * (fields.electric + vh.cross(fields.magnetic))).length();
@@ -495,11 +503,12 @@ void magnetized_orbits() {
 void sticky_substeps() {
     Domain domain;
     domain.init({5, 6, 7}, {0.7, 1.1, 0.4});
+    const BoundaryConditionHandler bc = make_periodic_bc(domain);
     Field3d electric(domain.size(), 3);
     Field3d magnetic(domain.size(), 3);
     magnetic.setZero();
     for (int p = 0; p < electric.capacity(); ++p) electric[p] = 0.2 * std::sin(0.13 * p);
-    algorithmsECCAPFIM::copy_periodic_nodes(electric, domain);
+    algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
     const Particle initial({3.49, 6.59, 2.79}, {0.4, -0.2, 0.1});
     const double dt = 2.3;
     const double qm = -0.8;
@@ -511,17 +520,17 @@ void sticky_substeps() {
     first.setZero();
     second.setZero();
     third.setZero();
-    algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, first, qm, charge, dt, domain, 1e-10, 4, nullptr,
+    algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, first, qm, charge, dt, domain, 1e-10, 4, bc,
                                          PathPolicy::none(), &events);
     check::require(events.halvings > 0 && events.level > 0, "four iterations must split the step");
     const int level = events.level;
     const Particle kept = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, second, qm, charge, dt,
-                                                               domain, 1e-10, 4, nullptr, PathPolicy::none(), &events);
+                                                               domain, 1e-10, 4, bc, PathPolicy::none(), &events);
     check::require(events.level == level, "the substep level is kept");
     check::require(events.halvings == 0, "a kept level needs no further halving");
     check::require(events.substeps >= (1 << level), "substeps are at most dt / 2^level");
     const Particle again = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, third, qm, charge, dt,
-                                                                domain, 1e-10, 4, nullptr, PathPolicy::none(), &events);
+                                                                domain, 1e-10, 4, bc, PathPolicy::none(), &events);
     check::require(again.coord == kept.coord && again.velocity == kept.velocity, "repeated orbit is identical");
     check::require(second.data() == third.data(), "repeated current is identical");
     IndexRange range;
@@ -531,9 +540,38 @@ void sticky_substeps() {
     check::near(kinetic_change, dt * dot_product_sum(electric, second, range), 2e-10,
                 "kept substeps: particle energy equals full-step current work");
     algorithmsECCAPFIM::OrbitBoundaryEvents fresh;
-    algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, third, qm, charge, dt, domain, 1e-10, 100,
-                                         nullptr, PathPolicy::none(), &fresh);
+    algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, third, qm, charge, dt, domain, 1e-10, 100, bc,
+                                         PathPolicy::none(), &fresh);
     check::require(fresh.level == 0 && fresh.substeps == 1, "a new step starts without the kept split");
+
+    // A Lorentz halving followed by a tiny wall-limited substep must not
+    // inflate the sticky level from the wall-hit time.
+    std::unique_ptr<Simulation> sim = simulation(wall_settings(false));
+    const Domain& wall_domain = sim->domain;
+    const PathPolicy policy = sim->bc_handler.path_policy(*sim->species.at("Electrons"), wall_domain);
+    Field3d wall_e(wall_domain.size(), 3);
+    Field3d wall_b(wall_domain.size(), 3);
+    Field3d wall_j(wall_domain.size(), 3);
+    wall_b.setZero();
+    for (int p = 0; p < wall_e.capacity(); ++p) wall_e[p] = 0.5 * std::sin(0.23 * p);
+    algorithmsECCAPFIM::copy_periodic_nodes(wall_e, wall_domain, sim->bc_handler);
+    sim->bc_handler.apply_to_fields(wall_e, FieldType::ELECTRIC, wall_domain);
+    const double z_max = wall_domain.geom.box_max.z();
+    const Particle near_wall({1.4, 2.75, z_max - (0.5 + 1e-9)}, {0.0, 0.0, 1.0});
+    algorithmsECCAPFIM::OrbitBoundaryEvents wall_events;
+    wall_j.setZero();
+    algorithmsECCAPFIM::advance_particle(near_wall, wall_e, wall_b, wall_j, -1.0, -0.7, 1.0, wall_domain, 1e-8, 2,
+                                         sim->bc_handler, policy, &wall_events);
+    check::require(wall_events.removed == Face::ZMAX, "orbit reaches open wall");
+    check::require(wall_events.halvings > 0, "wall test must trigger Lorentz halving");
+    check::require(wall_events.level < 10, "wall shortening must not inflate sticky substep level");
+    const int wall_level = wall_events.level;
+    wall_j.setZero();
+    algorithmsECCAPFIM::advance_particle(near_wall, wall_e, wall_b, wall_j, -1.0, -0.7, 1.0, wall_domain, 1e-8, 2,
+                                         sim->bc_handler, policy, &wall_events);
+    check::require(wall_events.removed == Face::ZMAX && wall_events.level == wall_level,
+                   "repeated wall orbit succeeds with sticky level");
+    sim->finalize();
 }
 
 // The mass system on a periodic grid against a direct sparse solve: a
@@ -573,7 +611,7 @@ void mass_system() {
     Operator sparse(rows, rows);
     sparse.setFromTriplets(triplets.begin(), triplets.end());
     eccapfim::MassSystem system;
-    system.factor(sparse);
+    system.factor(Operator(sparse));
 
     const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(rows, -1, 1).array().sin();
     Eigen::VectorXd product;
