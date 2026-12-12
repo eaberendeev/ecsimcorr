@@ -122,6 +122,7 @@ class Grid {
     int periodic_node_owner(int index, int axis) const {
         const int node = index - GHOST_CELLS;
         const int n = num_cells_[axis];
+        // Stencils reach only a few nodes past a face: wrap without division there.
         if (node >= 0 && node < n)
             return index;
         const int wrapped = node % n;

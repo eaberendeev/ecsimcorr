@@ -600,6 +600,26 @@ double squaredNorm(const Field3dBase<T>& a) {
 }
 
 template <typename T>
+double norm(const Field3dBase<T>& a) {
+    return a.norm();
+}
+
+template <typename T>
+void cwise_mul(Field3dBase<T>& a, const Field3dBase<T>& b) {
+    blas::cwise_mul(a.data(), b.data());
+}
+
+template <typename T>
+void cwise_mul(const Field3dBase<T>& a, const Field3dBase<T>& b, Field3dBase<T>& c) {
+    blas::cwise_mul(a.data(), b.data(), c.data());
+}
+
+template <typename T>
+bool allFinite(const Field3dBase<T>& a) {
+    return blas::allFinite(a.data());
+}
+
+template <typename T>
 void fill(Field3dBase<T>& a, const T val) {
     blas::fill(a.data(), val);
 }

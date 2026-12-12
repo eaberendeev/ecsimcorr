@@ -17,15 +17,23 @@ struct Stencil3D {
     }
 
     double& operator()(int local, Axis axis) {
-        assert(local >= 0 && local < N);
-        assert(static_cast<int>(axis) >= 0 && static_cast<int>(axis) < 3);
-        return weights[static_cast<int>(axis) * N + local];
+        return this->operator()(local, static_cast<int>(axis));
     }
 
     const double& operator()(int local, Axis axis) const {
+        return this->operator()(local, static_cast<int>(axis));
+    }
+
+    double& operator()(int local, int axis) {
         assert(local >= 0 && local < N);
-        assert(static_cast<int>(axis) >= 0 && static_cast<int>(axis) < 3);
-        return weights[static_cast<int>(axis) * N + local];
+        assert(axis >= 0 && axis < 3);
+        return weights[axis * N + local];
+    }
+
+    const double& operator()(int local, int axis) const {
+        assert(local >= 0 && local < N);
+        assert(axis >= 0 && axis < 3);
+        return weights[axis * N + local];
     }
 };
 
@@ -41,16 +49,21 @@ Stencil3D<N> make_stencil_at(const Vector3R& coord, const Vector3I& origin, cons
     // Across-node SIMD helps the four-node quadratic envelope. Linear weights
     // are faster with the axis-major loop (measured separately in Release).
     if constexpr (ShapeFn == Shape2 && N == 4) {
+        const Vector3R tmp = Vector3R(double(origin[0]), double(origin[1]), double(origin[2])) - u;
+
 #pragma omp simd
         for (int local = 0; local < N; ++local) {
-            stencil(local, Axis::X) = ShapeFn(double(stencil.node(local, Axis::X)) - u.x());
-            stencil(local, Axis::Y) = ShapeFn(double(stencil.node(local, Axis::Y)) - u.y());
-            stencil(local, Axis::Z) = ShapeFn(double(stencil.node(local, Axis::Z)) - u.z());
+            stencil(local, Axis::X) = ShapeFn(tmp[0] + static_cast<double>(local));
+            stencil(local, Axis::Y) = ShapeFn(tmp[1] + static_cast<double>(local));
+            stencil(local, Axis::Z) = ShapeFn(tmp[2] + static_cast<double>(local));
         }
     } else {
-        for (Axis axis : {Axis::X, Axis::Y, Axis::Z})
-            for (int local = 0; local < N; ++local)
-                stencil(local, axis) = ShapeFn(double(stencil.node(local, axis)) - u[axis]);
+        for (int axis = 0; axis < 3; ++axis) {
+            const double tmp = static_cast<double>(origin[axis]) - u[axis];
+            for (int local = 0; local < N; ++local) {
+                stencil(local, axis) = ShapeFn(tmp + static_cast<double>(local));
+            }
+        }
     }
     return stencil;
 }

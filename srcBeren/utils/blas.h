@@ -1,6 +1,10 @@
+#pragma once
+
 #include <omp.h>
 
 #include <Eigen/Dense>
+#include <cassert>
+#include <cmath>
 
 #include "runtime/profiler.h"
 
@@ -87,6 +91,11 @@ static inline T squaredNorm(const Eigen::VectorX<T>& x) {
     }
 
     return static_cast<T>(res);
+}
+
+template <typename T, typename inner_t = double>
+static inline T norm(const Eigen::VectorX<T>& x) {
+    return std::sqrt(squaredNorm<T, inner_t>(x));
 }
 
 // If ||x||!=0, then returns dot(x, y)/||x||^2; else returns 0. Hold run-to run reproducibility for the same vectors and
@@ -232,6 +241,46 @@ static inline void copy(const Eigen::VectorX<T1>& x, Eigen::VectorX<T2>& y) {
     for (int i = 0; i < size; ++i) {
         y[i] = static_cast<T2>(x[i]);
     }
+}
+
+// a *= b (element-wise)
+template <typename T>
+static inline void cwise_mul(Eigen::VectorX<T>& a, const Eigen::VectorX<T>& b) {
+    assert(a.rows() == b.rows());
+    const int size = a.rows();
+    RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
+
+#pragma omp parallel for simd if (useOmp(size))
+    for (int i = 0; i < size; ++i) {
+        a[i] *= b[i];
+    }
+}
+
+// c = a * b (element-wise)
+template <typename T>
+static inline void cwise_mul(const Eigen::VectorX<T>& a, const Eigen::VectorX<T>& b, Eigen::VectorX<T>& c) {
+    assert(a.rows() == b.rows() && a.rows() == c.rows());
+    const int size = a.rows();
+    RECORD_TIMER_PARAMS(3 * size * sizeof(T), timer::MeasureUnit::byte);
+
+#pragma omp parallel for simd if (useOmp(size))
+    for (int i = 0; i < size; ++i) {
+        c[i] = a[i] * b[i];
+    }
+}
+
+template <typename T>
+static inline bool allFinite(const Eigen::VectorX<T>& x) {
+    const int size = x.rows();
+    RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
+
+    int finite = 1;
+#pragma omp parallel for reduction(& : finite) if (useOmp(size))
+    for (int i = 0; i < size; ++i) {
+        if (!std::isfinite(x[i]))
+            finite = 0;
+    }
+    return finite != 0;
 }
 
 }   // namespace blas
