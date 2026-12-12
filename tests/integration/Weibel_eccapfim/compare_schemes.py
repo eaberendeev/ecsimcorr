@@ -2,16 +2,40 @@
 """Compare matched ECCAPFIM/ECSIM-Corr Weibel calculations.
 
 Each ROOT/{scheme}_dt{dt} contains configs, energy.txt, z-resolved field
-slices, Performance/globalFunctions.time and runtime.json. The field diagnostic
+slices, beren3d.log (with VerboseStep=true, or legacy
+Performance/globalFunctions.time) and runtime.json. The field diagnostic
 must contain every unique physical Z node; averaging isolates kz=0.
 """
 import argparse
 import json
 from pathlib import Path
+import re
 
 import numpy as np
 
 from check_weibel import MODES, FIT_WINDOW, fit_growth, gamma_theory, read_plane
+
+STEP_WALL_TIME_RE = re.compile(r"^\[(\d+)\]\s+Step wall time:\s+([0-9eE.+-]+)\s+s\s*$")
+
+
+def read_step_timings(directory):
+    for log_name in ("beren3d.log", "run.log"):
+        log_path = directory / log_name
+        if not log_path.is_file():
+            continue
+        steps, totals = [], []
+        for line in log_path.read_text().splitlines():
+            match = STEP_WALL_TIME_RE.match(line.strip())
+            if match:
+                steps.append(int(match.group(1)))
+                totals.append(float(match.group(2)))
+        if steps:
+            return np.array(steps, dtype=int), np.array(totals, dtype=float)
+    legacy = directory / "Performance/globalFunctions.time"
+    if legacy.is_file():
+        timing = np.atleast_1d(np.genfromtxt(legacy, names=True))
+        return np.asarray(timing["Time"], dtype=int), np.asarray(timing["Total"], dtype=float)
+    raise ValueError(f"No step wall times found in {directory} (expected beren3d.log with VerboseStep=true)")
 
 
 def analyze_case(directory):
@@ -19,10 +43,10 @@ def analyze_case(directory):
     pcfg = json.loads((directory / "particles_config.json").read_text())
     runtime = json.loads((directory / "runtime.json").read_text())
     rows = np.atleast_1d(np.genfromtxt(directory / "energy.txt", names=True))
-    timing = np.atleast_1d(np.genfromtxt(directory / "Performance/globalFunctions.time", names=True))
+    timing_steps, timing_totals = read_step_timings(directory)
     if any(not np.all(np.isfinite(rows[n])) for n in rows.dtype.names):
         raise ValueError(f"Nonfinite diagnostics in {directory}")
-    if not np.all(np.isfinite(timing["Total"])) or np.any(timing["Total"] <= 0):
+    if not np.all(np.isfinite(timing_totals)) or np.any(timing_totals <= 0):
         raise ValueError(f"Invalid timing in {directory}")
     if not np.isclose(rows["Time"][-1], cfg["LastTimestep"] * cfg["Dt"]):
         raise ValueError(f"Incomplete calculation in {directory}")
@@ -54,9 +78,9 @@ def analyze_case(directory):
         fits[str(mode)] = fit
     total = rows["Electrons"] + rows["energyFieldE"] + rows["energyFieldB"]
     anisotropy = 2 * rows["ElectronsZ"] / rows["ElectronsXY"]
-    linear_timing = timing["Total"][(timing["Time"] * cfg["Dt"] >= FIT_WINDOW[0]) &
-                                    (timing["Time"] * cfg["Dt"] <= FIT_WINDOW[1])]
-    warm_timing = timing["Total"][timing["Time"] > 5]
+    linear_timing = timing_totals[(timing_steps * cfg["Dt"] >= FIT_WINDOW[0]) &
+                                  (timing_steps * cfg["Dt"] <= FIT_WINDOW[1])]
+    warm_timing = timing_totals[timing_steps > 5]
     count = rows["ElectronsParticles"]
     if not np.all(count == count[0]):
         raise ValueError(f"Particle count changed in {directory}")

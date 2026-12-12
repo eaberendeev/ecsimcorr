@@ -86,6 +86,9 @@ class SimulationEccapfim : public Simulation {
     void accept_particles(StepParticleStates& states);
     StepParticleStates kinetic_states_;
     std::vector<Field3d> kinetic_thread_current_;   // per-thread kinetic current of one push
+    // True during finite-difference probes: particle orbits read the base
+    // trial/level state without mutating it, so F(x) stays reproducible.
+    bool freeze_orbit_state_ = false;
 
     // ---- Reduced field unknowns (independent Yee nodes) ---------------------
     int reduced_dof(int i, int j, int k, int component) const;

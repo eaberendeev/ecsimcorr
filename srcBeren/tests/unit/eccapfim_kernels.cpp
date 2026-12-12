@@ -3,6 +3,7 @@
 
 #include "config/boundary_config.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
+#include "simulation/eccapfim/eccapfim_solvers.h"
 #include "simulation/eccapfim/mass_system.h"
 #include "simulation/simulation.h"
 #include "test_support.h"
@@ -625,6 +626,46 @@ void mass_system() {
     check::near((x - reference).norm() / reference.norm(), 0, 1e-10, "GMRES equals the direct solve");
 }
 
+// Restarted FGMRES with a deliberately nonlinear right preconditioner (truncated
+// inner GMRES whose action depends on the input vector and iteration count).
+void fgmres_nonlinear_preconditioner() {
+    const int n = 40;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(n, n);
+    for (int i = 0; i < n; ++i) {
+        a(i, i) = 2.5 + 0.1 * i;
+        if (i + 1 < n) {
+            a(i, i + 1) = -0.8;
+            a(i + 1, i) = 0.6;
+        }
+        if (i + 3 < n)
+            a(i, i + 3) = -0.35;
+    }
+    const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(n, -1.0, 1.0).array().sin();
+    int call_count = 0;
+    const auto apply_a = [&](const Eigen::VectorXd& v) -> Eigen::VectorXd { return a * v; };
+    const auto apply_nonlinear_p = [&](const Eigen::VectorXd& v) -> Eigen::VectorXd {
+        // Variable diagonal scaling + mild state-dependent perturbation mimics an
+        // inexact inner Krylov solve: P(c1 v1 + c2 v2) != c1 P(v1) + c2 P(v2).
+        ++call_count;
+        Eigen::VectorXd out(n);
+        const double phase = 0.25 * std::sin(static_cast<double>(call_count));
+        for (int i = 0; i < n; ++i) {
+            const double weight = a(i, i) * (1.0 + phase * ((i % 2 == 0) ? 1.0 : -1.0));
+            out[i] = v[i] / weight;
+        }
+        return out;
+    };
+
+    eccapfim::FgmresResult result;
+    const Eigen::VectorXd x = eccapfim::solve_fgmres(rhs, 1e-10, /*restart=*/6, /*max_iterations=*/80,
+                                                     /*preconditioned=*/true, apply_a, apply_nonlinear_p, result);
+    check::require(result.ok && result.converged, "restarted FGMRES converges with nonlinear right preconditioner");
+    check::require(result.iterations > 6, "FGMRES exercises at least one restart cycle");
+    const double rel_residual = (a * x - rhs).norm() / rhs.norm();
+    check::require(rel_residual < 1e-9,
+                   "FGMRES true relative residual stays small, got " + std::to_string(rel_residual));
+}
+
 int main() {
     return check::run([] {
         orbit_invariants();
@@ -635,5 +676,6 @@ int main() {
         mixed_boundary_deposit();
         check::scenario("ECCAPFIM magnetized orbits converge without substeps", magnetized_orbits);
         check::scenario("ECCAPFIM mass system: block-Jacobi GMRES", mass_system);
+        check::scenario("ECCAPFIM restarted FGMRES with nonlinear preconditioner", fgmres_nonlinear_preconditioner);
     });
 }

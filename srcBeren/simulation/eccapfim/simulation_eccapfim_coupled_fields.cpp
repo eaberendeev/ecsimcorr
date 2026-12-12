@@ -11,28 +11,25 @@
 #include <utility>
 
 #include "algorithms_eccapfim.h"
+#include "eccapfim_solvers.h"
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
 #include "simulation_eccapfim.h"
 #include "utils/blas.h"
 
 namespace {
-// Solves min_c ||sum_j c_j cols[j] + rhs||_2 through the m x m scaled Gram
-// matrix G_ij = cols[i] . cols[j], keeping all O(N) work in parallel blas.
-Eigen::VectorXd solve_scaled_gram(const std::vector<Eigen::VectorXd>& cols, const Eigen::VectorXd& rhs) {
-    const int m = static_cast<int>(cols.size());
-    Eigen::MatrixXd gram(m, m);
-    Eigen::VectorXd projection(m);
-    Eigen::VectorXd scale(m);
-    for (int i = 0; i < m; ++i) {
-        for (int j = 0; j <= i; ++j) gram(i, j) = gram(j, i) = blas::dot(cols[i], cols[j]);
-        projection[i] = -blas::dot(cols[i], rhs);
-        scale[i] = gram(i, i) > 0.0 ? 1.0 / std::sqrt(gram(i, i)) : 0.0;
+struct ScopedFlag {
+    bool& target;
+    bool previous;
+
+    ScopedFlag(bool& flag, bool value) : target(flag), previous(flag) {
+        target = value;
     }
 
-    const Eigen::MatrixXd scaled = scale.asDiagonal() * gram * scale.asDiagonal();
-    return scale.cwiseProduct(scaled.completeOrthogonalDecomposition().solve(scale.cwiseProduct(projection)));
-}
+    ~ScopedFlag() {
+        target = previous;
+    }
+};
 }   // namespace
 
 SimulationEccapfim::Vector SimulationEccapfim::pack6(const Field3d& electric, const Field3d& magnetic) const {
@@ -113,6 +110,7 @@ SimulationEccapfim::Vector SimulationEccapfim::jacobian_vector(const Vector& sta
     const double epsilon = 1e-7 * (1.0 + blas::norm(state)) / direction_norm;
     Vector perturbed(state.size());
     blas::sum(1.0, state, epsilon, direction, perturbed);
+    const ScopedFlag freeze(freeze_orbit_state_, true);
     Vector result = coupled_residual(perturbed);
     blas::axpby(-1.0, base_residual, 1.0, result);
     blas::scale(result, 1.0 / epsilon);
@@ -154,69 +152,19 @@ SimulationEccapfim::Vector SimulationEccapfim::gmres(const Vector& state, const 
                                                      bool& ok) {
     RECORD_TIMER;
     const int n = static_cast<int>(rhs.size());
-    iterations = 0;
-    ok = true;
-    if (n == 0)
-        return Vector(0);
-    const double beta = blas::norm(rhs);
-    if (beta == 0.0) {
-        Vector zero(n);
-        blas::fill(zero, 0.0);
-        return zero;
-    }
-
-    const int max_iterations = std::min(coupled_gmres_max_, n);
-    std::vector<Vector> basis(max_iterations + 1);
-    Eigen::MatrixXd hessenberg = Eigen::MatrixXd::Zero(max_iterations + 1, max_iterations);
-    basis[0].resize(n);
-    blas::sum(1.0 / beta, rhs, 0.0, rhs, basis[0]);
     Vector base_residual(n);
     blas::sum(-1.0, rhs, 0.0, rhs, base_residual);   // rhs = -F(state).
-    Eigen::VectorXd final_coefficients;
-
-    for (int j = 0; j < max_iterations; ++j) {
-        const Vector preconditioned = apply_right_preconditioner(basis[j]);
-        Vector w = jacobian_vector(state, preconditioned, base_residual);
-        for (int i = 0; i <= j; ++i) {
-            hessenberg(i, j) = blas::dot(w, basis[i]);
-            blas::axpby(-hessenberg(i, j), basis[i], 1.0, w);
-        }
-        // One reorthogonalization pass keeps the small Krylov basis stable.
-        for (int i = 0; i <= j; ++i) {
-            const double correction = blas::dot(w, basis[i]);
-            hessenberg(i, j) += correction;
-            blas::axpby(-correction, basis[i], 1.0, w);
-        }
-
-        hessenberg(j + 1, j) = blas::norm(w);
-        if (hessenberg(j + 1, j) > 1e-15) {
-            basis[j + 1].resize(n);
-            blas::sum(1.0 / hessenberg(j + 1, j), w, 0.0, w, basis[j + 1]);
-        }
-
-        Eigen::VectorXd rhs_small = Eigen::VectorXd::Zero(j + 2);
-        rhs_small[0] = beta;
-        const Eigen::VectorXd coefficients =
-            hessenberg.topLeftCorner(j + 2, j + 1).colPivHouseholderQr().solve(rhs_small);
-        iterations = j + 1;
-        if (!coefficients.allFinite()) {
-            ok = false;
-            break;
-        }
-
-        final_coefficients = coefficients;
-        const double linear_residual = (rhs_small - hessenberg.topLeftCorner(j + 2, j + 1) * coefficients).norm();
-        if (linear_residual <= 1e-10 * beta)
-            break;
-        if (hessenberg(j + 1, j) <= 1e-15)
-            break;
-    }
-
-    Vector solution(n);
-    blas::fill(solution, 0.0);
-    for (int i = 0; i < final_coefficients.size(); ++i) blas::axpby(final_coefficients[i], basis[i], 1.0, solution);
-    ok = ok && blas::allFinite(solution);
-    return apply_right_preconditioner(solution);
+    eccapfim::FgmresResult result;
+    const bool preconditioned = preconditioner_ == Preconditioner::MassMatrix;
+    const auto apply_jacobian = [&](const Vector& direction) -> Vector {
+        return jacobian_vector(state, direction, base_residual);
+    };
+    const auto apply_precond = [&](const Vector& vector) -> Vector { return apply_right_preconditioner(vector); };
+    Vector solution = eccapfim::solve_fgmres(rhs, 1e-10, coupled_gmres_restart_, coupled_gmres_max_, preconditioned,
+                                             apply_jacobian, apply_precond, result);
+    iterations = result.iterations;
+    ok = result.ok;
+    return solution;
 }
 
 // Newton-Krylov: GMRES on finite-difference Jacobian products, each of which
@@ -376,7 +324,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
             dF[j].resize(residual.size());
             blas::sum(1.0, history_f[j], -1.0, residual_m, dF[j]);
         }
-        const Eigen::VectorXd beta = solve_scaled_gram(dF, residual_m);
+        const Eigen::VectorXd beta = eccapfim::solve_scaled_gram(dF, residual_m);
         const double beta_sum = beta.sum();
         Vector state_a(state.size());
         blas::sum(1.0 - beta_sum, state_m, 0.0, state_m, state_a);
@@ -466,7 +414,11 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
         const double eps = mass_matrix_check_epsilon_ * (1.0 + blas::norm(state)) / blas::norm(v);
         Vector perturbed(state.size());
         blas::sum(1.0, state, eps, v, perturbed);
-        Vector jv = coupled_residual(perturbed);
+        Vector jv;
+        {
+            const ScopedFlag freeze(freeze_orbit_state_, true);
+            jv = coupled_residual(perturbed);
+        }
         blas::axpby(-1.0, residual, 1.0, jv);
         blas::scale(jv, 1.0 / eps);
         // The particle part alone: (dt/2) dJ v against the mass matrix.
@@ -612,15 +564,8 @@ bool SimulationEccapfim::solve_fields_anderson(Vector& state, Vector& residual) 
             // The differences shrink with the residual over many orders: the
             // Gram matrix is scaled to a unit diagonal before the solve.
             Eigen::VectorXd projection(m);
-            Eigen::VectorXd scale(m);
-            for (int j = 0; j < m; ++j) {
-                projection[j] = blas::dot(delta_g[j], g);
-                scale[j] = gram(j, j) > 0 ? 1.0 / std::sqrt(gram(j, j)) : 0.0;
-            }
-
-            const Eigen::MatrixXd scaled = scale.asDiagonal() * gram * scale.asDiagonal();
-            const Eigen::VectorXd gamma =
-                scale.cwiseProduct(scaled.completeOrthogonalDecomposition().solve(scale.cwiseProduct(projection)));
+            for (int j = 0; j < m; ++j) projection[j] = blas::dot(delta_g[j], g);
+            const Eigen::VectorXd gamma = eccapfim::solve_scaled_gram_matrix(gram, projection);
             if (gamma.allFinite())
                 for (int j = 0; j < m; ++j) {
                     blas::axpby(-gamma[j], delta_x[j], 1.0, state);

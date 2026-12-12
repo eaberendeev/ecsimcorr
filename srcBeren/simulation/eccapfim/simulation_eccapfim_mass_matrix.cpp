@@ -8,6 +8,7 @@
 #include "simulation/ecsim/response/response.h"
 #include "simulation_eccapfim.h"
 #include "utils/blas.h"
+#include "utils/sparse.h"
 
 // Crank-Nicolson response of the point push at x^n with the Linear Yee
 // weights: (dt/2) dJ/dE = (dt/2)^2 q^2 w / m R(beta), beta = dt q B / 2m.
@@ -66,6 +67,7 @@ Operator SimulationEccapfim::mapped_response() const {
                 ++p;
             }
     }
+    mapped.makeCompressed();
     return mapped;
 }
 
@@ -75,7 +77,7 @@ void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
     assemble_mass_matrix(magnetic);
 
-    Operator matrix = maxwell_row_ + mapped_response();
+    Operator matrix = parallelSparseSum(maxwell_row_, mapped_response());
     if (mass_matrix_lu_) {
         timer::commonTimer timerLu("mass matrix sparse LU");
         mass_preconditioner_ = matrix;
@@ -84,8 +86,9 @@ void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
         if (mass_solver_.info() != Eigen::Success)
             throw std::runtime_error("ECCAPFIM: mass-matrix factorization failed: " + mass_solver_.lastErrorMessage());
         timerLu.finish();
+    } else {
+        mass_system_.factor(std::move(matrix));
     }
-    mass_system_.factor(std::move(matrix));
 
     mass_matrix_ready_ = true;
     mass_matrix_step_ = current_timestep_;
@@ -122,5 +125,9 @@ SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& r
 }
 
 Eigen::SparseMatrix<double> SimulationEccapfim::mass_only_matrix() const {
+    if (mass_matrix_lu_) {
+        const Eigen::SparseMatrix<double> maxwell_col = maxwell_row_;
+        return mass_preconditioner_ - maxwell_col;
+    }
     return mass_system_.matrix() - maxwell_row_;
 }

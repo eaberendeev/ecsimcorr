@@ -12,19 +12,7 @@ void MassSystem::factor(Operator&& matrix) {
     matrix_ = std::move(matrix);
     matrix_.makeCompressed();
     partitioned_ = ThreadPartitionedSparseMatrix<double>(matrix_);
-
-    const int nodes = rows() / 3;
-    block_inverse_.resize(nodes);
-#pragma omp parallel for schedule(static)
-    for (int node = 0; node < nodes; ++node) {
-        Eigen::Matrix3d block = Eigen::Matrix3d::Zero();
-        for (int c1 = 0; c1 < 3; ++c1)
-            for (Operator::InnerIterator it(matrix_, 3 * node + c1); it; ++it)
-                if (it.col() / 3 == node)
-                    block(c1, it.col() % 3) = it.value();
-        block_inverse_[node] =
-            std::abs(block.determinant()) > 0 ? Eigen::Matrix3d(block.inverse()) : Eigen::Matrix3d::Identity();
-    }
+    preconditioner_.compute(matrix_);
 }
 
 void MassSystem::multiply(const Vector& x, Vector& y) const {
@@ -34,11 +22,7 @@ void MassSystem::multiply(const Vector& x, Vector& y) const {
 }
 
 void MassSystem::apply_preconditioner(const Vector& x, Vector& y) const {
-    RECORD_TIMER_PARAMS(static_cast<int64_t>(rows()) * (2 + 3) * sizeof(double), timer::MeasureUnit::byte);
-    y.resize(rows());
-#pragma omp parallel for schedule(static)
-    for (int node = 0; node < rows() / 3; ++node)
-        y.segment<3>(3 * node) = block_inverse_[node] * x.segment<3>(3 * node);
+    preconditioner_.apply(x, y);
 }
 
 // GMRES(m) on A P^{-1} u = b, x = P^{-1} u, P the node-block Jacobi matrix.

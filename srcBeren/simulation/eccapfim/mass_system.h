@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 #include <vector>
 
+#include "block_jacobi.h"
 #include "include/types.h"
 #include "utils/thread_partitioned_matrix.h"
 
@@ -35,7 +36,7 @@ class MassSystem {
     // A split by rows between the threads, each part in memory first touched
     // by its thread: the products of the GMRES solve.
     ThreadPartitionedSparseMatrix<double> partitioned_;
-    std::vector<Eigen::Matrix3d> block_inverse_;
+    BlockJacobi<Operator> preconditioner_;
     // GMRES workspace kept between solves: fresh vectors would pay the page
     // faults of their first touch on every call.
     Vector residual_;

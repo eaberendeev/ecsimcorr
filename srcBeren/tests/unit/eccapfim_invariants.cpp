@@ -798,6 +798,108 @@ void restart() {
     original->finalize();
     resumed->finalize();
 }
+
+// Newton-Krylov with an inexact iterative mass-matrix preconditioner
+// (mass_matrix_max_iterations = 1 makes P nonlinear) and restarted FGMRES.
+void newton_krylov_preconditioned_fgmres() {
+    for (const bool with_particles : {false, true}) {
+        nlohmann::json config = settings();
+        config["Dt"] = 3.0;
+        config["Eccapfim"] = {
+            {"preconditioner", "mass_matrix"}, {"coupled_fields", true},          {"coupled_solver", "newton_krylov"},
+            {"mass_matrix_solver", "gmres"},   {"mass_matrix_max_iterations", 1}, {"coupled_gmres_restart", 8},
+            {"coupled_gmres_max", 80},         {"coupled_atol", 1e-10},           {"coupled_rtol", 1e-10}};
+        std::unique_ptr<SimulationEccapfim> sim = simulation(config, with_particles);
+        const Vector3I size = sim->domain.size();
+        for (int i = 0; i < size.x(); ++i)
+            for (int j = 0; j < size.y(); ++j)
+                for (int k = 0; k < size.z(); ++k) {
+                    sim->fieldEn(i, j, k, 1) = 0.02 * std::sin(2 * M_PI * (i - GHOST_CELLS) / 4);
+                    sim->fieldBn(i, j, k, 2) = 0.03 * std::cos(2 * M_PI * (i - GHOST_CELLS) / 4);
+                }
+        algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldEn, sim->domain, sim->bc_handler);
+        algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldBn, sim->domain, sim->bc_handler);
+        if (with_particles) {
+            for (const Vector3R& r : {Vector3R(0.35, 1.1, 0.45), Vector3R(1.5, 2.3, 1.4)}) {
+                sim->species.at("Electrons")->add_particle(Particle(r, {0.2, -0.1, 0.05}));
+                sim->species.at("Ions")->add_particle(Particle(r, {-0.05, 0.08, -0.02}));
+            }
+        }
+
+        const double initial_energy = energy(*sim);
+        sim->prepare_step(1);
+        sim->make_step(1);
+        check::require(std::isfinite(sim->nonlinear_residual) && sim->nonlinear_residual < 1e-9,
+                       "Newton-Krylov restarted FGMRES converges with 1-iter mass preconditioner");
+        check::near(energy(*sim), initial_energy, 2e-9, "Newton-Krylov FGMRES conserves energy");
+        sim->finalize();
+    }
+}
+
+struct FdProbe : SimulationEccapfim {
+    using SimulationEccapfim::SimulationEccapfim;
+
+    void start_step() {
+        begin_nonlinear_step();
+    }
+
+    Vector packed_state() const {
+        return pack6(fieldE, fieldB);
+    }
+
+    Vector eval_residual(const Vector& state) {
+        return coupled_residual(state);
+    }
+
+    Vector eval_jv(const Vector& state, const Vector& direction, const Vector& base_residual) {
+        return jacobian_vector(state, direction, base_residual);
+    }
+
+    int max_sticky_level() const {
+        int level = 0;
+        for (const StepParticleStates::value_type& entry : kinetic_states_)
+            for (int cell = 0; cell < entry.second.events.capacity(); ++cell)
+                for (const algorithmsECCAPFIM::OrbitBoundaryEvents& ev : entry.second.events(cell))
+                    level = std::max(level, ev.level);
+        return level;
+    }
+};
+
+// Evaluating a finite-difference Jacobian-vector product must not mutate the
+// base orbit trial state or sticky substep levels, so repeated F(x) matches.
+void fd_residual_reproducibility() {
+    nlohmann::json config = settings();
+    config["Dt"] = 2.0;
+    config["Eccapfim"] = {{"preconditioner", "mass_matrix"},
+                          {"coupled_fields", true},
+                          {"coupled_solver", "newton_krylov"},
+                          {"particle_iterations", 4},
+                          {"inexact_orbits", 0.0}};
+    const nlohmann::json species = {
+        {"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 0.01, 1)})}};
+    char name[] = "eccapfim_invariants";
+    char* argv[] = {name};
+    FdProbe sim(config, species, 1, argv);
+    sim.init();
+    sim.species.at("Electrons")->add_particle(Particle({1.49, 2.59, 1.79}, {0.3, -0.2, 0.1}));
+    sim.prepare_step(1);
+    sim.start_step();
+
+    const Eigen::VectorXd state = sim.packed_state();
+    const Eigen::VectorXd first = sim.eval_residual(state);
+    const int base_level = sim.max_sticky_level();
+
+    // Large perturbation direction drives orbit halvings during the FD probe.
+    Eigen::VectorXd direction = Eigen::VectorXd::Ones(state.size());
+    for (int i = 0; i < direction.size(); ++i) direction[i] = std::sin(0.37 * i);
+    const Eigen::VectorXd jv = sim.eval_jv(state, direction, first);
+    check::require(jv.allFinite(), "FD Jacobian-vector product stays finite");
+    check::require(sim.max_sticky_level() == base_level, "FD probe does not mutate sticky orbit level");
+
+    const Eigen::VectorXd second = sim.eval_residual(state);
+    check::near((second - first).norm(), 0.0, 1e-15, "F(x) is reproducible before and after FD probe");
+    sim.finalize();
+}
 }   // namespace
 
 int main() {
@@ -821,5 +923,8 @@ int main() {
         check::scenario("ECCAPFIM accept_rtol for unconverged coupled steps", accept_unconverged_step);
         check::scenario("ECCAPFIM Anderson stops on a residual floor", anderson_stall);
         check::scenario("ECCAPFIM absorbed charge leaves the solved nodes", absorbed_charge_leaves_solved_nodes);
+        check::scenario("ECCAPFIM Newton-Krylov restarted FGMRES with inexact mass preconditioner",
+                        newton_krylov_preconditioned_fgmres);
+        check::scenario("ECCAPFIM FD Jacobian probe preserves residual reproducibility", fd_residual_reproducibility);
     });
 }

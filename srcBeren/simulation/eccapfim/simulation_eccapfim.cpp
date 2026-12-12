@@ -31,6 +31,7 @@
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/OutputFactory.h"
+#include "eccapfim_solvers.h"
 #include "fields/Damping.h"
 #include "fields/external_fieldsB.h"
 #include "fields/external_fieldsE.h"
@@ -41,6 +42,7 @@
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
 #include "utils/blas.h"
+#include "utils/sparse.h"
 
 AMGCL_USE_EIGEN_VECTORS_WITH_BUILTIN_BACKEND();
 
@@ -54,37 +56,6 @@ struct SimulationEccapfim::AmgclMaxwellSolver {
     AmgclMaxwellSolver(const Operator& matrix, const Solver::params& params) : solver(matrix, params) {
     }
 };
-
-namespace {
-// Parallel SpMV for row-major sparse operator on an Eigen::VectorXd.
-void spmv_operator(const Operator& matrix, const Eigen::VectorXd& x, Eigen::VectorXd& y) {
-    const int rows = static_cast<int>(matrix.rows());
-    y.resize(rows);
-#pragma omp parallel for schedule(dynamic, 16 * 1024)
-    for (int row = 0; row < rows; ++row) {
-        double sum = 0.0;
-        for (Operator::InnerIterator it(matrix, row); it; ++it) sum += it.value() * x[it.col()];
-        y[row] = sum;
-    }
-}
-
-// Solves min_c ||sum_j c_j cols[j] + rhs||_2 through the m x m scaled Gram
-// matrix G_ij = cols[i] . cols[j], keeping all O(N) work in parallel blas.
-Eigen::VectorXd solve_scaled_gram(const std::vector<Eigen::VectorXd>& cols, const Eigen::VectorXd& rhs) {
-    const int m = static_cast<int>(cols.size());
-    Eigen::MatrixXd gram(m, m);
-    Eigen::VectorXd projection(m);
-    Eigen::VectorXd scale(m);
-    for (int i = 0; i < m; ++i) {
-        for (int j = 0; j <= i; ++j) gram(i, j) = gram(j, i) = blas::dot(cols[i], cols[j]);
-        projection[i] = -blas::dot(cols[i], rhs);
-        scale[i] = gram(i, i) > 0.0 ? 1.0 / std::sqrt(gram(i, i)) : 0.0;
-    }
-
-    const Eigen::MatrixXd scaled = scale.asDiagonal() * gram * scale.asDiagonal();
-    return scale.cwiseProduct(scaled.completeOrthogonalDecomposition().solve(scale.cwiseProduct(projection)));
-}
-}   // namespace
 
 SimulationEccapfim::SimulationEccapfim() = default;
 
@@ -513,9 +484,12 @@ SimulationEccapfim::StepParticleStates SimulationEccapfim::init_step_particles()
         state.current.resize(domain.size(), 3);
         state.trial.resize(domain.size());
         state.events.resize(domain.size());
-        state.trial = entry.second->cells();
+        const Array3D<std::vector<Particle>>& source = entry.second->cells();
 #pragma omp parallel for schedule(static)
-        for (int cell = 0; cell < state.trial.capacity(); ++cell) state.events(cell).resize(state.trial(cell).size());
+        for (int cell = 0; cell < state.trial.capacity(); ++cell) {
+            state.trial(cell) = source(cell);
+            state.events(cell).resize(source(cell).size());
+        }
     }
 
     return states;
@@ -552,11 +526,19 @@ void SimulationEccapfim::push_particles_and_deposit_current(StepParticleStates& 
                 for (size_t p = 0; p < initial.size(); ++p) {
                     particle_index = p;
                     const Particle guess = trial[p];
-                    trial[p] = algorithmsECCAPFIM::advance_particle(
+                    algorithmsECCAPFIM::OrbitBoundaryEvents local_event;
+                    algorithmsECCAPFIM::OrbitBoundaryEvents* event_ptr = &state.events(cell)[p];
+                    if (freeze_orbit_state_) {
+                        local_event.level = state.events(cell)[p].level;
+                        event_ptr = &local_event;
+                    }
+                    const Particle advanced = algorithmsECCAPFIM::advance_particle(
                         initial[p], electric, magnetic, kinetic_thread_current_[omp_get_thread_num()],
                         sp.is_neutral() ? 0 : sp.charge() / sp.mass(), sp.is_neutral() ? 0 : sp.charge() * sp.mpw(),
                         dt_, domain, std::max(particle_tolerance_, orbit_tolerance_), particle_iterations_, bc_handler,
-                        policy, &state.events(cell)[p], state.warm ? &guess : nullptr);
+                        policy, event_ptr, state.warm ? &guess : nullptr);
+                    if (!freeze_orbit_state_)
+                        trial[p] = advanced;
                 }
             } catch (...) {
 #pragma omp critical(eccapfim_particle_failure)
@@ -616,7 +598,8 @@ void SimulationEccapfim::push_particles_and_deposit_current(StepParticleStates& 
             std::rethrow_exception(failure);
         }
 
-        state.warm = true;
+        if (!freeze_orbit_state_)
+            state.warm = true;
         if (iteration_log_) {
             long particles = 0;
             long split = 0;
@@ -672,6 +655,7 @@ int SimulationEccapfim::reduced_dof(int i, int j, int k, int component) const {
 }
 
 void SimulationEccapfim::begin_nonlinear_step() {
+    kinetic_states_.clear();
     kinetic_states_ = init_step_particles();
 }
 
@@ -681,6 +665,7 @@ void SimulationEccapfim::evaluate_current(const Field3d& electric, const Field3d
 
 void SimulationEccapfim::accept_nonlinear_step() {
     accept_particles(kinetic_states_);
+    kinetic_states_.clear();
 }
 
 void SimulationEccapfim::solve_electric_field() {
@@ -697,8 +682,8 @@ void SimulationEccapfim::solve_electric_field() {
         ++residual_evaluations_;
         evaluate_current(full_electric, magnetic);
         // Maxwell residual F(Eh) = M Eh - E^n - dt/2 curl B^n + dt/2 J[Eh].
-        Vector result;
-        spmv_operator(maxwell_row_, electric, result);
+        Vector result(maxwell_row_.rows());
+        spmv(maxwell_row_, electric, result);
         blas::axpby(-1.0, rhs, 1.0, result);
         Vector current = pack(fieldJ);
         blas::cwise_mul(current, electric_free_);
@@ -807,7 +792,7 @@ void SimulationEccapfim::solve_electric_field() {
                     blas::sum(1.0, old_r[j], -1.0, r, dR[j]);
                 }
 
-                const Eigen::VectorXd coefficients = solve_scaled_gram(dR, r);
+                const Eigen::VectorXd coefficients = eccapfim::solve_scaled_gram(dR, r);
                 Vector accelerated(x.size());
                 blas::copy(g, accelerated);
                 for (int j = 0; j < m; ++j) {
@@ -845,7 +830,7 @@ void SimulationEccapfim::solve_electric_field() {
                     blas::sum(1.0, old_f[j], -1.0, f, df[j]);
                 }
 
-                const Eigen::VectorXd coefficients = solve_scaled_gram(df, f);
+                const Eigen::VectorXd coefficients = eccapfim::solve_scaled_gram(df, f);
                 Vector accelerated(x.size());
                 blas::copy(g, accelerated);
                 for (int j = 0; j < m; ++j) {
