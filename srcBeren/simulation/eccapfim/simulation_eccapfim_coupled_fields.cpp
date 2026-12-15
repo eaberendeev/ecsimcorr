@@ -1,6 +1,5 @@
 // Coupled E+B nonlinear solve: Maxwell residual, mass-matrix preconditioner,
 // Anderson, NGMRES and Newton-Krylov iterations.
-#include <Eigen/QR>
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -16,6 +15,7 @@
 #include "runtime/profiler.h"
 #include "simulation_eccapfim.h"
 #include "utils/blas.h"
+#include "utils/sparse.h"
 
 namespace {
 struct ScopedFlag {
@@ -32,47 +32,11 @@ struct ScopedFlag {
 };
 }   // namespace
 
-SimulationEccapfim::Vector SimulationEccapfim::pack6(const Field3d& electric, const Field3d& magnetic) const {
-    const Vector3I n = unknown_range_.end - unknown_range_.start;
-    RECORD_TIMER_PARAMS(2 * 6 * n.prod() * sizeof(double), timer::MeasureUnit::byte);
-    const Vector3I first = unknown_range_.start;
-    Vector result(6 * n.prod());
-#pragma omp parallel for collapse(3) schedule(static)
-    for (int i = 0; i < n.x(); ++i)
-        for (int j = 0; j < n.y(); ++j)
-            for (int k = 0; k < n.z(); ++k) {
-                const int p = 6 * ((i * n.y() + j) * n.z() + k);
-                for (int c = 0; c < 3; ++c) result[p + c] = electric(i + first.x(), j + first.y(), k + first.z(), c);
-                for (int c = 0; c < 3; ++c)
-                    result[p + 3 + c] = magnetic(i + first.x(), j + first.y(), k + first.z(), c);
-            }
-    return result;
-}
-
-void SimulationEccapfim::unpack6(const Vector& vector, Field3d& electric, Field3d& magnetic) const {
-    const Vector3I n = unknown_range_.end - unknown_range_.start;
-    RECORD_TIMER_PARAMS(2 * 6 * n.prod() * sizeof(double), timer::MeasureUnit::byte);
-    const Vector3I first = unknown_range_.start;
-#pragma omp parallel for collapse(3) schedule(static)
-    for (int i = 0; i < n.x(); ++i)
-        for (int j = 0; j < n.y(); ++j)
-            for (int k = 0; k < n.z(); ++k) {
-                const int p = 6 * ((i * n.y() + j) * n.z() + k);
-                for (int c = 0; c < 3; ++c) electric(i + first.x(), j + first.y(), k + first.z(), c) = vector[p + c];
-                for (int c = 0; c < 3; ++c)
-                    magnetic(i + first.x(), j + first.y(), k + first.z(), c) = vector[p + 3 + c];
-            }
-    algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc_handler);
-    algorithmsECCAPFIM::copy_periodic_nodes(magnetic, domain, bc_handler);
-    bc_handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
-    bc_handler.apply_to_fields(magnetic, FieldType::MAGNETIC, domain);
-}
-
 SimulationEccapfim::Vector SimulationEccapfim::coupled_residual(const Vector& state) {
     RECORD_TIMER;
     if (!blas::allFinite(state))
         throw std::runtime_error("ECCAPFIM: nonfinite coupled field iterate");
-    unpack6(state, fieldEp, fieldBHalf);
+    unpack(state, fieldEp, &fieldBHalf);
     const Field3d full_electric = fieldEp + fieldE_external;
     const Field3d full_magnetic = fieldBHalf + fieldBInit;
     ++residual_evaluations_;
@@ -87,7 +51,7 @@ SimulationEccapfim::Vector SimulationEccapfim::coupled_residual(const Vector& st
     algorithmsECCAPFIM::copy_periodic_nodes(residual_b, domain, bc_handler);
     blas::cwise_mul(residual_e, electric_mask_);
     bc_handler.apply_to_fields(residual_b, FieldType::MAGNETIC, domain);
-    return pack6(residual_e, residual_b);
+    return pack(residual_e, &residual_b);
 }
 
 void SimulationEccapfim::set_orbit_tolerance(double relative_residual, double contraction) {
@@ -98,7 +62,7 @@ void SimulationEccapfim::set_orbit_tolerance(double relative_residual, double co
 }
 
 SimulationEccapfim::Vector SimulationEccapfim::jacobian_vector(const Vector& state, const Vector& direction,
-                                                               const Vector& base_residual) {
+                                                               const Vector& base_residual, double relative_step) {
     RECORD_TIMER;
     const double direction_norm = blas::norm(direction);
     if (direction_norm == 0.0) {
@@ -107,7 +71,7 @@ SimulationEccapfim::Vector SimulationEccapfim::jacobian_vector(const Vector& sta
         return zero;
     }
 
-    const double epsilon = 1e-7 * (1.0 + blas::norm(state)) / direction_norm;
+    const double epsilon = relative_step * (1.0 + blas::norm(state)) / direction_norm;
     Vector perturbed(state.size());
     blas::sum(1.0, state, epsilon, direction, perturbed);
     const ScopedFlag freeze(freeze_orbit_state_, true);
@@ -126,7 +90,7 @@ SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const 
     ensure_mass_matrix(fieldBHalf + fieldBInit);
     Field3d field_e(domain.size(), 3);
     Field3d field_b(domain.size(), 3);
-    unpack6(vector, field_e, field_b);
+    unpack(vector, field_e, &field_b);
 
     // A correction is zero on the masked and prescribed E DOFs: the identity
     // rows of the mass system get a zero right-hand side, so curl_E of the
@@ -145,35 +109,23 @@ SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const 
     algorithmsECCAPFIM::copy_periodic_nodes(correction_b, domain, bc_handler);
     blas::cwise_mul(correction_e_field, electric_mask_);
     bc_handler.apply_to_fields(correction_b, FieldType::MAGNETIC, domain);
-    return pack6(correction_e_field, correction_b);
-}
-
-SimulationEccapfim::Vector SimulationEccapfim::gmres(const Vector& state, const Vector& rhs, int& iterations,
-                                                     bool& ok) {
-    RECORD_TIMER;
-    const int n = static_cast<int>(rhs.size());
-    Vector base_residual(n);
-    blas::sum(-1.0, rhs, 0.0, rhs, base_residual);   // rhs = -F(state).
-    eccapfim::FgmresResult result;
-    const bool preconditioned = preconditioner_ == Preconditioner::MassMatrix;
-    const auto apply_jacobian = [&](const Vector& direction) -> Vector {
-        return jacobian_vector(state, direction, base_residual);
-    };
-    const auto apply_precond = [&](const Vector& vector) -> Vector { return apply_right_preconditioner(vector); };
-    Vector solution = eccapfim::solve_fgmres(rhs, 1e-10, coupled_gmres_restart_, coupled_gmres_max_, preconditioned,
-                                             apply_jacobian, apply_precond, result);
-    iterations = result.iterations;
-    ok = result.ok;
-    return solution;
+    return pack(correction_e_field, &correction_b);
 }
 
 // Newton-Krylov: GMRES on finite-difference Jacobian products, each of which
-// pushes all particles, with the mass matrix as right linear preconditioner.
+// pushes all particles, with the mass matrix as right preconditioner.
 void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& residual) {
     RECORD_TIMER;
     const double initial_norm = blas::norm(residual);
     bool converged = false;
     Vector neg_residual(residual.size());
+    Vector direction;
+    eccapfim::GmresWorkspace workspace;
+    const eccapfim::RightPreconditioner mode = preconditioner_ == Preconditioner::MassMatrix
+                                                   ? eccapfim::RightPreconditioner::Variable
+                                                   : eccapfim::RightPreconditioner::None;
+    const auto jacobian = [&](const Vector& v, Vector& out) -> void { out = jacobian_vector(state, v, residual); };
+    const auto precondition = [this](const Vector& v, Vector& out) -> void { out = apply_right_preconditioner(v); };
     Vector trial_state(state.size());
     for (int outer = 0; outer <= coupled_max_outer_; ++outer) {
         nonlinear_iterations = outer;
@@ -196,16 +148,16 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
 
         if (mass_matrix_every_iteration_)
             mass_matrix_ready_ = false;
-        int linear_iterations = 0;
-        bool linear_ok = false;
         blas::sum(-1.0, residual, 0.0, residual, neg_residual);
-        const Vector direction = gmres(state, neg_residual, linear_iterations, linear_ok);
-        if (!linear_ok || !blas::allFinite(direction))
+        const eccapfim::GmresResult linear =
+            eccapfim::solve_gmres(neg_residual, direction, 1e-10, coupled_gmres_restart_, coupled_gmres_max_, mode,
+                                  jacobian, precondition, workspace);
+        if (!linear.ok)
             throw std::runtime_error("ECCAPFIM: coupled GMRES failed");
         if (iteration_log_) {
             std::ostringstream msg;
             msg << "ECCAPFIM_COUPLED_GMRES step=" << current_timestep_ << " newton=" << outer
-                << " iterations=" << linear_iterations;
+                << " iterations=" << linear.iterations;
             logger::info(msg.str());
         }
 
@@ -319,12 +271,7 @@ bool SimulationEccapfim::solve_fields_ngmres(Vector& state, Vector& residual, do
 
         // Least-squares combination over the history, linearized around x^M.
         const int m = static_cast<int>(history_x.size());
-        std::vector<Vector> dF(m);
-        for (int j = 0; j < m; ++j) {
-            dF[j].resize(residual.size());
-            blas::sum(1.0, history_f[j], -1.0, residual_m, dF[j]);
-        }
-        const Eigen::VectorXd beta = eccapfim::solve_scaled_gram(dF, residual_m);
+        const Vector beta = eccapfim::history_coefficients(history_f, residual_m);
         const double beta_sum = beta.sum();
         Vector state_a(state.size());
         blas::sum(1.0 - beta_sum, state_m, 0.0, state_m, state_a);
@@ -383,6 +330,8 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
     orbit_tolerance_ = 0.0;   // finite differences need the configured orbit accuracy
     std::mt19937 rng(12345);
     std::uniform_real_distribution<double> u(-1, 1);
+    ensure_mass_matrix(fieldBHalf + fieldBInit);
+    const Operator mass_matrix = mass_only_matrix();
     // Directions: random E, random B, and the preconditioned step P^{-1} F of the solver.
     for (int part = 0; part < 3; ++part) {
         Vector v(state.size());
@@ -394,54 +343,43 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
                 if ((i % 6 < 3) == (part == 0))
                     v[i] = u(rng);
         // P v with P = [[maxwell + mass - dt^2/4 curl_B curl_E, -dt/2 curl_B], [dt/2 curl_E, I]].
-        ensure_mass_matrix(fieldBHalf + fieldBInit);
         Field3d ve(domain.size(), 3);
         Field3d vb(domain.size(), 3);
         ve.setZero();
         vb.setZero();
-        unpack6(v, ve, vb);
-        const Eigen::SparseMatrix<double> mass_matrix = mass_only_matrix();
+        unpack(v, ve, &vb);
         const Vector packed_ve = pack(ve);
-        const Vector pe = packed_ve + mass_matrix * packed_ve;
+        Vector mass_product(packed_ve.size());
+        spmv(mass_matrix, packed_ve, mass_product);
+        Vector pe(packed_ve.size());
+        blas::sum(1.0, packed_ve, 1.0, mass_product, pe);
         Field3d pe_field(domain.size(), 3);
         pe_field.setZero();
         unpack(pe, pe_field);
         const Field3d p_e = pe_field - (0.5 * dt_) * (maxwell.curlB * vb);
         const Field3d p_b = vb + (0.5 * dt_) * (maxwell.curlE * ve);
-        const Vector pv = pack6(p_e, p_b);
+        const Vector pv = pack(p_e, &p_b);
         // The orbit solves have a finite tolerance: the difference step must
         // stay well above that noise (Eccapfim.mass_matrix_check_epsilon).
-        const double eps = mass_matrix_check_epsilon_ * (1.0 + blas::norm(state)) / blas::norm(v);
-        Vector perturbed(state.size());
-        blas::sum(1.0, state, eps, v, perturbed);
-        Vector jv;
-        {
-            const ScopedFlag freeze(freeze_orbit_state_, true);
-            jv = coupled_residual(perturbed);
-        }
-        blas::axpby(-1.0, residual, 1.0, jv);
-        blas::scale(jv, 1.0 / eps);
+        const Vector jv = jacobian_vector(state, v, residual, mass_matrix_check_epsilon_);
         // The particle part alone: (dt/2) dJ v against the mass matrix.
         Field3d mv_field(domain.size(), 3);
         mv_field.setZero();
-        unpack(mass_matrix * packed_ve, mv_field);
+        unpack(mass_product, mv_field);
         Field3d zero(domain.size(), 3);
         zero.setZero();
-        const Vector mv = pack6(mv_field, zero);
+        const Vector mv = pack(mv_field, &zero);
         Vector response(state.size());
         blas::sum(1.0, jv, -1.0, pv, response);
+        const double error = blas::norm(response);   // Jv - Pv also equals dt/2 dJ - Mv
         blas::axpby(1.0, mv, 1.0, response);
-        Vector pv_diff(state.size());
-        blas::sum(1.0, pv, -1.0, jv, pv_diff);
-        Vector mv_diff(state.size());
-        blas::sum(1.0, mv, -1.0, response, mv_diff);
         const double jv_norm = blas::norm(jv);
         const double response_norm = blas::norm(response);
         const char* direction = part == 0 ? "E" : (part == 1 ? "B" : "step");
         std::ostringstream msg;
         msg << "MASS_MATRIX_CHECK step=" << current_timestep_ << " direction=" << direction << " |Jv|=" << jv_norm
-            << " |Pv-Jv|/|Jv|=" << blas::norm(pv_diff) / jv_norm << " |dt/2 dJ|=" << response_norm
-            << " |Mv - dt/2 dJ|/|dt/2 dJ|=" << blas::norm(mv_diff) / std::max(response_norm, 1e-300);
+            << " |Pv-Jv|/|Jv|=" << error / std::max(jv_norm, 1e-300) << " |dt/2 dJ|=" << response_norm
+            << " |Mv - dt/2 dJ|/|dt/2 dJ|=" << error / std::max(response_norm, 1e-300);
         logger::info(msg.str());
     }
 
@@ -598,7 +536,7 @@ void SimulationEccapfim::accept_or_throw(const std::string& solver, double initi
 
 void SimulationEccapfim::solve_fields_coupled() {
     RECORD_TIMER;
-    Vector state = pack6(fieldE, fieldB);
+    Vector state = pack(fieldE, &fieldB);
     // Finite differences need the configured orbit accuracy from the first residual.
     const bool fixed_orbits = coupled_solver_ == CoupledSolver::NewtonKrylov || mass_matrix_check_;
     set_orbit_tolerance(fixed_orbits ? 0.0 : 1.0, 1.0);
@@ -627,7 +565,7 @@ void SimulationEccapfim::solve_fields_coupled() {
 
     orbit_tolerance_ = 0.0;
     // B_h is the midpoint field; promote both fields to integer time levels.
-    unpack6(state, fieldEp, fieldBHalf);
+    unpack(state, fieldEp, &fieldBHalf);
     fieldEn = 2.0 * fieldEp - fieldE;
     fieldBn = 2.0 * fieldBHalf - fieldB;
     algorithmsECCAPFIM::copy_periodic_nodes(fieldEn, domain, bc_handler);

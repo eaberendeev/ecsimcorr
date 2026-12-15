@@ -27,18 +27,12 @@ void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
 }
 
 // The rows and columns of field_system_.L that ECCAPFIM solves for, renumbered
-// as those of maxwell_. The map is increasing, so every row stays sorted.
+// as those of maxwell_row_. The map is increasing, so every row stays sorted.
 Operator SimulationEccapfim::mapped_response() const {
     RECORD_TIMER;
     const Operator& L = field_system_.L;
     const int n = maxwell_row_.rows();
-    std::vector<int> unknown_of(n, -1);
-#pragma omp parallel for schedule(static)
-    for (int u = 0; u < field_system_.unknowns(); ++u)
-        if (response_row_[u] >= 0)
-            unknown_of[response_row_[u]] = u;
-
-    const auto kept = [&](const Operator::InnerIterator& it) {
+    const auto kept = [this](const Operator::InnerIterator& it) -> bool {
         return response_row_[it.col()] >= 0 && it.value() != 0.0;
     };
     Operator mapped(n, n);
@@ -47,8 +41,8 @@ Operator SimulationEccapfim::mapped_response() const {
 #pragma omp parallel for schedule(static)
     for (int row = 0; row < n; ++row) {
         int count = 0;
-        if (unknown_of[row] >= 0)
-            for (Operator::InnerIterator it(L, unknown_of[row]); it; ++it) count += kept(it);
+        if (response_unknown_[row] >= 0)
+            for (Operator::InnerIterator it(L, response_unknown_[row]); it; ++it) count += kept(it);
         outer[row + 1] = count;
     }
     for (int row = 0; row < n; ++row) outer[row + 1] += outer[row];
@@ -57,10 +51,10 @@ Operator SimulationEccapfim::mapped_response() const {
     double* value = mapped.valuePtr();
 #pragma omp parallel for schedule(static)
     for (int row = 0; row < n; ++row) {
-        if (unknown_of[row] < 0)
+        if (response_unknown_[row] < 0)
             continue;
         int p = outer[row];
-        for (Operator::InnerIterator it(L, unknown_of[row]); it; ++it)
+        for (Operator::InnerIterator it(L, response_unknown_[row]); it; ++it)
             if (kept(it)) {
                 inner[p] = response_row_[it.col()];
                 value[p] = it.value();
@@ -71,7 +65,7 @@ Operator SimulationEccapfim::mapped_response() const {
     return mapped;
 }
 
-// A = maxwell_ + (dt/2) M_p; GMRES with node block-Jacobi by default (xpic:
+// A = maxwell_row_ + (dt/2) M_p; GMRES with node block-Jacobi by default (xpic:
 // PETSc GMRES, rtol 1e-6), or sparse LU.
 void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
@@ -109,14 +103,12 @@ SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& r
         if (mass_solver_.info() != Eigen::Success)
             throw std::runtime_error("ECCAPFIM: mass-matrix solve failed");
     } else {
-        int iterations = 0;
-        // A solve stopped by mass_matrix_max_iterations is a valid, coarser
-        // preconditioner application; only a breakdown is an error.
-        const bool converged = mass_system_.solve_gmres(rhs, solution, mass_matrix_tolerance_, 50,
-                                                        mass_matrix_max_iterations_, iterations);
-        if (!converged && iterations < mass_matrix_max_iterations_)
-            throw std::runtime_error("ECCAPFIM: mass-matrix GMRES did not converge");
-        mass_solve_iterations_ += iterations;
+        // A truncated solve is a valid coarse preconditioner. Only breakdown is fatal.
+        const eccapfim::GmresResult result =
+            mass_system_.solve(rhs, solution, mass_matrix_tolerance_, 50, mass_matrix_max_iterations_);
+        if (!result.ok)
+            throw std::runtime_error("ECCAPFIM: mass-matrix GMRES breakdown");
+        mass_solve_iterations_ += result.iterations;
     }
 
     if (!blas::allFinite(solution))

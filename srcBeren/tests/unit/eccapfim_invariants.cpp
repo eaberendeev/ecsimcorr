@@ -378,9 +378,9 @@ struct MassProbe : SimulationEccapfim {
 
     // Solves A x = rhs by block-Jacobi GMRES; returns iterations.
     int solve(const Vector& rhs, Vector& x) {
-        int iterations = 0;
-        check::require(mass_system_.solve_gmres(rhs, x, 1e-10, 50, 2000, iterations), "mass-matrix GMRES");
-        return iterations;
+        const eccapfim::GmresResult result = mass_system_.solve(rhs, x, 1e-10, 50, 2000);
+        check::require(result.converged, "mass-matrix GMRES");
+        return result.iterations;
     }
 
     const Operator& system() const {
@@ -844,7 +844,7 @@ struct FdProbe : SimulationEccapfim {
     }
 
     Vector packed_state() const {
-        return pack6(fieldE, fieldB);
+        return pack(fieldE, &fieldB);
     }
 
     Vector eval_residual(const Vector& state) {

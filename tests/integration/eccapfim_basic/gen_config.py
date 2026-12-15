@@ -22,7 +22,6 @@ system_config = {
     "LastTimestep": LastTimestep,
     "n0": 1e10,
     "k_particles_reservation": 0,
-    "Collider": "None",
     "Collisions": [],
     "DampingType": "None",
     "Boundary_conditions": [

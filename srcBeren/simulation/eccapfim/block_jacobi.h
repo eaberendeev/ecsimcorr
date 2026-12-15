@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "include/types.h"
 #include "runtime/profiler.h"
 #include "utils/blas.h"
 
@@ -15,11 +16,10 @@ namespace eccapfim {
 // Block-Jacobi preconditioner for a field matrix laid out as three consecutive
 // components per node. It keeps only the 3x3 diagonal node blocks, which is the
 // cheapest separable approximation to the Maxwell / mass operator.
-template <typename MatrixType_>
 class BlockJacobi {
    public:
-    using MatrixType = MatrixType_;
-    using Scalar = typename MatrixType::Scalar;
+    using MatrixType = Operator;
+    using Scalar = MatrixType::Scalar;
     using Vector = Eigen::Matrix<Scalar, Eigen::Dynamic, 1>;
     using StorageIndex = typename Vector::StorageIndex;
 
@@ -28,8 +28,7 @@ class BlockJacobi {
     BlockJacobi() : m_isInitialized(false) {
     }
 
-    template <typename MatType>
-    explicit BlockJacobi(const MatType& mat) : m_isInitialized(false) {
+    explicit BlockJacobi(const MatrixType& mat) : m_isInitialized(false) {
         compute(mat);
     }
 
@@ -41,8 +40,7 @@ class BlockJacobi {
         return rows();
     }
 
-    template <typename MatType>
-    BlockJacobi& compute(const MatType& mat) {
+    BlockJacobi& compute(const MatrixType& mat) {
         RECORD_TIMER;
         if (mat.rows() != mat.cols() || mat.rows() % 3 != 0)
             throw std::invalid_argument("block-Jacobi requires a square matrix with three components per node");
@@ -60,28 +58,14 @@ class BlockJacobi {
             return fallback;
         };
 
-        if constexpr (MatType::IsRowMajor) {
 #pragma omp parallel for schedule(static) if (blas::useOmp(3 * blocks))
-            for (int b = 0; b < blocks; ++b) {
-                Eigen::Matrix<Scalar, 3, 3> block = Eigen::Matrix<Scalar, 3, 3>::Zero();
-                for (int c1 = 0; c1 < 3; ++c1)
-                    for (typename MatType::InnerIterator it(mat, 3 * b + c1); it; ++it)
-                        if (it.col() / 3 == b)
-                            block(c1, it.col() % 3) = it.value();
-                m_inverse[static_cast<size_t>(b)] = invert_block(block);
-            }
-        } else {
-            std::vector<Eigen::Matrix<Scalar, 3, 3>> local(blocks, Eigen::Matrix<Scalar, 3, 3>::Zero());
-            for (int outer = 0; outer < mat.outerSize(); ++outer)
-                for (typename MatType::InnerIterator it(mat, outer); it; ++it) {
-                    const int row = static_cast<int>(it.row());
-                    const int col = static_cast<int>(it.col());
-                    if (row / 3 == col / 3)
-                        local[static_cast<size_t>(row / 3)](row % 3, col % 3) = it.value();
-                }
-#pragma omp parallel for schedule(static) if (blas::useOmp(3 * blocks))
-            for (int b = 0; b < blocks; ++b)
-                m_inverse[static_cast<size_t>(b)] = invert_block(local[static_cast<size_t>(b)]);
+        for (int b = 0; b < blocks; ++b) {
+            Eigen::Matrix<Scalar, 3, 3> block = Eigen::Matrix<Scalar, 3, 3>::Zero();
+            for (int c1 = 0; c1 < 3; ++c1)
+                for (MatrixType::InnerIterator it(mat, 3 * b + c1); it; ++it)
+                    if (it.col() / 3 == b)
+                        block(c1, it.col() % 3) = it.value();
+            m_inverse[static_cast<size_t>(b)] = invert_block(block);
         }
 
         m_isInitialized = true;

@@ -92,10 +92,8 @@ class SimulationEccapfim : public Simulation {
 
     // ---- Reduced field unknowns (independent Yee nodes) ---------------------
     int reduced_dof(int i, int j, int k, int component) const;
-    Vector pack(const Field3d& field) const;
-    void unpack(const Vector& vector, Field3d& field) const;
-    Vector pack6(const Field3d& electric, const Field3d& magnetic) const;
-    void unpack6(const Vector& vector, Field3d& electric, Field3d& magnetic) const;
+    Vector pack(const Field3d& field, const Field3d* magnetic = nullptr) const;
+    void unpack(const Vector& vector, Field3d& field, Field3d* magnetic = nullptr) const;
     IndexRange unknown_range_;
     // 1 on free E DOFs, 0 on masked and prescribed (er0) ones, on storage.
     // Residuals and corrections are multiplied by it; iterates get the
@@ -105,18 +103,15 @@ class SimulationEccapfim : public Simulation {
     Vector electric_free_;
     Field3d density_free_;
     EcsimFieldSystem field_system_;
-    Eigen::SparseMatrix<double> maxwell_;   // I + dt^2/4 curl_B curl_E on the unknowns (E-only CG solvers)
 
     // ---- E-only solve (B^n in the Lorentz force), simulation_eccapfim_coupled_fields.cpp for E+B
     enum class Preconditioner { Diagonal, IncompleteCholesky, Amgcl, BlockJacobi, MassMatrix };
     void solve_electric_field();
-    Operator maxwell_row_;   // maxwell_ by rows
-    Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> maxwell_solver_;
-    Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower, Eigen::IncompleteCholesky<double>>
-        maxwell_ic_solver_;
+    Operator maxwell_row_;   // I + dt^2/4 curl_B curl_E on independent electric DOFs
+    Eigen::ConjugateGradient<Operator, Eigen::Lower | Eigen::Upper> maxwell_solver_;
+    Eigen::ConjugateGradient<Operator, Eigen::Lower, Eigen::IncompleteCholesky<double>> maxwell_ic_solver_;
     std::unique_ptr<AmgclMaxwellSolver> amgcl_solver_;
-    using BlockJacobiSolver = Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper,
-                                                       eccapfim::BlockJacobi<Eigen::SparseMatrix<double>>>;
+    using BlockJacobiSolver = Eigen::ConjugateGradient<Operator, Eigen::Lower | Eigen::Upper, eccapfim::BlockJacobi>;
     BlockJacobiSolver maxwell_block_solver_;
     Preconditioner preconditioner_ = Preconditioner::Diagonal;
     bool use_ngmres_ = false;
@@ -146,8 +141,8 @@ class SimulationEccapfim : public Simulation {
     // Accepts an unconverged solve within accept_rtol_ (logged and counted), throws otherwise.
     void accept_or_throw(const std::string& solver, double initial_norm);
     void solve_fields_newton_krylov(Vector& state, Vector& residual);
-    Vector jacobian_vector(const Vector& state, const Vector& direction, const Vector& base_residual);
-    Vector gmres(const Vector& state, const Vector& rhs, int& iterations, bool& ok);
+    Vector jacobian_vector(const Vector& state, const Vector& direction, const Vector& base_residual,
+                           double relative_step = 1e-7);
     // y = P^{-1} v, P = [[I + dt/2 M_p, -dt/2 curl_B], [dt/2 curl_E, I]].
     Vector apply_right_preconditioner(const Vector& vector);
     void check_mass_matrix(const Vector& state, const Vector& residual);
@@ -191,18 +186,19 @@ class SimulationEccapfim : public Simulation {
     // preconditioner and is rebuilt every few steps anyway): the ECSIM
     // response L of field_system_, with `magnetic` the full field.
     virtual void assemble_mass_matrix(const Field3d& magnetic);
-    // The unknowns of field_system_ as rows of maxwell_: reduced_dof of the
+    // The unknowns of field_system_ as rows of maxwell_row_: reduced_dof of the
     // stored component, -1 where ECCAPFIM fixes it (walls, er0).
     std::vector<int> response_row_;
+    std::vector<int> response_unknown_;   // inverse map, -1 for fixed rows
     Array3D<int8_t> occupied_cells_;
-    // field_system_.L in the rows and columns of maxwell_.
+    // field_system_.L in the rows and columns of maxwell_row_.
     Operator mapped_response() const;
     void rebuild_mass_matrix(const Field3d& magnetic);
     void ensure_mass_matrix(const Field3d& magnetic);
     Vector solve_mass_system(const Vector& rhs);
     // (dt/2) M_p alone, for checks.
     Eigen::SparseMatrix<double> mass_only_matrix() const;
-    eccapfim::MassSystem mass_system_;   // maxwell_ + (dt/2) M_p
+    eccapfim::MassSystem mass_system_;   // maxwell_row_ + (dt/2) M_p
     Eigen::SparseMatrix<double> mass_preconditioner_;
     Eigen::SparseLU<Eigen::SparseMatrix<double>> mass_solver_;
     bool mass_matrix_ready_ = false;

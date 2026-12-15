@@ -35,10 +35,6 @@ inline int node_owner(int physical_index, int axis, const Domain& domain, const 
     return stored;
 }
 
-inline Vector3R wrap_position(const Vector3R& position, const Domain& domain, const BoundaryConditionHandler& bc) {
-    return bc.wrap_periodic(position, domain);
-}
-
 void copy_periodic_nodes(Field3d& field, const Domain& domain, const BoundaryConditionHandler& bc);
 
 struct OrbitFields {

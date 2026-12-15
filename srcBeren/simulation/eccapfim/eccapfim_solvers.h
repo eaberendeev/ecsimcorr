@@ -21,10 +21,14 @@ inline Eigen::VectorXd solve_scaled_gram_matrix(const Eigen::MatrixXd& gram, con
     return scale.cwiseProduct(scaled.completeOrthogonalDecomposition().solve(scale.cwiseProduct(rhs_projection)));
 }
 
-// Solves min_c ||sum_j c_j cols[j] + rhs||_2 through the m x m scaled Gram
-// matrix G_ij = cols[i] . cols[j], keeping all O(N) work in parallel blas.
-inline Eigen::VectorXd solve_scaled_gram(const std::vector<Eigen::VectorXd>& cols, const Eigen::VectorXd& rhs) {
-    const int m = static_cast<int>(cols.size());
+// Fit the residual differences to -rhs for Anderson and nonlinear GMRES.
+inline Eigen::VectorXd history_coefficients(const std::vector<Eigen::VectorXd>& history, const Eigen::VectorXd& rhs) {
+    const int m = static_cast<int>(history.size());
+    std::vector<Eigen::VectorXd> cols(m);
+    for (int i = 0; i < m; ++i) {
+        cols[i].resize(rhs.size());
+        blas::sum(1.0, history[i], -1.0, rhs, cols[i]);
+    }
     Eigen::MatrixXd gram(m, m);
     Eigen::VectorXd projection(m);
     for (int i = 0; i < m; ++i) {
@@ -35,148 +39,116 @@ inline Eigen::VectorXd solve_scaled_gram(const std::vector<Eigen::VectorXd>& col
     return solve_scaled_gram_matrix(gram, projection);
 }
 
-struct FgmresResult {
+struct GmresResult {
     int iterations = 0;
     bool converged = false;
     bool ok = true;
 };
 
-// Restarted Flexible GMRES(m) (Saad 1993) with right preconditioning.
-// Stores the preconditioned basis z_j = P(v_j) up to `restart` vectors so
-// nonlinear/iterative preconditioners (such as truncated inner GMRES) remain
-// mathematically exact: x += sum_j c_j z_j rather than P(sum_j c_j v_j).
-// When `preconditioned` is false, `apply_preconditioner` is skipped and no
-// second basis is allocated.
+enum class RightPreconditioner { None, BlockJacobi, Variable };
+
+// Keep the mass solve's large buffers across calls. Only flexible GMRES needs
+// the second basis: a truncated inner solve cannot be applied after summation.
+struct GmresWorkspace {
+    Eigen::VectorXd residual, product, correction;
+    std::vector<Eigen::VectorXd> basis, directions;
+};
+
 template <typename ApplyMatrix, typename ApplyPreconditioner>
-Eigen::VectorXd solve_fgmres(const Eigen::VectorXd& rhs, double rtol, int restart, int max_iterations,
-                             bool preconditioned, ApplyMatrix&& apply_matrix,
-                             ApplyPreconditioner&& apply_preconditioner, FgmresResult& result) {
+GmresResult solve_gmres(const Eigen::VectorXd& rhs, Eigen::VectorXd& x, double rtol, int restart, int max_iterations,
+                        RightPreconditioner mode, ApplyMatrix&& multiply, ApplyPreconditioner&& precondition,
+                        GmresWorkspace& work) {
     using Vector = Eigen::VectorXd;
+    RECORD_TIMER;
+    GmresResult result;
     const int n = static_cast<int>(rhs.size());
-    result = FgmresResult{};
-    if (n == 0) {
-        result.converged = true;
-        return Vector(0);
-    }
+    x.resize(n);
+    blas::fill(x, 0.0);
+    double beta = blas::norm(rhs);
+    const double target = rtol * beta;
+    const int m = std::min({n, restart, max_iterations});
+    if (!std::isfinite(beta) || !std::isfinite(target))
+        return {0, false, false};
+    if (beta <= target)
+        return {0, true, true};
+    if (m <= 0)
+        return {0, false, false};
 
-    const double initial_beta = blas::norm(rhs);
-    if (initial_beta == 0.0) {
-        result.converged = true;
-        Vector zero(n);
-        blas::fill(zero, 0.0);
-        return zero;
-    }
-
-    const int max_iter = std::min(max_iterations, n);
-    const int m = std::max(1, std::min(restart, max_iter));
-    const double target = rtol * initial_beta;
-
-    Vector solution(n);
-    blas::fill(solution, 0.0);
-    Vector residual(n);
-    blas::copy(rhs, residual);
-    double beta = initial_beta;
-
-    std::vector<Vector> basis;
-    std::vector<Vector> preconditioned_basis;
-    basis.reserve(static_cast<size_t>(m));
-    if (preconditioned)
-        preconditioned_basis.reserve(static_cast<size_t>(m));
-    Eigen::MatrixXd hessenberg(m + 1, m);
-
-    while (result.iterations < max_iter) {
-        if (beta <= target) {
-            result.converged = true;
-            break;
-        }
-
-        hessenberg.setZero();
-        if (basis.empty())
-            basis.emplace_back(n);
-        blas::sum(1.0 / beta, residual, 0.0, residual, basis[0]);
-
-        Eigen::VectorXd final_coefficients;
+    const bool fixed = mode == RightPreconditioner::BlockJacobi;
+    const bool flexible = mode == RightPreconditioner::Variable;
+    Vector& r = work.residual;
+    Vector& w = work.product;
+    r.resize(n);
+    blas::copy(rhs, r);
+    work.basis.resize(m);
+    if (flexible)
+        work.directions.resize(m);
+    Eigen::MatrixXd h(m + 1, m);
+    Eigen::VectorXd g(m + 1);
+    std::vector<Eigen::JacobiRotation<double>> rotations(m);
+    while (result.iterations < max_iterations) {
+        work.basis[0].resize(n);
+        blas::sum(1.0 / beta, r, 0.0, r, work.basis[0]);
+        g.setZero();
+        g[0] = beta;
         int k = 0;
-        bool breakdown = false;
-
-        for (int j = 0; j < m && result.iterations < max_iter; ++j) {
-            Vector w;
-            if (preconditioned) {
-                Vector z = apply_preconditioner(basis[j]);
-                if (static_cast<int>(preconditioned_basis.size()) <= j)
-                    preconditioned_basis.push_back(std::move(z));
-                else
-                    preconditioned_basis[j] = std::move(z);
-                w = apply_matrix(preconditioned_basis[j]);
+        for (int j = 0; j < m && result.iterations < max_iterations; ++j) {
+            const Vector& v = work.basis[j];
+            if (mode == RightPreconditioner::None) {
+                multiply(v, w);
             } else {
-                w = apply_matrix(basis[j]);
+                Vector& z = fixed ? work.correction : work.directions[j];
+                precondition(v, z);
+                multiply(z, w);
             }
 
-            for (int i = 0; i <= j; ++i) {
-                hessenberg(i, j) = blas::dot(w, basis[i]);
-                blas::axpby(-hessenberg(i, j), basis[i], 1.0, w);
-            }
-            // One reorthogonalization pass keeps the Krylov basis well conditioned.
-            for (int i = 0; i <= j; ++i) {
-                const double correction = blas::dot(w, basis[i]);
-                hessenberg(i, j) += correction;
-                blas::axpby(-correction, basis[i], 1.0, w);
-            }
-
-            const double h_next = blas::norm(w);
-            hessenberg(j + 1, j) = h_next;
-            if (h_next > 1e-15 && j + 1 < m) {
-                if (static_cast<int>(basis.size()) <= j + 1)
-                    basis.emplace_back(n);
-                blas::sum(1.0 / h_next, w, 0.0, w, basis[j + 1]);
+            // Reorthogonalize the finite-difference Jacobian products.
+            h.col(j).setZero();
+            for (int pass = 0; pass < (fixed ? 1 : 2); ++pass) {
+                for (int i = 0; i <= j; ++i) {
+                    const double projection = blas::dot(w, work.basis[i]);
+                    h(i, j) += projection;
+                    blas::axpby(-projection, work.basis[i], 1.0, w);
+                }
             }
 
-            Eigen::VectorXd rhs_small = Eigen::VectorXd::Zero(j + 2);
-            rhs_small[0] = beta;
-            const Eigen::VectorXd coefficients =
-                hessenberg.topLeftCorner(j + 2, j + 1).colPivHouseholderQr().solve(rhs_small);
+            const double norm = blas::norm(w);
+            h(j + 1, j) = norm;
+            for (int i = 0; i < j; ++i) h.col(j).applyOnTheLeft(i, i + 1, rotations[i].adjoint());
+            rotations[j].makeGivens(h(j, j), norm);
+            h.col(j).applyOnTheLeft(j, j + 1, rotations[j].adjoint());
+            g.applyOnTheLeft(j, j + 1, rotations[j].adjoint());
+            if (!std::isfinite(h(j, j)) || h(j, j) == 0.0)
+                return {result.iterations, false, false};
+
             ++result.iterations;
             k = j + 1;
-            if (!coefficients.allFinite()) {
-                result.ok = false;
+            if (std::abs(g[k]) <= target || norm == 0.0 || k == m || result.iterations == max_iterations)
                 break;
-            }
-
-            final_coefficients = coefficients;
-            const double linear_residual = (rhs_small - hessenberg.topLeftCorner(j + 2, j + 1) * coefficients).norm();
-            if (linear_residual <= target) {
-                result.converged = true;
-                break;
-            }
-            if (h_next <= 1e-15) {
-                breakdown = true;
-                break;
-            }
+            work.basis[k].resize(n);
+            blas::sum(1.0 / norm, w, 0.0, w, work.basis[k]);
         }
 
-        if (!result.ok)
-            break;
-
-        const std::vector<Vector>& update_basis = preconditioned ? preconditioned_basis : basis;
-        for (int i = 0; i < k; ++i) blas::axpby(final_coefficients[i], update_basis[i], 1.0, solution);
-        if (!blas::allFinite(solution)) {
-            result.ok = false;
-            break;
+        const Vector y = h.topLeftCorner(k, k).triangularView<Eigen::Upper>().solve(g.head(k));
+        const std::vector<Vector>& directions = flexible ? work.directions : work.basis;
+        if (fixed)
+            blas::fill(w, 0.0);
+        for (int i = 0; i < k; ++i) blas::axpby(y[i], directions[i], 1.0, fixed ? w : x);
+        if (fixed) {
+            precondition(w, work.correction);
+            blas::axpby(1.0, work.correction, 1.0, x);
+        } else if (std::abs(g[k]) <= target || result.iterations == max_iterations) {
+            // A Jacobian product costs a particle push. Newton checks the trial residual.
+            return {result.iterations, std::abs(g[k]) <= target, blas::allFinite(x)};
         }
 
-        if (result.converged || breakdown || result.iterations >= max_iter)
-            break;
-
-        const Vector ax = apply_matrix(solution);
-        blas::sum(1.0, rhs, -1.0, ax, residual);
-        beta = blas::norm(residual);
-        if (!std::isfinite(beta)) {
-            result.ok = false;
-            break;
-        }
+        multiply(x, w);
+        blas::sum(1.0, rhs, -1.0, w, r);
+        beta = blas::norm(r);
+        if (!std::isfinite(beta) || beta <= target)
+            return {result.iterations, beta <= target, std::isfinite(beta)};
     }
-
-    return solution;
+    return result;
 }
 
 }   // namespace eccapfim

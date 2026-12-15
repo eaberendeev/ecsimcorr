@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Eigen/Dense>
-#include <vector>
 
 #include "block_jacobi.h"
+#include "eccapfim_solvers.h"
 #include "include/types.h"
 #include "utils/thread_partitioned_matrix.h"
 
@@ -27,21 +27,14 @@ class MassSystem {
     }
 
     void multiply(const Vector& x, Vector& y) const;
-    void apply_preconditioner(const Vector& x, Vector& y) const;
-    // Returns false if not converged within `max_iterations`.
-    bool solve_gmres(const Vector& rhs, Vector& x, double tolerance, int restart, int max_iterations, int& iterations);
+    GmresResult solve(const Vector& rhs, Vector& x, double tolerance, int restart, int max_iterations);
 
    private:
     Operator matrix_;
     // A split by rows between the threads, each part in memory first touched
     // by its thread: the products of the GMRES solve.
     ThreadPartitionedSparseMatrix<double> partitioned_;
-    BlockJacobi<Operator> preconditioner_;
-    // GMRES workspace kept between solves: fresh vectors would pay the page
-    // faults of their first touch on every call.
-    Vector residual_;
-    Vector product_;
-    Vector preconditioned_;
-    std::vector<Vector> basis_;
+    BlockJacobi preconditioner_;
+    GmresWorkspace workspace_;
 };
 }   // namespace eccapfim

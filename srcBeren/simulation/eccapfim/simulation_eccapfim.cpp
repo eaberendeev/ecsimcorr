@@ -3,7 +3,6 @@
 #include <omp.h>
 
 #include <Eigen/Core>
-#include <Eigen/QR>
 #include <algorithm>
 #include <amgcl/adapter/eigen.hpp>
 #include <amgcl/amg.hpp>
@@ -162,6 +161,8 @@ void SimulationEccapfim::init() {
         throw std::invalid_argument("Eccapfim.mass_matrix_max_iterations must be >= 1");
     if (coupled_solver_ == CoupledSolver::Ngmres && coupled_history_ < 1)
         throw std::invalid_argument("Eccapfim.coupled_history must be at least 1 for NGMRES");
+    if (mass_matrix_check_ && (!(mass_matrix_check_epsilon_ > 0) || !std::isfinite(mass_matrix_check_epsilon_)))
+        throw std::invalid_argument("Eccapfim.mass_matrix_check_epsilon must be positive and finite");
     if (coupled_history_ < 0 || coupled_history_ > 100 || mass_matrix_tolerance_ <= 0 ||
         !std::isfinite(mass_matrix_tolerance_))
         throw std::invalid_argument("ECCAPFIM: invalid NGMRES or mass-matrix settings");
@@ -201,39 +202,54 @@ void SimulationEccapfim::init() {
     init_operators();
 }
 
-SimulationEccapfim::Vector SimulationEccapfim::pack(const Field3d& field) const {
+SimulationEccapfim::Vector SimulationEccapfim::pack(const Field3d& field, const Field3d* magnetic) const {
     const Vector3I n = unknown_range_.end - unknown_range_.start;
-    RECORD_TIMER_PARAMS(2 * 3 * n.prod() * sizeof(double), timer::MeasureUnit::byte);
+    const int stride = magnetic ? 6 : 3;
+    RECORD_TIMER_PARAMS(2 * stride * n.prod() * sizeof(double), timer::MeasureUnit::byte);
     const Vector3I first = unknown_range_.start;
-    Vector result(3 * n.prod());
+    Vector result(stride * n.prod());
 #pragma omp parallel for collapse(3) schedule(static)
     for (int i = 0; i < n.x(); ++i)
         for (int j = 0; j < n.y(); ++j)
             for (int k = 0; k < n.z(); ++k) {
-                const int p = 3 * ((i * n.y() + j) * n.z() + k);
-                for (int c = 0; c < 3; ++c) result[p + c] = field(i + first.x(), j + first.y(), k + first.z(), c);
+                const int p = ind(i, j, k, 0, n.x(), n.y(), n.z(), stride);
+                const Vector3I node = first + Vector3I(i, j, k);
+                for (int c = 0; c < 3; ++c) result[p + c] = field(node.x(), node.y(), node.z(), c);
+                if (magnetic)
+                    for (int c = 0; c < 3; ++c) result[p + 3 + c] = (*magnetic)(node.x(), node.y(), node.z(), c);
             }
     return result;
 }
 
-void SimulationEccapfim::unpack(const Vector& vector, Field3d& field) const {
+void SimulationEccapfim::unpack(const Vector& vector, Field3d& field, Field3d* magnetic) const {
     const Vector3I n = unknown_range_.end - unknown_range_.start;
-    RECORD_TIMER_PARAMS(2 * 3 * n.prod() * sizeof(double), timer::MeasureUnit::byte);
+    const int stride = magnetic ? 6 : 3;
+    RECORD_TIMER_PARAMS(2 * stride * n.prod() * sizeof(double), timer::MeasureUnit::byte);
     const Vector3I first = unknown_range_.start;
 #pragma omp parallel for collapse(3) schedule(static)
     for (int i = 0; i < n.x(); ++i)
         for (int j = 0; j < n.y(); ++j)
             for (int k = 0; k < n.z(); ++k) {
-                const int p = 3 * ((i * n.y() + j) * n.z() + k);
-                for (int c = 0; c < 3; ++c) field(i + first.x(), j + first.y(), k + first.z(), c) = vector[p + c];
+                const int p = ind(i, j, k, 0, n.x(), n.y(), n.z(), stride);
+                const Vector3I node = first + Vector3I(i, j, k);
+                for (int c = 0; c < 3; ++c) field(node.x(), node.y(), node.z(), c) = vector[p + c];
+                if (magnetic)
+                    for (int c = 0; c < 3; ++c) (*magnetic)(node.x(), node.y(), node.z(), c) = vector[p + 3 + c];
             }
     algorithmsECCAPFIM::copy_periodic_nodes(field, domain, bc_handler);
+    if (magnetic) {
+        algorithmsECCAPFIM::copy_periodic_nodes(*magnetic, domain, bc_handler);
+        bc_handler.apply_to_fields(field, FieldType::ELECTRIC, domain);
+        bc_handler.apply_to_fields(*magnetic, FieldType::MAGNETIC, domain);
+    }
 }
 
 void SimulationEccapfim::init_operators() {
     RECORD_TIMER;
     MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
-    field_system_.init(stencils, domain, dt_, bc_handler);
+    const bool need_maxwell_row = !coupled_fields_ || preconditioner_ == Preconditioner::MassMatrix;
+    if (need_maxwell_row)
+        field_system_.init(stencils, domain, dt_, bc_handler);
     maxwell.init(std::move(stencils));
     // The cylinder wall masks E and B like a flat open face; particles crossing
     // it are removed. Inside the box it replaces the X and Y faces.
@@ -263,7 +279,7 @@ void SimulationEccapfim::init_operators() {
     const Vector3I n = unknown_range_.end - unknown_range_.start;
 
     electric_mask_.resize(domain.size(), 3);
-    electric_mask_.data().setOnes();
+    blas::fill(electric_mask_.data(), 1.0);
     // Reuse the exact component-dependent Yee mask of open/electron_reflection.
     // ELECTRIC does not sum periodic copies; deposits already target owners.
     // er0 writes its prescribed values there: its Dirichlet DOFs are cleared.
@@ -276,15 +292,10 @@ void SimulationEccapfim::init_operators() {
     has_dirichlet_ = !bc_handler.electric_dirichlet(domain).empty();
     electric_free_ = pack(electric_mask_);
     density_free_.resize(domain.size(), 1);
-    density_free_.data().setOnes();
+    blas::fill(density_free_.data(), 1.0);
     bc_handler.apply_to_fields(density_free_, FieldType::DENSITY, domain);
 #pragma omp parallel for schedule(static)
     for (int p = 0; p < density_free_.capacity(); ++p) density_free_[p] = density_free_[p] != 0 ? 1 : 0;
-
-    const bool need_maxwell_row = !coupled_fields_ || preconditioner_ == Preconditioner::MassMatrix;
-    const bool need_maxwell_col = !coupled_fields_ && (preconditioner_ == Preconditioner::Diagonal ||
-                                                       preconditioner_ == Preconditioner::IncompleteCholesky ||
-                                                       preconditioner_ == Preconditioner::BlockJacobi);
 
     if (need_maxwell_row) {
         timer::commonTimer timerMaxwell("fill maxwell matrix");
@@ -319,8 +330,6 @@ void SimulationEccapfim::init_operators() {
 
         maxwell_row_.resize(3 * n.prod(), 3 * n.prod());
         maxwell_row_.setFromTriplets(entries.begin(), entries.end());
-        if (need_maxwell_col)
-            maxwell_ = maxwell_row_;
         timerMaxwell.finish();
     }
 
@@ -328,12 +337,14 @@ void SimulationEccapfim::init_operators() {
         // Both numberings run over the nodes in storage order, x, y, z and
         // then the component, so the map keeps the order of the columns.
         response_row_.resize(field_system_.unknowns());
+        response_unknown_.assign(maxwell_row_.rows(), -1);
+#pragma omp parallel for schedule(static)
         for (int u = 0; u < field_system_.unknowns(); ++u) {
             const std::array<int, 4> node = domain.grid.pos_vind_range(field_system_.storage_index[u]);
             const int row = reduced_dof(node[0], node[1], node[2], node[3]);
             response_row_[u] = row >= 0 && electric_free_[row] != 0 ? row : -1;
-            assert((response_row_[u] < 0 || u == 0 || response_row_[u - 1] < response_row_[u]) &&
-                   "unknowns map to increasing rows");
+            if (response_row_[u] >= 0)
+                response_unknown_[row] = u;
         }
         occupied_cells_.resize(domain.size());
     }
@@ -345,14 +356,14 @@ void SimulationEccapfim::init_operators() {
         case Preconditioner::Diagonal:
             maxwell_solver_.setTolerance(1e-13);
             maxwell_solver_.setMaxIterations(2000);
-            maxwell_solver_.compute(maxwell_);
+            maxwell_solver_.compute(maxwell_row_);
             if (maxwell_solver_.info() != Eigen::Success)
                 throw std::runtime_error("ECCAPFIM: invalid Maxwell operator");
             break;
         case Preconditioner::IncompleteCholesky:
             maxwell_ic_solver_.setTolerance(1e-13);
             maxwell_ic_solver_.setMaxIterations(2000);
-            maxwell_ic_solver_.compute(maxwell_);
+            maxwell_ic_solver_.compute(maxwell_row_);
             if (maxwell_ic_solver_.info() != Eigen::Success)
                 throw std::runtime_error("ECCAPFIM: incomplete Cholesky preconditioner failed");
             break;
@@ -370,7 +381,7 @@ void SimulationEccapfim::init_operators() {
         case Preconditioner::BlockJacobi:
             maxwell_block_solver_.setTolerance(1e-13);
             maxwell_block_solver_.setMaxIterations(2000);
-            maxwell_block_solver_.compute(maxwell_);
+            maxwell_block_solver_.compute(maxwell_row_);
             if (maxwell_block_solver_.info() != Eigen::Success)
                 throw std::runtime_error("ECCAPFIM: block-Jacobi preconditioner failed");
             break;
@@ -640,18 +651,17 @@ void SimulationEccapfim::push_particles_and_deposit_current(StepParticleStates& 
 // `unknown_range_` and the arguments are storage indices (with ghost layers),
 // the same numbering as pack().
 int SimulationEccapfim::reduced_dof(int i, int j, int k, int component) const {
-    const int storage[3] = {i, j, k};
-    int index[3];
+    Vector3I index(i, j, k);
     for (int d = 0; d < 3; ++d) {
-        index[d] = bc_handler.is_periodic(d) ? domain.grid.periodic_node_owner(storage[d], d) : storage[d];
+        if (bc_handler.is_periodic(d))
+            index[d] = domain.grid.periodic_node_owner(index[d], d);
         if (index[d] < unknown_range_.start[d] || index[d] >= unknown_range_.end[d])
             return -1;
     }
 
     const Vector3I n = unknown_range_.end - unknown_range_.start;
-    return 3 * ((index[0] - unknown_range_.start.x()) * n.y() * n.z() + (index[1] - unknown_range_.start.y()) * n.z() +
-                (index[2] - unknown_range_.start.z())) +
-           component;
+    const Vector3I local = index - unknown_range_.start;
+    return ind(local.x(), local.y(), local.z(), component, n.x(), n.y(), n.z(), 3);
 }
 
 void SimulationEccapfim::begin_nonlinear_step() {
@@ -693,17 +703,14 @@ void SimulationEccapfim::solve_electric_field() {
     };
 
     Vector x = pack(fieldE);
-    Vector g(x.size());
     Vector diff(x.size());
-    std::vector<Vector> old_f;
-    std::vector<Vector> old_g;
     std::vector<Vector> old_x;
     std::vector<Vector> old_r;
     double initial_norm = 0;
     bool converged = false;
     for (int it = 0; it <= max_iterations_; ++it) {
         nonlinear_iterations = it;
-        const Vector r = residual(x);
+        Vector r = residual(x);
 
         nonlinear_residual = blas::norm(r);
         if (iteration_log_) {
@@ -734,14 +741,12 @@ void SimulationEccapfim::solve_electric_field() {
                 f.resize(r.size());
                 blas::fill(f, 0.0);
                 std::tie(amgcl_iterations_, amgcl_error_) = amgcl_solver_->solver(r, f);
-                blas::scale(f, mixing_);
                 maxwell_iterations = amgcl_iterations_;
                 maxwell_ok = std::isfinite(amgcl_error_) && amgcl_iterations_ < 2000;
                 break;
             }
             case Preconditioner::IncompleteCholesky:
                 f = maxwell_ic_solver_.solve(r);
-                blas::scale(f, mixing_);
                 maxwell_iterations = maxwell_ic_solver_.iterations();
                 maxwell_ok = maxwell_ic_solver_.info() == Eigen::Success;
                 break;
@@ -750,23 +755,21 @@ void SimulationEccapfim::solve_electric_field() {
                     mass_matrix_ready_ = false;
                 ensure_mass_matrix(magnetic);
                 f = solve_mass_system(r);
-                blas::scale(f, mixing_);
                 maxwell_iterations = 0;
                 maxwell_ok = true;
                 break;
             case Preconditioner::BlockJacobi:
                 f = maxwell_block_solver_.solve(r);
-                blas::scale(f, mixing_);
                 maxwell_iterations = maxwell_block_solver_.iterations();
                 maxwell_ok = maxwell_block_solver_.info() == Eigen::Success;
                 break;
             case Preconditioner::Diagonal:
                 f = maxwell_solver_.solve(r);
-                blas::scale(f, mixing_);
                 maxwell_iterations = maxwell_solver_.iterations();
                 maxwell_ok = maxwell_solver_.info() == Eigen::Success;
                 break;
         }
+        blas::scale(f, mixing_);
         timerMaxwellSolve.finish();
 
         if (!maxwell_ok || !blas::allFinite(f))
@@ -777,87 +780,37 @@ void SimulationEccapfim::solve_electric_field() {
                 << " iterations=" << maxwell_iterations;
             logger::info(msg.str());
         }
+        Vector g(x.size());
         blas::sum(1.0, x, -1.0, f, g);
         const double f_norm = blas::norm(f);
+        // NGMRES fits raw residuals at x. Anderson fits preconditioned steps at g.
+        const Vector& point = use_ngmres_ ? x : g;
+        const Vector& error = use_ngmres_ ? r : f;
         Vector next(x.size());
         blas::copy(g, next);
-        if (use_ngmres_) {
-            // Nonlinear GMRES on the unpreconditioned residual history:
-            // x <- g + sum c_j (old_x_j - x), minimizing |r + sum c_j (old_r_j - r)|.
-            const int m = static_cast<int>(old_x.size());
-            if (m > 0) {
-                std::vector<Vector> dR(m);
-                for (int j = 0; j < m; ++j) {
-                    dR[j].resize(r.size());
-                    blas::sum(1.0, old_r[j], -1.0, r, dR[j]);
-                }
-
-                const Eigen::VectorXd coefficients = eccapfim::solve_scaled_gram(dR, r);
-                Vector accelerated(x.size());
-                blas::copy(g, accelerated);
-                for (int j = 0; j < m; ++j) {
-                    blas::sum(1.0, old_x[j], -1.0, x, diff);
-                    blas::axpby(coefficients[j], diff, 1.0, accelerated);
-                }
-
-                blas::sum(1.0, accelerated, -1.0, g, diff);
-                if (blas::allFinite(accelerated) && blas::norm(diff) <= 10.0 * f_norm) {
-                    next = std::move(accelerated);
-                } else {
-                    old_x.clear();
-                    old_r.clear();
-                }
+        if (!old_x.empty()) {
+            const Vector coefficients = eccapfim::history_coefficients(old_r, error);
+            for (int j = 0; j < coefficients.size(); ++j) {
+                blas::sum(1.0, old_x[j], -1.0, point, diff);
+                blas::axpby(coefficients[j], diff, 1.0, next);
             }
-
-            if (history_ > 0) {
-                old_x.emplace_back(x.size());
-                blas::copy(x, old_x.back());
-                old_r.emplace_back(r.size());
-                blas::copy(r, old_r.back());
-                if (static_cast<int>(old_x.size()) > history_) {
-                    old_x.erase(old_x.begin());
-                    old_r.erase(old_r.begin());
-                }
-            }
-        } else {
-            // Anderson acceleration of the Maxwell-preconditioned fixed point:
-            // minimizes |f + sum c_j (old_f_j - f)| over previous steps.
-            const int m = static_cast<int>(old_f.size());
-            if (m > 0) {
-                std::vector<Vector> df(m);
-                for (int j = 0; j < m; ++j) {
-                    df[j].resize(f.size());
-                    blas::sum(1.0, old_f[j], -1.0, f, df[j]);
-                }
-
-                const Eigen::VectorXd coefficients = eccapfim::solve_scaled_gram(df, f);
-                Vector accelerated(x.size());
-                blas::copy(g, accelerated);
-                for (int j = 0; j < m; ++j) {
-                    blas::sum(1.0, old_g[j], -1.0, g, diff);
-                    blas::axpby(coefficients[j], diff, 1.0, accelerated);
-                }
-
-                blas::sum(1.0, accelerated, -1.0, x, diff);
-                if (blas::allFinite(accelerated) && blas::norm(diff) <= 10.0 * f_norm) {
-                    next = std::move(accelerated);
-                } else {
-                    old_f.clear();
-                    old_g.clear();
-                }
-            }
-
-            if (history_ > 0) {
-                old_f.push_back(std::move(f));
-                old_g.emplace_back(g.size());
-                blas::copy(g, old_g.back());
-                if (static_cast<int>(old_f.size()) > history_) {
-                    old_f.erase(old_f.begin());
-                    old_g.erase(old_g.begin());
-                }
+            blas::sum(1.0, next, -1.0, use_ngmres_ ? g : x, diff);
+            const double change = blas::norm(diff);
+            if (!std::isfinite(change) || change > 10.0 * f_norm) {
+                blas::copy(g, next);
+                old_x.clear();
+                old_r.clear();
             }
         }
 
+        if (history_ > 0) {
+            if (static_cast<int>(old_x.size()) == history_) {
+                old_x.erase(old_x.begin());
+                old_r.erase(old_r.begin());
+            }
+            old_x.push_back(std::move(use_ngmres_ ? x : g));
+            old_r.push_back(std::move(use_ngmres_ ? r : f));
+        }
         x = std::move(next);
     }
 

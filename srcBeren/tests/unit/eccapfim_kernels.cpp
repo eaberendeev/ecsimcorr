@@ -124,8 +124,7 @@ void orbit_invariants() {
         check::vector(end.velocity, 2.0 * vh - initial.velocity, 2e-13, "analytic CN gyro rotation");
         check::near(end.velocity.dot(end.velocity), initial.velocity.dot(initial.velocity), 2e-14,
                     "magnetic work is zero");
-        check::vector(end.coord, algorithmsECCAPFIM::wrap_position(initial.coord + dt * vh, domain, bc), 2e-13,
-                      "CN midpoint drift");
+        check::vector(end.coord, bc.wrap_periodic(initial.coord + dt * vh, domain), 2e-13, "CN midpoint drift");
         check::require(algorithmsECCAPFIM::periodic_node(-1, 0, domain) == g + 4, "negative physical index mapping");
 
         // A spatially varying force with only four fixed-point iterations forces
@@ -621,9 +620,13 @@ void mass_system() {
     Eigen::SparseLU<Eigen::SparseMatrix<double>> direct(sparse);
     const Eigen::VectorXd reference = direct.solve(rhs);
     Eigen::VectorXd x;
-    int iterations = 0;
-    check::require(system.solve_gmres(rhs, x, 1e-12, 30, 200, iterations), "preconditioned GMRES converges");
+    const eccapfim::GmresResult result = system.solve(rhs, x, 1e-12, 4, 200);
+    check::require(result.converged && result.iterations > 4, "block-Jacobi GMRES converges after restart");
     check::near((x - reference).norm() / reference.norm(), 0, 1e-10, "GMRES equals the direct solve");
+    const eccapfim::GmresResult truncated = system.solve(rhs, x, 1e-12, 4, 1);
+    check::require(truncated.ok && !truncated.converged && truncated.iterations == 1, "truncation is not breakdown");
+    const eccapfim::GmresResult zero = system.solve(Eigen::VectorXd::Zero(rows), x, 1e-12, 4, 200);
+    check::require(zero.converged && zero.iterations == 0 && x.isZero(), "zero rhs clears the previous solution");
 }
 
 // Restarted FGMRES with a deliberately nonlinear right preconditioner (truncated
@@ -642,23 +645,23 @@ void fgmres_nonlinear_preconditioner() {
     }
     const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(n, -1.0, 1.0).array().sin();
     int call_count = 0;
-    const auto apply_a = [&](const Eigen::VectorXd& v) -> Eigen::VectorXd { return a * v; };
-    const auto apply_nonlinear_p = [&](const Eigen::VectorXd& v) -> Eigen::VectorXd {
+    const auto apply_a = [&](const Eigen::VectorXd& v, Eigen::VectorXd& out) -> void { out = a * v; };
+    const auto apply_nonlinear_p = [&](const Eigen::VectorXd& v, Eigen::VectorXd& out) -> void {
         // Variable diagonal scaling + mild state-dependent perturbation mimics an
         // inexact inner Krylov solve: P(c1 v1 + c2 v2) != c1 P(v1) + c2 P(v2).
         ++call_count;
-        Eigen::VectorXd out(n);
+        out.resize(n);
         const double phase = 0.25 * std::sin(static_cast<double>(call_count));
         for (int i = 0; i < n; ++i) {
             const double weight = a(i, i) * (1.0 + phase * ((i % 2 == 0) ? 1.0 : -1.0));
             out[i] = v[i] / weight;
         }
-        return out;
     };
 
-    eccapfim::FgmresResult result;
-    const Eigen::VectorXd x = eccapfim::solve_fgmres(rhs, 1e-10, /*restart=*/6, /*max_iterations=*/80,
-                                                     /*preconditioned=*/true, apply_a, apply_nonlinear_p, result);
+    eccapfim::GmresWorkspace workspace;
+    Eigen::VectorXd x;
+    const eccapfim::GmresResult result = eccapfim::solve_gmres(
+        rhs, x, 1e-10, 6, 80, eccapfim::RightPreconditioner::Variable, apply_a, apply_nonlinear_p, workspace);
     check::require(result.ok && result.converged, "restarted FGMRES converges with nonlinear right preconditioner");
     check::require(result.iterations > 6, "FGMRES exercises at least one restart cycle");
     const double rel_residual = (a * x - rhs).norm() / rhs.norm();

@@ -25,7 +25,7 @@ def configurations(scheme, dt, reflecting):
         "Scheme": scheme, "Dt": dt, "Dx": 0.7, "Dy": 1.1, "Dz": 0.9,
         "NumCellsX": 4, "NumCellsY": 4, "NumCellsZ": 8,
         "StartFromTime": 0, "StartTimeStep": 0, "LastTimestep": steps,
-        "n0": 1e10, "k_particles_reservation": 0, "Collider": "None",
+        "n0": 1e10, "k_particles_reservation": 0,
         "Collisions": [], "DampingType": "None", "co_locate_species": True,
         "Boundary_conditions": [{"periodic": {"face": "XMIN"}},
                                 {"periodic": {"face": "YMIN"}}, walls],

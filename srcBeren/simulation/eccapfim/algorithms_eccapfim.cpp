@@ -362,7 +362,7 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
 
 void deposit_charge(Field3d& density, const Vector3R& position, double charge_weight, const Domain& domain,
                     const BoundaryConditionHandler& bc) {
-    const Vector3R r = domain.to_cell_coordinates(wrap_position(position, domain, bc));
+    const Vector3R r = domain.to_cell_coordinates(bc.wrap_periodic(position, domain));
     Vector3I center;
     for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(r[d] + 0.5));
     const Stencil3D<3> shape = make_stencil_at<Shape2, 3>(r, center - Vector3I::Constant(1));
@@ -682,7 +682,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
         }
 
         if (hit.clipped) {
-            start.coord = wrap_position(hit.point, domain, bc);
+            start.coord = bc.wrap_periodic(hit.point, domain);
             const ParticleFateResult fate = policy.classify ? policy.classify(start, hit.face)
                                                             : ParticleFateResult{ParticleFate::Removed, hit.face};
             if (fate.fate == ParticleFate::Removed) {
@@ -701,7 +701,7 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
             ++events->reflected(hit.face);
         }
 
-        start.coord = wrap_position(start.coord, domain, bc);
+        start.coord = bc.wrap_periodic(start.coord, domain);
     }
 
     events->substeps = substeps;

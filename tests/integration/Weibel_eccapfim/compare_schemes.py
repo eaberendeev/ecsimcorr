@@ -9,34 +9,11 @@ must contain every unique physical Z node; averaging isolates kz=0.
 import argparse
 import json
 from pathlib import Path
-import re
 
 import numpy as np
 
+from benchmark_schemes import read_step_timings
 from check_weibel import MODES, FIT_WINDOW, fit_growth, gamma_theory, read_plane
-
-STEP_WALL_TIME_RE = re.compile(r"^\[(\d+)\]\s+Step wall time:\s+([0-9eE.+-]+)\s+s\s*$")
-
-
-def read_step_timings(directory):
-    for log_name in ("beren3d.log", "run.log"):
-        log_path = directory / log_name
-        if not log_path.is_file():
-            continue
-        steps, totals = [], []
-        for line in log_path.read_text().splitlines():
-            match = STEP_WALL_TIME_RE.match(line.strip())
-            if match:
-                steps.append(int(match.group(1)))
-                totals.append(float(match.group(2)))
-        if steps:
-            return np.array(steps, dtype=int), np.array(totals, dtype=float)
-    legacy = directory / "Performance/globalFunctions.time"
-    if legacy.is_file():
-        timing = np.atleast_1d(np.genfromtxt(legacy, names=True))
-        return np.asarray(timing["Time"], dtype=int), np.asarray(timing["Total"], dtype=float)
-    raise ValueError(f"No step wall times found in {directory} (expected beren3d.log with VerboseStep=true)")
-
 
 def analyze_case(directory):
     cfg = json.loads((directory / "system_config.json").read_text())
