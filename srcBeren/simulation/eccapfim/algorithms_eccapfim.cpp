@@ -31,19 +31,16 @@ void copy_periodic_nodes(Field3d& field, const Domain& domain, const BoundaryCon
 
     // Copy from the unique N^3 physical nodes along each periodic axis; never
     // add already folded sources and skip interior nodes that own themselves.
+    // Along axis d, alias indices are [0, ghost) and [ghost + period, size[d]):
+    // map index idx in [0, aliases) directly without allocating a vector.
+    const auto alias_at = [ghost](int idx, int period) -> int { return idx < ghost ? idx : idx + period; };
     if (bc.is_periodic(0)) {
-        const int nx = size.x();
         const int period = domain.num_cells(0);
-        std::vector<int> aliases;
-        aliases.reserve(nx - period);
-        for (int i = 0; i < nx; ++i)
-            if (i < ghost || i >= ghost + period)
-                aliases.push_back(i);
-        const int count = static_cast<int>(aliases.size());
+        const int count = size.x() - period;
 #pragma omp parallel for collapse(2) schedule(static)
         for (int idx = 0; idx < count; ++idx) {
             for (int j = 0; j < size.y(); ++j) {
-                const int i = aliases[idx];
+                const int i = alias_at(idx, period);
                 const int owner = domain.grid.periodic_node_owner(i, 0);
                 for (int k = 0; k < size.z(); ++k)
                     for (int c = 0; c < nd; ++c) field(i, j, k, c) = field(owner, j, k, c);
@@ -51,18 +48,12 @@ void copy_periodic_nodes(Field3d& field, const Domain& domain, const BoundaryCon
         }
     }
     if (bc.is_periodic(1)) {
-        const int ny = size.y();
         const int period = domain.num_cells(1);
-        std::vector<int> aliases;
-        aliases.reserve(ny - period);
-        for (int j = 0; j < ny; ++j)
-            if (j < ghost || j >= ghost + period)
-                aliases.push_back(j);
-        const int count = static_cast<int>(aliases.size());
+        const int count = size.y() - period;
 #pragma omp parallel for collapse(2) schedule(static)
         for (int i = 0; i < size.x(); ++i) {
             for (int idx = 0; idx < count; ++idx) {
-                const int j = aliases[idx];
+                const int j = alias_at(idx, period);
                 const int owner = domain.grid.periodic_node_owner(j, 1);
                 for (int k = 0; k < size.z(); ++k)
                     for (int c = 0; c < nd; ++c) field(i, j, k, c) = field(i, owner, k, c);
@@ -70,19 +61,13 @@ void copy_periodic_nodes(Field3d& field, const Domain& domain, const BoundaryCon
         }
     }
     if (bc.is_periodic(2)) {
-        const int nz = size.z();
         const int period = domain.num_cells(2);
-        std::vector<int> aliases;
-        aliases.reserve(nz - period);
-        for (int k = 0; k < nz; ++k)
-            if (k < ghost || k >= ghost + period)
-                aliases.push_back(k);
-        const int count = static_cast<int>(aliases.size());
+        const int count = size.z() - period;
 #pragma omp parallel for collapse(2) schedule(static)
         for (int i = 0; i < size.x(); ++i) {
             for (int j = 0; j < size.y(); ++j) {
                 for (int idx = 0; idx < count; ++idx) {
-                    const int k = aliases[idx];
+                    const int k = alias_at(idx, period);
                     const int owner = domain.grid.periodic_node_owner(k, 2);
                     for (int c = 0; c < nd; ++c) field(i, j, k, c) = field(i, j, owner, c);
                 }
@@ -351,9 +336,13 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
                 for (int k = 0; k < 3; ++k) {
-                    for (int c = 0; c < 3; ++c) {
-                        current(ixs(0, i), ixs(1, j), ixs(2, k), c) += value[c] * weights(i, j, k, c);
-                    }
+                    double* dst = &current(ixs(0, i), ixs(1, j), ixs(2, k), 0);
+                    if (i < 2)
+                        dst[0] += value[0] * weights(i, j, k, 0);
+                    if (j < 2)
+                        dst[1] += value[1] * weights(i, j, k, 1);
+                    if (k < 2)
+                        dst[2] += value[2] * weights(i, j, k, 2);
                 }
             }
         }

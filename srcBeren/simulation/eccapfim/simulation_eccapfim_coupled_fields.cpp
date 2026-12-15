@@ -87,7 +87,8 @@ SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const 
         return vector;
 
     // fieldBHalf holds the last evaluated iterate: B^n at the first call.
-    ensure_mass_matrix(fieldBHalf + fieldBInit);
+    if (!mass_matrix_ready_)
+        rebuild_mass_matrix(fieldBHalf + fieldBInit);
     Field3d field_e(domain.size(), 3);
     Field3d field_b(domain.size(), 3);
     unpack(vector, field_e, &field_b);
@@ -121,9 +122,14 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
     Vector neg_residual(residual.size());
     Vector direction;
     eccapfim::GmresWorkspace workspace;
-    const eccapfim::RightPreconditioner mode = preconditioner_ == Preconditioner::MassMatrix
-                                                   ? eccapfim::RightPreconditioner::Variable
-                                                   : eccapfim::RightPreconditioner::None;
+    const eccapfim::GmresOptions gmres_options{1e-10,
+                                               coupled_gmres_restart_,
+                                               coupled_gmres_max_,
+                                               preconditioner_ == Preconditioner::MassMatrix
+                                                   ? eccapfim::RightPreconditioner::Flexible
+                                                   : eccapfim::RightPreconditioner::None,
+                                               2,
+                                               false};
     const auto jacobian = [&](const Vector& v, Vector& out) -> void { out = jacobian_vector(state, v, residual); };
     const auto precondition = [this](const Vector& v, Vector& out) -> void { out = apply_right_preconditioner(v); };
     Vector trial_state(state.size());
@@ -150,8 +156,7 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
             mass_matrix_ready_ = false;
         blas::sum(-1.0, residual, 0.0, residual, neg_residual);
         const eccapfim::GmresResult linear =
-            eccapfim::solve_gmres(neg_residual, direction, 1e-10, coupled_gmres_restart_, coupled_gmres_max_, mode,
-                                  jacobian, precondition, workspace);
+            eccapfim::solve_gmres(neg_residual, direction, gmres_options, jacobian, precondition, workspace);
         if (!linear.ok)
             throw std::runtime_error("ECCAPFIM: coupled GMRES failed");
         if (iteration_log_) {
@@ -330,8 +335,9 @@ void SimulationEccapfim::check_mass_matrix(const Vector& state, const Vector& re
     orbit_tolerance_ = 0.0;   // finite differences need the configured orbit accuracy
     std::mt19937 rng(12345);
     std::uniform_real_distribution<double> u(-1, 1);
-    ensure_mass_matrix(fieldBHalf + fieldBInit);
-    const Operator mass_matrix = mass_only_matrix();
+    if (!mass_matrix_ready_)
+        rebuild_mass_matrix(fieldBHalf + fieldBInit);
+    const Operator mass_matrix = mapped_response();
     // Directions: random E, random B, and the preconditioned step P^{-1} F of the solver.
     for (int part = 0; part < 3; ++part) {
         Vector v(state.size());

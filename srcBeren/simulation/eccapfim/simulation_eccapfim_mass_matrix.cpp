@@ -1,7 +1,6 @@
 // Frozen-response mass matrix (dt/2) dJ/dE of the particles and its solve.
 
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
 #include "runtime/profiler.h"
@@ -65,25 +64,12 @@ Operator SimulationEccapfim::mapped_response() const {
     return mapped;
 }
 
-// A = maxwell_row_ + (dt/2) M_p; GMRES with node block-Jacobi by default (xpic:
-// PETSc GMRES, rtol 1e-6), or sparse LU.
+// A = maxwell_row_ + (dt/2) M_p; solved by block-Jacobi restarted GMRES.
 void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
     assemble_mass_matrix(magnetic);
-
-    Operator matrix = parallelSparseSum(maxwell_row_, mapped_response());
-    if (mass_matrix_lu_) {
-        timer::commonTimer timerLu("mass matrix sparse LU");
-        mass_preconditioner_ = matrix;
-        mass_solver_.analyzePattern(mass_preconditioner_);
-        mass_solver_.factorize(mass_preconditioner_);
-        if (mass_solver_.info() != Eigen::Success)
-            throw std::runtime_error("ECCAPFIM: mass-matrix factorization failed: " + mass_solver_.lastErrorMessage());
-        timerLu.finish();
-    } else {
-        mass_system_.factor(std::move(matrix));
-    }
-
+    const Operator matrix = parallelSparseSum(maxwell_row_, mapped_response());
+    mass_system_.factor(matrix);
     mass_matrix_ready_ = true;
     mass_matrix_step_ = current_timestep_;
 }
@@ -98,28 +84,13 @@ void SimulationEccapfim::ensure_mass_matrix(const Field3d& magnetic) {
 SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& rhs) {
     RECORD_TIMER;
     Vector solution;
-    if (mass_matrix_lu_) {
-        solution = mass_solver_.solve(rhs);
-        if (mass_solver_.info() != Eigen::Success)
-            throw std::runtime_error("ECCAPFIM: mass-matrix solve failed");
-    } else {
-        // A truncated solve is a valid coarse preconditioner. Only breakdown is fatal.
-        const eccapfim::GmresResult result =
-            mass_system_.solve(rhs, solution, mass_matrix_tolerance_, 50, mass_matrix_max_iterations_);
-        if (!result.ok)
-            throw std::runtime_error("ECCAPFIM: mass-matrix GMRES breakdown");
-        mass_solve_iterations_ += result.iterations;
-    }
-
+    // A truncated solve is a valid coarse preconditioner. Only breakdown is fatal.
+    const eccapfim::GmresResult result =
+        mass_system_.solve(rhs, solution, mass_matrix_tolerance_, 50, mass_matrix_max_iterations_);
+    if (!result.ok)
+        throw std::runtime_error("ECCAPFIM: mass-matrix GMRES breakdown");
+    mass_solve_iterations_ += result.iterations;
     if (!blas::allFinite(solution))
         throw std::runtime_error("ECCAPFIM: nonfinite mass-matrix solution");
     return solution;
-}
-
-Eigen::SparseMatrix<double> SimulationEccapfim::mass_only_matrix() const {
-    if (mass_matrix_lu_) {
-        const Eigen::SparseMatrix<double> maxwell_col = maxwell_row_;
-        return mass_preconditioner_ - maxwell_col;
-    }
-    return mass_system_.matrix() - maxwell_row_;
 }

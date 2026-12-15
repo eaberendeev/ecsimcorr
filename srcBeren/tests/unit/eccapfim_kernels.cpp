@@ -660,13 +660,55 @@ void fgmres_nonlinear_preconditioner() {
 
     eccapfim::GmresWorkspace workspace;
     Eigen::VectorXd x;
-    const eccapfim::GmresResult result = eccapfim::solve_gmres(
-        rhs, x, 1e-10, 6, 80, eccapfim::RightPreconditioner::Variable, apply_a, apply_nonlinear_p, workspace);
+    const eccapfim::GmresOptions options{1e-10, 6, 80, eccapfim::RightPreconditioner::Flexible, 2, false};
+    const eccapfim::GmresResult result = eccapfim::solve_gmres(rhs, x, options, apply_a, apply_nonlinear_p, workspace);
     check::require(result.ok && result.converged, "restarted FGMRES converges with nonlinear right preconditioner");
     check::require(result.iterations > 6, "FGMRES exercises at least one restart cycle");
     const double rel_residual = (a * x - rhs).norm() / rhs.norm();
     check::require(rel_residual < 1e-9,
                    "FGMRES true relative residual stays small, got " + std::to_string(rel_residual));
+}
+
+// history_coefficients stays accurate and finite on well-conditioned,
+// ill-conditioned and nearly collinear histories without allocating temporary
+// history matrices.
+void history_coefficients_near_dependent() {
+    const int n = 64;
+    const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(n, -1.0, 1.0).array().sin();
+    const Eigen::VectorXd d0 = Eigen::VectorXd::LinSpaced(n, 0.2, 1.8).array().cos();
+    const Eigen::VectorXd d1 = Eigen::VectorXd::LinSpaced(n, -0.5, 2.5).array().sin();
+    const Eigen::VectorXd d2 = Eigen::VectorXd::LinSpaced(n, -1.5, 1.2).array().cos();
+
+    // Well-conditioned: zero-alloc Gram matches dense COD to machine precision.
+    const std::vector<Eigen::VectorXd> well{rhs + d0, rhs + d1, rhs + d2};
+    const Eigen::VectorXd well_coeffs = eccapfim::history_coefficients(well, rhs);
+    Eigen::MatrixXd well_cols(n, 3);
+    for (int j = 0; j < 3; ++j) well_cols.col(j) = well[static_cast<size_t>(j)] - rhs;
+    const Eigen::VectorXd well_ref = well_cols.completeOrthogonalDecomposition().solve(-rhs);
+    check::near((well_cols * well_coeffs + rhs).norm(), (well_cols * well_ref + rhs).norm(), 1e-12 * rhs.norm(),
+                "zero-alloc history_coefficients matches dense COD on well-conditioned history");
+
+    // Moderately ill-conditioned (kappa(G) ~ 1e8): normal equations stay accurate within kappa(G) * eps.
+    const std::vector<Eigen::VectorXd> history{rhs + d0, rhs + d1, rhs + 0.6 * d0 + 0.4 * d1 + 1e-4 * rhs};
+    const Eigen::VectorXd coeffs = eccapfim::history_coefficients(history, rhs);
+    check::require(coeffs.allFinite(), "history_coefficients stays finite on ill-conditioned history");
+    Eigen::MatrixXd cols(n, 3);
+    for (int j = 0; j < 3; ++j) cols.col(j) = history[static_cast<size_t>(j)] - rhs;
+    const Eigen::VectorXd ref = cols.completeOrthogonalDecomposition().solve(-rhs);
+    check::near((cols * coeffs + rhs).norm(), (cols * ref + rhs).norm(), 1e-5 * rhs.norm(),
+                "zero-alloc history_coefficients matches dense COD on ill-conditioned history");
+
+    // Nearly collinear (below Gram precision): COD truncates the rank safely
+    // instead of blowing up coefficients, and matches the independent subspace.
+    const std::vector<Eigen::VectorXd> collinear{rhs + d0, rhs + d1, rhs + 0.6 * d0 + 0.4 * d1 + 1e-10 * rhs};
+    const Eigen::VectorXd reg_coeffs = eccapfim::history_coefficients(collinear, rhs);
+    check::require(reg_coeffs.allFinite() && reg_coeffs.norm() < 100.0,
+                   "history_coefficients keeps bounded coefficients on nearly collinear history");
+    Eigen::MatrixXd cols_collinear(n, 3);
+    for (int j = 0; j < 3; ++j) cols_collinear.col(j) = collinear[static_cast<size_t>(j)] - rhs;
+    const Eigen::VectorXd rank2_ref = cols.leftCols(2).completeOrthogonalDecomposition().solve(-rhs);
+    check::near((cols_collinear * reg_coeffs + rhs).norm(), (cols.leftCols(2) * rank2_ref + rhs).norm(),
+                1e-8 * rhs.norm(), "truncated Gram solution matches the independent history subspace");
 }
 
 int main() {
@@ -680,5 +722,7 @@ int main() {
         check::scenario("ECCAPFIM magnetized orbits converge without substeps", magnetized_orbits);
         check::scenario("ECCAPFIM mass system: block-Jacobi GMRES", mass_system);
         check::scenario("ECCAPFIM restarted FGMRES with nonlinear preconditioner", fgmres_nonlinear_preconditioner);
+        check::scenario("ECCAPFIM history_coefficients on nearly dependent history",
+                        history_coefficients_near_dependent);
     });
 }

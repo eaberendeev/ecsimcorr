@@ -1,5 +1,7 @@
 #include "DiagnosticMeasurements.h"
 
+#include <omp.h>
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -181,22 +183,37 @@ void DiagnosticMeasurements::calculate_distribution(const std::string& name, Dis
         throw std::invalid_argument("Distribution of the kinetic species " + name +
                                     " supports vx_vy, vz_vxy and vr_vphi, but obtained " + request.projection);
     const double weight = species.mpw();
-    for (int cell = 0; cell < species.size(); ++cell)
+    const int threads = omp_get_max_threads();
+    std::vector<Distribution> local(static_cast<size_t>(threads));
+    for (Distribution& hist : local) {
+        hist.request = request;
+        hist.values.resize(x.bins, y.bins);
+        hist.values.setZero();
+    }
+#pragma omp parallel for schedule(dynamic, species.omp_granularity())
+    for (int cell = 0; cell < species.size(); ++cell) {
+        Distribution& hist = local[static_cast<size_t>(omp_get_thread_num())];
         for (const Particle& p : species(cell)) {
             if (!request.contains(p.coord))
                 continue;
             const Vector3R& v = p.velocity;
             if (projection == 0) {
-                result.add(v.x(), v.y(), weight);
+                hist.add(v.x(), v.y(), weight);
             } else if (projection == 1) {
-                result.add(v.z(), std::sqrt(v.x() * v.x() + v.y() * v.y()), weight);
+                hist.add(v.z(), std::sqrt(v.x() * v.x() + v.y() * v.y()), weight);
             } else {
                 const Vector3R c = coupling::cylindrical_velocity(p.coord, v, center);
-                result.add(c.x(), c.y(), weight);
+                hist.add(c.x(), c.y(), weight);
             }
         }
+    }
     const double area = (x.max - x.min) / x.bins * (y.max - y.min) / y.bins;
-    for (double& value : result.values.data()) value /= area;
+    const size_t bins = result.values.data().size();
+    for (size_t idx = 0; idx < bins; ++idx) {
+        double sum = 0.0;
+        for (int t = 0; t < threads; ++t) sum += local[static_cast<size_t>(t)].values.data()[idx];
+        result.values.data()[idx] = sum / area;
+    }
 }
 
 void DiagnosticMeasurements::calculate() {

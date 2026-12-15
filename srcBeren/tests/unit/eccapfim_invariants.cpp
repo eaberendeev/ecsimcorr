@@ -1,3 +1,4 @@
+#include <Eigen/SparseLU>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -8,6 +9,7 @@
 #include "simulation/eccapfim/algorithms_eccapfim.h"
 #include "simulation/eccapfim/simulation_eccapfim.h"
 #include "test_support.h"
+#include "utils/sparse.h"
 
 namespace {
 constexpr int Z = static_cast<int>(Axis::Z);
@@ -371,9 +373,9 @@ struct MassProbe : SimulationEccapfim {
         kinetic_states_ = init_step_particles();
     }
 
-    Eigen::SparseMatrix<double> mass() {
+    Operator mass() {
         rebuild_mass_matrix(fieldB + fieldBInit);
-        return mass_only_matrix();
+        return mapped_response();
     }
 
     // Solves A x = rhs by block-Jacobi GMRES; returns iterations.
@@ -383,8 +385,8 @@ struct MassProbe : SimulationEccapfim {
         return result.iterations;
     }
 
-    const Operator& system() const {
-        return mass_system_.matrix();
+    Operator system() const {
+        return parallelSparseSum(maxwell_row_, mapped_response());
     }
 
     bool free(int row) const {
@@ -494,10 +496,11 @@ void mass_system_solve(const Vector3I& cells, bool walls = false) {
             check::require(it.value() == 0.0 || (sim.free(it.row()) && sim.free(it.col())),
                            "fixed E components get no response");
 
-    const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(sim.system().rows(), -1, 1).array().sin();
+    const Operator sys = sim.system();
+    const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(sys.rows(), -1, 1).array().sin();
     Eigen::VectorXd x;
     sim.solve(rhs, x);
-    const Eigen::SparseMatrix<double> matrix = sim.system();
+    const Eigen::SparseMatrix<double> matrix = sys;
     Eigen::SparseLU<Eigen::SparseMatrix<double>> direct(matrix);
     const Eigen::VectorXd reference = direct.solve(rhs);
     check::near((x - reference).norm() / reference.norm(), 0, 1e-8, "GMRES equals the direct solve");
@@ -505,7 +508,7 @@ void mass_system_solve(const Vector3I& cells, bool walls = false) {
 }
 
 void maxwell_preconditioners() {
-    for (const std::string preconditioner : {"incomplete_cholesky", "amgcl", "block_jacobi"}) {
+    for (const std::string preconditioner : {"maxwell", "mass_matrix"}) {
         nlohmann::json config = settings();
         config["Eccapfim"] = {{"preconditioner", preconditioner}};
         std::unique_ptr<SimulationEccapfim> sim = simulation(config);
@@ -518,6 +521,16 @@ void maxwell_preconditioners() {
                        preconditioner + " Maxwell solve stays finite");
         sim->finalize();
     }
+    nlohmann::json invalid = settings();
+    invalid["Eccapfim"] = {{"preconditioner", "amgcl"}};
+    bool rejected = false;
+    try {
+        std::unique_ptr<SimulationEccapfim> sim = simulation(invalid);
+        sim->finalize();
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    check::require(rejected, "unknown preconditioner is rejected");
 }
 
 void failure_is_not_a_step() {
@@ -806,9 +819,9 @@ void newton_krylov_preconditioned_fgmres() {
         nlohmann::json config = settings();
         config["Dt"] = 3.0;
         config["Eccapfim"] = {
-            {"preconditioner", "mass_matrix"}, {"coupled_fields", true},          {"coupled_solver", "newton_krylov"},
-            {"mass_matrix_solver", "gmres"},   {"mass_matrix_max_iterations", 1}, {"coupled_gmres_restart", 8},
-            {"coupled_gmres_max", 80},         {"coupled_atol", 1e-10},           {"coupled_rtol", 1e-10}};
+            {"preconditioner", "mass_matrix"}, {"coupled_fields", true},     {"coupled_solver", "newton_krylov"},
+            {"mass_matrix_max_iterations", 1}, {"coupled_gmres_restart", 8}, {"coupled_gmres_max", 80},
+            {"coupled_atol", 1e-10},           {"coupled_rtol", 1e-10}};
         std::unique_ptr<SimulationEccapfim> sim = simulation(config, with_particles);
         const Vector3I size = sim->domain.size();
         for (int i = 0; i < size.x(); ++i)

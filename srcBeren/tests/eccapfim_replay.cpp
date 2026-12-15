@@ -1,6 +1,5 @@
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iostream>
 
 #include "io/field_io.h"
@@ -42,10 +41,8 @@ int main(int argc, char** argv) {
         read_field_from_file((directory / "electric.backup").string(), electric);
         read_field_from_file((directory / "magnetic.backup").string(), magnetic);
         current.setZero();
-        const std::function<Vector3R(const nlohmann::json&)> vector = [](const nlohmann::json& v) {
-            return Vector3R(v.at(0), v.at(1), v.at(2));
-        };
-        const std::function<nlohmann::json(const Vector3R&)> json_vector = [](const Vector3R& v) {
+        const auto vector = [](const nlohmann::json& v) -> Vector3R { return Vector3R(v.at(0), v.at(1), v.at(2)); };
+        const auto json_vector = [](const Vector3R& v) -> nlohmann::json {
             return nlohmann::json::array({v.x(), v.y(), v.z()});
         };
         const nlohmann::json& solver = report.at("particle_solver");
@@ -56,12 +53,7 @@ int main(int argc, char** argv) {
         const Particle end = algorithmsECCAPFIM::advance_particle(
             initial, electric, magnetic, current, solver.at("charge_mass"), solver.at("charge_weight"), dt, domain,
             solver.at("tolerance"), solver.at("max_iterations"), bc, bc.path_policy(species, domain), &events);
-        // Count periodic owner nodes once; open axes retain all storage nodes.
-        IndexRange owners;
-        for (int d = 0; d < 3; ++d) {
-            owners.start[d] = bc.is_periodic(d) ? GHOST_CELLS : 0;
-            owners.end[d] = bc.is_periodic(d) ? owners.start[d] + domain.num_cells(d) : domain.size()[d];
-        }
+        const IndexRange owners = bc.active_range(domain.grid);
 
         const double work = dt * dot_product_sum(electric, current, owners);
         const double kinetic_change =

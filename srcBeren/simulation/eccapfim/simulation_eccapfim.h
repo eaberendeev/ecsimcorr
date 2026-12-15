@@ -1,18 +1,13 @@
 #pragma once
 
-#include <Eigen/IterativeLinearSolvers>
-#include <Eigen/SparseLU>
 #include <algorithm>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <memory>
-#include <numeric>
 #include <utility>
 #include <vector>
 
 #include "algorithms_eccapfim.h"
-#include "block_jacobi.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "fields/Damping.h"
@@ -61,7 +56,6 @@ class SimulationEccapfim : public Simulation {
 
    protected:
     using Vector = Eigen::VectorXd;
-    struct AmgclMaxwellSolver;
 
     // ---- Particles: sources J[E_h, B_h] of one field iterate ---------------
     // The kinetic ECCAPFIM backend; other particle models override the
@@ -101,22 +95,14 @@ class SimulationEccapfim : public Simulation {
     Field3d electric_mask_;
     bool has_dirichlet_ = false;
     Vector electric_free_;
-    Field3d density_free_;
     EcsimFieldSystem field_system_;
 
     // ---- E-only solve (B^n in the Lorentz force), simulation_eccapfim_coupled_fields.cpp for E+B
-    enum class Preconditioner { Diagonal, IncompleteCholesky, Amgcl, BlockJacobi, MassMatrix };
+    enum class Preconditioner { Maxwell, MassMatrix };
     void solve_electric_field();
     Operator maxwell_row_;   // I + dt^2/4 curl_B curl_E on independent electric DOFs
-    Eigen::ConjugateGradient<Operator, Eigen::Lower | Eigen::Upper> maxwell_solver_;
-    Eigen::ConjugateGradient<Operator, Eigen::Lower, Eigen::IncompleteCholesky<double>> maxwell_ic_solver_;
-    std::unique_ptr<AmgclMaxwellSolver> amgcl_solver_;
-    using BlockJacobiSolver = Eigen::ConjugateGradient<Operator, Eigen::Lower | Eigen::Upper, eccapfim::BlockJacobi>;
-    BlockJacobiSolver maxwell_block_solver_;
-    Preconditioner preconditioner_ = Preconditioner::Diagonal;
+    Preconditioner preconditioner_ = Preconditioner::Maxwell;
     bool use_ngmres_ = false;
-    size_t amgcl_iterations_ = 0;
-    double amgcl_error_ = 0;
     double absolute_tolerance_ = 1e-10;
     double relative_tolerance_ = 1e-10;
     double particle_tolerance_ = 1e-12;
@@ -196,18 +182,13 @@ class SimulationEccapfim : public Simulation {
     void rebuild_mass_matrix(const Field3d& magnetic);
     void ensure_mass_matrix(const Field3d& magnetic);
     Vector solve_mass_system(const Vector& rhs);
-    // (dt/2) M_p alone, for checks.
-    Eigen::SparseMatrix<double> mass_only_matrix() const;
-    eccapfim::MassSystem mass_system_;   // maxwell_row_ + (dt/2) M_p
-    Eigen::SparseMatrix<double> mass_preconditioner_;
-    Eigen::SparseLU<Eigen::SparseMatrix<double>> mass_solver_;
+    eccapfim::MassSystem mass_system_;   // maxwell_row_ or maxwell_row_ + (dt/2) M_p
     bool mass_matrix_ready_ = false;
     bool mass_matrix_every_iteration_ = false;
     int mass_matrix_every_steps_ = 10;   // steps between rebuilds of the mass matrix
     int mass_matrix_step_ = 0;           // step of the last rebuild
     bool mass_matrix_check_ = false;
     double mass_matrix_check_epsilon_ = 1e-7;   // relative difference step of the check
-    bool mass_matrix_lu_ = false;               // sparse LU instead of GMRES
     double mass_matrix_tolerance_ = 1e-2;
     // GMRES iteration cap of one preconditioner solve. The mirror runs: 20
     // halves the step time against tolerance-only solves (about 50 iterations),
