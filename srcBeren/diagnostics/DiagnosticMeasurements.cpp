@@ -1,7 +1,11 @@
 #include "DiagnosticMeasurements.h"
 
+#include <omp.h>
+
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <stdexcept>
 
 #include "DensityMeasurements.h"
@@ -135,6 +139,81 @@ void DiagnosticMeasurements::request_probe(const Vector3R& point, const std::vec
     for (const auto& name : names) request_density(name);
 }
 
+void DiagnosticMeasurements::request_distribution(const std::string& species, const std::string& key,
+                                                  const DistributionRequest& request) {
+    require_requests_open();
+    for (const HistogramAxis& axis : request.axes)
+        if (!(axis.min < axis.max) || axis.bins < 1)
+            throw std::invalid_argument("Distribution axes need min < max and bins >= 1");
+    distributions_[{species, key}].request = request;
+}
+
+bool DistributionRequest::contains(const Vector3R& r) const {
+    for (int d = 0; d < 3; ++d)
+        if (!(r[d] >= region_min[d] && r[d] < region_max[d]))
+            return false;
+    return true;
+}
+
+// Count markers before applying the common species weight.
+void Distribution::count(double a, double b) {
+    const HistogramAxis& x = request.axes[0];
+    const HistogramAxis& y = request.axes[1];
+    if (a >= x.min && a < x.max && b >= y.min && b < y.max) {
+        const int i = std::min(x.bins - 1, static_cast<int>((a - x.min) / (x.max - x.min) * x.bins));
+        const int j = std::min(y.bins - 1, static_cast<int>((b - y.min) / (y.max - y.min) * y.bins));
+        ++values(i, j);
+    }
+}
+
+void DiagnosticMeasurements::calculate_distribution(const std::string& name, Distribution& result) const {
+    RECORD_TIMER;
+    const DistributionRequest& request = result.request;
+    const HistogramAxis& x = request.axes[0];
+    const HistogramAxis& y = request.axes[1];
+    result.values.resize(x.bins, y.bins);
+    const ParticlesArray& species = *sources_.species.at(name);
+    const Vector3R center = sources_.domain.cylindrical_axis();
+    const bool vx_vy = request.projection == "vx_vy";
+    const bool vz_vxy = request.projection == "vz_vxy";
+    if (!vx_vy && !vz_vxy && request.projection != "vr_vphi")
+        throw std::invalid_argument("Distribution of the kinetic species " + name +
+                                    " supports vx_vy, vz_vxy and vr_vphi, but obtained " + request.projection);
+    std::vector<Distribution> local(omp_get_max_threads());
+#pragma omp parallel
+    {
+        Distribution& hist = local[omp_get_thread_num()];
+        hist.request = request;
+        hist.values.resize(x.bins, y.bins);
+#pragma omp for schedule(dynamic, species.omp_granularity())
+        for (int cell = 0; cell < species.size(); ++cell) {
+            for (const Particle& p : species(cell)) {
+                if (!request.contains(p.coord))
+                    continue;
+                const Vector3R& v = p.velocity;
+                if (vx_vy) {
+                    hist.count(v.x(), v.y());
+                } else if (vz_vxy) {
+                    hist.count(v.z(), std::sqrt(v.x() * v.x() + v.y() * v.y()));
+                } else {
+                    const Vector3R c = coupling::cylindrical_velocity(p.coord, v, center);
+                    hist.count(c.x(), c.y());
+                }
+            }
+        }
+
+        const double area = (x.max - x.min) / x.bins * (y.max - y.min) / y.bins;
+        const double weight_per_area = species.mpw() / area;
+        const int threads = omp_get_num_threads();
+#pragma omp for schedule(static)
+        for (size_t bin = 0; bin < result.values.data().size(); ++bin) {
+            double count = 0.0;
+            for (int t = 0; t < threads; ++t) count += local[t].values.data()[bin];
+            result.values.data()[bin] = count * weight_per_area;
+        }
+    }
+}
+
 void DiagnosticMeasurements::calculate() {
     RECORD_TIMER;
     if (ready_)
@@ -175,6 +254,8 @@ void DiagnosticMeasurements::calculate() {
                 add_field_to_slices(result, charge ? densities_.at(kv.first) : species.currentOnGrid);
         }
     }
+    for (std::pair<const std::pair<std::string, std::string>, Distribution>& entry : distributions_)
+        calculate_distribution(entry.first.first, entry.second);
     if (!probe_requests_.empty()) {
         require_gather_grid(sources_.electric, sources_.domain.grid);
         require_gather_grid(sources_.magnetic, sources_.domain.grid);
@@ -216,6 +297,11 @@ const Field3d& DiagnosticMeasurements::density(const std::string& name) const {
 const FieldSlices& DiagnosticMeasurements::density_slices(const std::string& name) const {
     require_ready();
     return density_slices_.at(name);
+}
+
+const Distribution& DiagnosticMeasurements::distribution(const std::string& species, const std::string& key) const {
+    require_ready();
+    return distributions_.at({species, key});
 }
 
 const FieldSlices& DiagnosticMeasurements::total(TotalGridQuantity quantity) const {
