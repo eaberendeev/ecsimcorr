@@ -19,7 +19,6 @@
 #include "algorithms_eccapfim.h"
 #include "config/field_config.h"
 #include "coupling/stencil.h"
-#include "diagnostics/DensityMeasurements.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/OutputFactory.h"
@@ -98,6 +97,9 @@ void SimulationEccapfim::init() {
         preconditioner_ = Preconditioner::MassMatrix;
     else
         throw std::invalid_argument("Eccapfim.preconditioner must be maxwell or mass_matrix");
+
+    if (cfg.contains("mass_matrix_solver") && cfg.at("mass_matrix_solver") != "gmres")
+        throw std::invalid_argument("ECCAPFIM supports only GMRES for the mass matrix");
 
     const std::string nonlinear_solver = cfg.value("nonlinear_solver", std::string("anderson"));
     if (nonlinear_solver != "anderson" && nonlinear_solver != "ngmres")
@@ -350,11 +352,6 @@ void SimulationEccapfim::init_fields() {
     fieldEn = fieldE;
     fieldBn = fieldB;
     fieldEp = fieldE;
-}
-
-void SimulationEccapfim::collect_charge_density(Field3d& field) const {
-    RECORD_TIMER;
-    field = measure_charge_density(species, domain, bc_handler, ShapeType::Quadratic);
 }
 
 void SimulationEccapfim::prepare_step(int timestep) {
@@ -645,27 +642,15 @@ void SimulationEccapfim::solve_electric_field() {
         if (it == max_iterations_)
             break;
         Vector f;
-        bool maxwell_ok = false;
-        size_t maxwell_iterations = 0;
-
         timer::commonTimer timerMaxwellSolve("eccapfim Maxwell solve");
-        if (preconditioner_ == Preconditioner::MassMatrix) {
-            if (mass_matrix_every_iteration_)
-                mass_matrix_ready_ = false;
-            ensure_mass_matrix(magnetic);
-            f = solve_mass_system(r);
-            maxwell_iterations = 0;
-            maxwell_ok = true;
-        } else {
-            const eccapfim::GmresResult solved = mass_system_.solve(r, f, 1e-13, 50, 2000);
-            maxwell_iterations = static_cast<size_t>(solved.iterations);
-            maxwell_ok = solved.converged && solved.ok;
-        }
+        if (preconditioner_ == Preconditioner::MassMatrix && (mass_matrix_every_iteration_ || !mass_matrix_ready_))
+            rebuild_mass_matrix(magnetic);
+        const int maxwell_iterations = solve_electric_system(r, f);
         blas::scale(f, mixing_);
         timerMaxwellSolve.finish();
 
-        if (!maxwell_ok || !blas::allFinite(f))
-            throw std::runtime_error("ECCAPFIM: Maxwell preconditioner did not converge");
+        if (!blas::allFinite(f))
+            throw std::runtime_error("ECCAPFIM: nonfinite Maxwell correction");
         if (iteration_log_) {
             std::ostringstream msg;
             msg << "ECCAPFIM_MAXWELL step=" << current_timestep_ << " iteration=" << it

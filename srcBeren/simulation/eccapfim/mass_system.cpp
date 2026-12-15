@@ -18,7 +18,10 @@ void MassSystem::multiply(const Vector& x, Vector& y) const {
 
 // GMRES(m) on A P^{-1} u = b, x = P^{-1} u, P the node-block Jacobi matrix.
 GmresResult MassSystem::solve(const Vector& rhs, Vector& x, double tolerance, int restart, int max_iterations) {
-    const GmresOptions options{tolerance, restart, max_iterations, RightPreconditioner::Fixed, 1, true};
+    const GmresOptions options{.rtol = tolerance,
+                               .restart = restart,
+                               .max_iterations = max_iterations,
+                               .preconditioner = RightPreconditioner::Fixed};
     const auto product = [this](const Vector& v, Vector& out) -> void { multiply(v, out); };
     const auto jacobi = [this](const Vector& v, Vector& out) -> void { preconditioner_.apply(v, out); };
     return solve_gmres(rhs, x, options, product, jacobi, workspace_);

@@ -349,24 +349,6 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
     }
 }
 
-void deposit_charge(Field3d& density, const Vector3R& position, double charge_weight, const Domain& domain,
-                    const BoundaryConditionHandler& bc) {
-    const Vector3R r = domain.to_cell_coordinates(bc.wrap_periodic(position, domain));
-    Vector3I center;
-    for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(r[d] + 0.5));
-    const Stencil3D<3> shape = make_stencil_at<Shape2, 3>(r, center - Vector3I::Constant(1));
-
-    const PrecomputedIndices ixs(shape.origin, domain, bc);
-
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-            for (int k = 0; k < 3; ++k) {
-                const double value = charge_weight * shape(i, Axis::X) * shape(j, Axis::Y) * shape(k, Axis::Z);
-#pragma omp atomic update
-                density(ixs(0, i), ixs(1, j), ixs(2, k), 0) += value;
-            }
-}
-
 double remove_absorbed_charge(Field3d& electric, const Field3d& free_mask, const IndexRange& range, const Vector3R& hit,
                               Face face, double charge_weight, const Domain& domain,
                               const BoundaryConditionHandler& bc) {

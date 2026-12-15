@@ -405,6 +405,29 @@ void probes_reproduce_affine_yee_fields(const fs::path& root) {
     require(file.peek() == std::char_traits<char>::eof(), "unexpected affine probe data");
 }
 
+void velocity_distribution_normalization() {
+    Domain domain;
+    domain.init(Vector3I(4, 4, 4), Vector3R(1, 1, 1));
+    BoundaryConditionHandler boundaries;
+    Species species;
+    const nlohmann::json config = nlohmann::json::parse(
+        R"({"Name":"Beam","Charge":-1,"Mass":2,"Density":1,"NumPartPerCell":3,"distribution":[]})");
+    species.emplace("Beam", std::make_unique<ParticlesArray>(config, domain));
+    ParticlesArray& beam = *species.at("Beam");
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) beam.add_particle(Particle({i + 0.5, j + 0.5, 1}, {0.3, 0.4, 0.25}));
+    beam.add_particle(Particle({1, 1, 1}, {0, 0, 1}));   // upper velocity limit is excluded
+    Field3d field(domain.size(), 3);
+    DiagnosticMeasurements measured({domain, species, field, field, field, field, boundaries});
+    const DistributionRequest request{"vz_vxy", {{{0, 1, 2}, {0, 1, 2}}}, {0, 0, 0}, {3, 4, 4}};
+    measured.request_distribution("Beam", "test", request);
+    measured.calculate();
+    const Distribution& histogram = measured.distribution("Beam", "test");
+    // Twelve markers in the spatial box, all in the same bin of area 1/4.
+    check::near(histogram.values(0, 1) * 0.25, 12 * beam.mpw(), 1e-14, "integrated velocity distribution");
+    check::near(histogram.values(0, 0) + histogram.values(1, 0) + histogram.values(1, 1), 0, 0, "empty bins");
+}
+
 void measurements_share_planes_and_observe_the_current_state() {
     Domain domain;
     BoundaryConditionHandler boundaries;
@@ -639,6 +662,7 @@ int main() {
                                     (periodic ? "periodic" : "open cylinder") +
                                     (shape == ShapeType::Linear ? ", linear" : ", quadratic"),
                                 [&] { plane_density_matches_sliced_full_measurement(periodic, shape); });
+        check::scenario("Velocity distribution normalization", velocity_distribution_normalization);
         check::scenario("Shared measurement planes, current velocities and per-step lifetime",
                         measurements_share_planes_and_observe_the_current_state);
         verify_diagnostic_output_failures(root);

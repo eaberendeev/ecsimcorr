@@ -74,23 +74,20 @@ void SimulationEccapfim::rebuild_mass_matrix(const Field3d& magnetic) {
     mass_matrix_step_ = current_timestep_;
 }
 
-// Built once per step at the first use; the solvers clear the flag at every
-// outer iteration when `mass_matrix_every_iteration` is set.
-void SimulationEccapfim::ensure_mass_matrix(const Field3d& magnetic) {
-    if (!mass_matrix_ready_)
-        rebuild_mass_matrix(magnetic);
-}
-
-SimulationEccapfim::Vector SimulationEccapfim::solve_mass_system(const Vector& rhs) {
+// Both field solves use the same matrix layout and block-Jacobi GMRES.
+// The mass matrix only approximates the particle response, so a truncated
+// solve is useful. The vacuum Maxwell solve must reach its tolerance.
+int SimulationEccapfim::solve_electric_system(const Vector& rhs, Vector& solution) {
     RECORD_TIMER;
-    Vector solution;
-    // A truncated solve is a valid coarse preconditioner. Only breakdown is fatal.
-    const eccapfim::GmresResult result =
-        mass_system_.solve(rhs, solution, mass_matrix_tolerance_, 50, mass_matrix_max_iterations_);
+    const bool with_mass = preconditioner_ == Preconditioner::MassMatrix;
+    const double tolerance = with_mass ? mass_matrix_tolerance_ : 1e-13;
+    const int max_iterations = with_mass ? mass_matrix_max_iterations_ : 2000;
+    const eccapfim::GmresResult result = mass_system_.solve(rhs, solution, tolerance, 50, max_iterations);
     if (!result.ok)
-        throw std::runtime_error("ECCAPFIM: mass-matrix GMRES breakdown");
-    mass_solve_iterations_ += result.iterations;
-    if (!blas::allFinite(solution))
-        throw std::runtime_error("ECCAPFIM: nonfinite mass-matrix solution");
-    return solution;
+        throw std::runtime_error("ECCAPFIM: electric system GMRES breakdown");
+    if (with_mass)
+        mass_solve_iterations_ += result.iterations;
+    else if (!result.converged)
+        throw std::runtime_error("ECCAPFIM: Maxwell preconditioner did not converge");
+    return result.iterations;
 }

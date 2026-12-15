@@ -54,7 +54,7 @@ struct Distribution {
     DistributionRequest request;
     Array2D<double> values;
 
-    void add(double a, double b, double weight);
+    void count(double a, double b);
 };
 
 struct ProbeSample {

@@ -62,8 +62,6 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
 double remove_absorbed_charge(Field3d& electric, const Field3d& free_mask, const IndexRange& range, const Vector3R& hit,
                               Face face, double charge_weight, const Domain& domain,
                               const BoundaryConditionHandler& bc);
-void deposit_charge(Field3d& density, const Vector3R& position, double charge_weight, const Domain& domain,
-                    const BoundaryConditionHandler& bc);
 
 // Numerical failure data are assembled only on failure; kernels perform no I/O.
 struct ParticleSolveFailure : std::runtime_error {

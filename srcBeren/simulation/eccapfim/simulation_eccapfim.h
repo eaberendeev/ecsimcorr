@@ -39,9 +39,6 @@ class SimulationEccapfim : public Simulation {
     void make_diagnostic(int timestep) override;
     void finalize() override;
 
-    // Nodal charge density of the charged species, as deposited by the scheme.
-    void collect_charge_density(Field3d& field) const;
-
     Field3d fieldE;
     Field3d fieldEn;
     Field3d fieldEp;
@@ -180,8 +177,7 @@ class SimulationEccapfim : public Simulation {
     // field_system_.L in the rows and columns of maxwell_row_.
     Operator mapped_response() const;
     void rebuild_mass_matrix(const Field3d& magnetic);
-    void ensure_mass_matrix(const Field3d& magnetic);
-    Vector solve_mass_system(const Vector& rhs);
+    int solve_electric_system(const Vector& rhs, Vector& solution);
     eccapfim::MassSystem mass_system_;   // maxwell_row_ or maxwell_row_ + (dt/2) M_p
     bool mass_matrix_ready_ = false;
     bool mass_matrix_every_iteration_ = false;

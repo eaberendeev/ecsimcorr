@@ -2,6 +2,7 @@
 #include <random>
 
 #include "config/boundary_config.h"
+#include "coupling/shape.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
 #include "simulation/eccapfim/eccapfim_solvers.h"
 #include "simulation/eccapfim/mass_system.h"
@@ -17,6 +18,22 @@ BoundaryConditionHandler make_periodic_bc(const Domain& domain) {
          nlohmann::json::parse(
              R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])")}};
     return boundary_conditions_from_config(config, domain);
+}
+
+// Independent endpoint charge for the continuity check, evaluated directly
+// from the quadratic shape at the 27 nodes surrounding the nearest node.
+void deposit_charge(Field3d& density, const Vector3R& position, double charge, const Domain& domain,
+                    const BoundaryConditionHandler& bc) {
+    const Vector3R r = domain.to_cell_coordinates(bc.wrap_periodic(position, domain));
+    const Vector3I center = checked_floor_index(r + Vector3R::Constant(0.5));
+    for (int i = center.x() - 1; i <= center.x() + 1; ++i)
+        for (int j = center.y() - 1; j <= center.y() + 1; ++j)
+            for (int k = center.z() - 1; k <= center.z() + 1; ++k) {
+                const int x = algorithmsECCAPFIM::node_owner(i, 0, domain, bc);
+                const int y = algorithmsECCAPFIM::node_owner(j, 1, domain, bc);
+                const int z = algorithmsECCAPFIM::node_owner(k, 2, domain, bc);
+                density(x, y, z, 0) += charge * Shape2(r.x() - i) * Shape2(r.y() - j) * Shape2(r.z() - k);
+            }
 }
 
 double physical_sum(const Field3d& field, const Domain& domain) {
@@ -80,8 +97,8 @@ void orbit_invariants() {
             before.setZero();
             after.setZero();
             current.setZero();
-            algorithmsECCAPFIM::deposit_charge(before, start, charge, domain, bc);
-            algorithmsECCAPFIM::deposit_charge(after, end, charge, domain, bc);
+            deposit_charge(before, start, charge, domain, bc);
+            deposit_charge(after, end, charge, domain, bc);
             const Vector3R velocity = (end - start) / dt;
             algorithmsECCAPFIM::deposit_orbit(current, start, end, velocity, charge, domain, bc);
             continuity(before, after, current, dt, domain, 2e-14);
@@ -139,8 +156,8 @@ void orbit_invariants() {
         Field3d after(domain.size(), 1);
         before.setZero();
         after.setZero();
-        algorithmsECCAPFIM::deposit_charge(before, initial.coord, -0.7, domain, bc);
-        algorithmsECCAPFIM::deposit_charge(after, subcycled.coord, -0.7, domain, bc);
+        deposit_charge(before, initial.coord, -0.7, domain, bc);
+        deposit_charge(after, subcycled.coord, -0.7, domain, bc);
         continuity(before, after, current, dt, domain, 3e-13);
         IndexRange range;
         range.start = Vector3I::Constant(ghost);
@@ -352,8 +369,8 @@ void decelerating_wall_orbits() {
             Field3d after(domain.size(), 1);
             before.setZero();
             after.setZero();
-            algorithmsECCAPFIM::deposit_charge(before, initial.coord, -0.7, domain, sim->bc_handler);
-            algorithmsECCAPFIM::deposit_charge(after, end.coord, -0.7, domain, sim->bc_handler);
+            deposit_charge(before, initial.coord, -0.7, domain, sim->bc_handler);
+            deposit_charge(after, end.coord, -0.7, domain, sim->bc_handler);
             const int ghost = GHOST_CELLS;
             Vector3I nodes = domain.num_cells();
             ++nodes[Z];
@@ -413,8 +430,8 @@ void mixed_boundary_deposit() {
                 before.setZero();
                 at_wall.setZero();
                 current.setZero();
-                algorithmsECCAPFIM::deposit_charge(before, start, charge, domain, bc);
-                algorithmsECCAPFIM::deposit_charge(at_wall, end, charge, domain, bc);
+                deposit_charge(before, start, charge, domain, bc);
+                deposit_charge(at_wall, end, charge, domain, bc);
                 algorithmsECCAPFIM::deposit_orbit(current, start, end, (end - start) / dt, charge, domain, bc);
                 const algorithmsECCAPFIM::OrbitFields fields =
                     algorithmsECCAPFIM::gather_orbit(electric, magnetic, start, end, domain, bc);
@@ -660,7 +677,12 @@ void fgmres_nonlinear_preconditioner() {
 
     eccapfim::GmresWorkspace workspace;
     Eigen::VectorXd x;
-    const eccapfim::GmresOptions options{1e-10, 6, 80, eccapfim::RightPreconditioner::Flexible, 2, false};
+    const eccapfim::GmresOptions options{.rtol = 1e-10,
+                                         .restart = 6,
+                                         .max_iterations = 80,
+                                         .preconditioner = eccapfim::RightPreconditioner::Flexible,
+                                         .reorthogonalize = true,
+                                         .check_true_residual = false};
     const eccapfim::GmresResult result = eccapfim::solve_gmres(rhs, x, options, apply_a, apply_nonlinear_p, workspace);
     check::require(result.ok && result.converged, "restarted FGMRES converges with nonlinear right preconditioner");
     check::require(result.iterations > 6, "FGMRES exercises at least one restart cycle");
@@ -673,20 +695,20 @@ void fgmres_nonlinear_preconditioner() {
 // ill-conditioned and nearly collinear histories without allocating temporary
 // history matrices.
 void history_coefficients_near_dependent() {
-    const int n = 64;
+    const int n = 16385;   // Exercise the parallel dot product on lazy vector differences.
     const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(n, -1.0, 1.0).array().sin();
     const Eigen::VectorXd d0 = Eigen::VectorXd::LinSpaced(n, 0.2, 1.8).array().cos();
     const Eigen::VectorXd d1 = Eigen::VectorXd::LinSpaced(n, -0.5, 2.5).array().sin();
     const Eigen::VectorXd d2 = Eigen::VectorXd::LinSpaced(n, -1.5, 1.2).array().cos();
 
-    // Well-conditioned: zero-alloc Gram matches dense COD to machine precision.
+    // Well-conditioned: Gram matches dense COD to machine precision.
     const std::vector<Eigen::VectorXd> well{rhs + d0, rhs + d1, rhs + d2};
     const Eigen::VectorXd well_coeffs = eccapfim::history_coefficients(well, rhs);
     Eigen::MatrixXd well_cols(n, 3);
     for (int j = 0; j < 3; ++j) well_cols.col(j) = well[static_cast<size_t>(j)] - rhs;
     const Eigen::VectorXd well_ref = well_cols.completeOrthogonalDecomposition().solve(-rhs);
     check::near((well_cols * well_coeffs + rhs).norm(), (well_cols * well_ref + rhs).norm(), 1e-12 * rhs.norm(),
-                "zero-alloc history_coefficients matches dense COD on well-conditioned history");
+                "history_coefficients matches dense COD on well-conditioned history");
 
     // Moderately ill-conditioned (kappa(G) ~ 1e8): normal equations stay accurate within kappa(G) * eps.
     const std::vector<Eigen::VectorXd> history{rhs + d0, rhs + d1, rhs + 0.6 * d0 + 0.4 * d1 + 1e-4 * rhs};
@@ -696,7 +718,7 @@ void history_coefficients_near_dependent() {
     for (int j = 0; j < 3; ++j) cols.col(j) = history[static_cast<size_t>(j)] - rhs;
     const Eigen::VectorXd ref = cols.completeOrthogonalDecomposition().solve(-rhs);
     check::near((cols * coeffs + rhs).norm(), (cols * ref + rhs).norm(), 1e-5 * rhs.norm(),
-                "zero-alloc history_coefficients matches dense COD on ill-conditioned history");
+                "history_coefficients matches dense COD on ill-conditioned history");
 
     // Nearly collinear (below Gram precision): COD truncates the rank safely
     // instead of blowing up coefficients, and matches the independent subspace.

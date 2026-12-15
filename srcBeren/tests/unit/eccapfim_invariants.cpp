@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "config/boundary_config.h"
+#include "diagnostics/DensityMeasurements.h"
 #include "io/field_io.h"
 #include "simulation/eccapfim/algorithms_eccapfim.h"
 #include "simulation/eccapfim/simulation_eccapfim.h"
@@ -13,6 +14,10 @@
 
 namespace {
 constexpr int Z = static_cast<int>(Axis::Z);
+
+Field3d charge_density(const SimulationEccapfim& sim) {
+    return measure_charge_density(sim.species, sim.domain, sim.bc_handler, sim.diagnostic_density_shape());
+}
 
 void continuity(const Field3d& before, const Field3d& after, const Field3d& current, double dt, const Domain& domain,
                 double tolerance) {
@@ -156,12 +161,10 @@ void coupled_invariants() {
 
         const double initial = energy(*sim);
         for (int step = 1; step <= 5; ++step) {
-            Field3d before(sim->domain.size(), 1);
-            Field3d after(sim->domain.size(), 1);
-            sim->collect_charge_density(before);
+            const Field3d before = charge_density(*sim);
             sim->prepare_step(step);
             sim->make_step(step);
-            sim->collect_charge_density(after);
+            const Field3d after = charge_density(*sim);
             continuity(before, after, sim->fieldJ, sim->dt_, sim->domain, 3e-12);
             Field3d gauss(sim->domain.size(), 1);
             spmv(sim->maxwell.divE, sim->fieldEn, gauss);
@@ -521,16 +524,19 @@ void maxwell_preconditioners() {
                        preconditioner + " Maxwell solve stays finite");
         sim->finalize();
     }
-    nlohmann::json invalid = settings();
-    invalid["Eccapfim"] = {{"preconditioner", "amgcl"}};
-    bool rejected = false;
-    try {
-        std::unique_ptr<SimulationEccapfim> sim = simulation(invalid);
-        sim->finalize();
-    } catch (const std::invalid_argument&) {
-        rejected = true;
+    for (const nlohmann::json& options :
+         {nlohmann::json{{"preconditioner", "amgcl"}}, nlohmann::json{{"mass_matrix_solver", "sparse_lu"}}}) {
+        nlohmann::json invalid = settings();
+        invalid["Eccapfim"] = options;
+        bool rejected = false;
+        try {
+            std::unique_ptr<SimulationEccapfim> sim = simulation(invalid);
+            sim->finalize();
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check::require(rejected, "removed solver options must not silently select a different solver");
     }
-    check::require(rejected, "unknown preconditioner is rejected");
 }
 
 void failure_is_not_a_step() {
@@ -690,8 +696,7 @@ void absorbed_charge_leaves_solved_nodes() {
         }
 
         const auto gauss = [&]() {
-            Field3d rho(sim->domain.size(), 1);
-            sim->collect_charge_density(rho);
+            const Field3d rho = charge_density(*sim);
             Field3d defect(sim->domain.size(), 1);
             spmv(sim->maxwell.divE, sim->fieldEn, defect);
             defect.data() -= rho.data();

@@ -100,13 +100,12 @@ SimulationEccapfim::Vector SimulationEccapfim::apply_right_preconditioner(const 
     Field3d rhs_e = field_e + (0.5 * dt_) * (maxwell.curlB * field_b);
     blas::cwise_mul(rhs_e, electric_mask_);
 
-    const Vector rhs_vector = pack(rhs_e);
-    const Vector correction_e = solve_mass_system(rhs_vector);
+    Vector correction_e;
+    solve_electric_system(pack(rhs_e), correction_e);
     Field3d correction_e_field(domain.size(), 3);
     unpack(correction_e, correction_e_field);
 
     Field3d correction_b = field_b - (0.5 * dt_) * (maxwell.curlE * correction_e_field);
-    algorithmsECCAPFIM::copy_periodic_nodes(correction_e_field, domain, bc_handler);
     algorithmsECCAPFIM::copy_periodic_nodes(correction_b, domain, bc_handler);
     blas::cwise_mul(correction_e_field, electric_mask_);
     bc_handler.apply_to_fields(correction_b, FieldType::MAGNETIC, domain);
@@ -122,14 +121,16 @@ void SimulationEccapfim::solve_fields_newton_krylov(Vector& state, Vector& resid
     Vector neg_residual(residual.size());
     Vector direction;
     eccapfim::GmresWorkspace workspace;
-    const eccapfim::GmresOptions gmres_options{1e-10,
-                                               coupled_gmres_restart_,
-                                               coupled_gmres_max_,
-                                               preconditioner_ == Preconditioner::MassMatrix
-                                                   ? eccapfim::RightPreconditioner::Flexible
-                                                   : eccapfim::RightPreconditioner::None,
-                                               2,
-                                               false};
+    // Each finite-difference Jacobian product pushes all particles. Newton
+    // checks the actual residual during the line search.
+    const eccapfim::GmresOptions gmres_options{.rtol = 1e-10,
+                                               .restart = coupled_gmres_restart_,
+                                               .max_iterations = coupled_gmres_max_,
+                                               .preconditioner = preconditioner_ == Preconditioner::MassMatrix
+                                                                     ? eccapfim::RightPreconditioner::Flexible
+                                                                     : eccapfim::RightPreconditioner::None,
+                                               .reorthogonalize = true,
+                                               .check_true_residual = false};
     const auto jacobian = [&](const Vector& v, Vector& out) -> void { out = jacobian_vector(state, v, residual); };
     const auto precondition = [this](const Vector& v, Vector& out) -> void { out = apply_right_preconditioner(v); };
     Vector trial_state(state.size());

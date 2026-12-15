@@ -5,6 +5,7 @@
 #include <Eigen/Dense>
 #include <cassert>
 #include <cmath>
+#include <type_traits>
 
 #include "runtime/profiler.h"
 
@@ -15,8 +16,12 @@ static inline bool useOmp(int size) {
 }
 
 // Dot of 2 vectors with run-to run reproducibility in the same vector and omp configuration
-template <typename T, typename inner_t = double>
-static inline T dot(const Eigen::VectorX<T>& x, const Eigen::VectorX<T>& y) {
+// Accept lazy vector differences, so dot(a - b, c - b) needs no scratch vectors.
+template <typename X, typename Y, typename inner_t = double>
+static inline typename X::Scalar dot(const Eigen::MatrixBase<X>& x, const Eigen::MatrixBase<Y>& y) {
+    using T = typename X::Scalar;
+    static_assert(X::ColsAtCompileTime == 1 && Y::ColsAtCompileTime == 1);
+    static_assert(std::is_same_v<T, typename Y::Scalar>);
     assert(x.rows() == y.rows());
     const int size = x.rows();
     RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
