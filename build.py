@@ -28,9 +28,9 @@ def main():
         choices=["0", "1"],
     )
     parser.add_argument(
-        "--rebuild", action="store_true", help="Remove _build before configure"
+        "--rebuild", action="store_true", help="Remove the selected build directory before configuration"
     )
-    parser.add_argument("--rerun", action="store_true", help="Remove workdir")
+    parser.add_argument("--rerun", action="store_true", help="Delete the existing simulation directory and all its results before running")
 
     parser.add_argument(
         "--jobs", type=int, default=os.cpu_count() or 8, help="Parallel build jobs"
@@ -115,9 +115,6 @@ def main():
 
     print("\nBuild finished.")
     print("Binary:", bin_path)
-    print(
-        "Tip: For Debug run directly from _build/bin, for runs use gen_config + run_local.sh."
-    )
 
     if args.tests:
         print("\nRunning tests...")
@@ -178,7 +175,7 @@ def main():
             shutil.rmtree(workdir)
         else:
             print(
-                f"Ошибка: рабочая директория {workdir} уже существует. Используйте --rerun для удаления.",
+                f"Directory {workdir} already exists. Choose a new name. --rerun deletes its contents.",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -199,7 +196,7 @@ def main():
         if os.path.isfile(src):
             shutil.copy(src, workdir)
         else:
-            print(f"Предупреждение: файл {fname} не найден")
+            print(f"Missing generated file {fname}")
             sys.exit(1)
 
     with open("workdir.tmp", "w") as f:

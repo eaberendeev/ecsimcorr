@@ -2,9 +2,11 @@
 
 ## Start here
 
-- Read this file, then the relevant row below. Use GitHub and Git for live status.
-- Run `git status -sb`, `git log -5 --oneline`, `git branch -vv`, `gh pr list` and `gh issue list`.
-- Read .work/current.md if it matches this branch. Reviewers read .work/handoff.md first after this file.
+- Reviewers read .work/handoff.md immediately after this file, before any commands.
+  Check the recorded SHA locally. Skip tracker queries and network access during file-only review.
+- Authors read .work/current.md if it matches this branch. Use GitHub and Git for live status.
+  Run `git status -sb`, `git log -5 --oneline`, `git branch -vv`, `gh pr list` and `gh issue list`.
+- Read the relevant row below. Use `python3 scripts/work.py start` only for a new task.
 - Work on a topic branch in your own worktree. Never push directly to master or main.
 - Preserve unrelated work, simulation outputs and local notes. Do not use --rerun on existing data.
 
@@ -72,7 +74,8 @@ All C++ paths below are under srcBeren. Start at app/main.cpp and simulation/sim
 
 ## Finish
 
-- Record exact commands, results, limitations and the tested SHA in .work/handoff.md.
+- Authors run `python3 scripts/work.py handoff` at the tested commit, then fill .work/handoff.md
+  with exact commands, results and limitations.
   Update .work/current.md before leaving. Overwrite local notes, never commit them or review replies.
 - Use a different tool and model for review. Exchange files only. Reviewer tests the recorded SHA
   independently and writes .work/reviews/<encoded-branch>.md without editing the author's code.
