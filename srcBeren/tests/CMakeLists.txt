@@ -8,6 +8,54 @@ add_subdirectory(particles_array)
 add_subdirectory(sparse)
 add_subdirectory(lmat2_assembly)
 
+if(ENABLE_CUDA)
+    set(CUDA_TESTS
+        ecsim_cuda_field_solver
+        ecsim_cuda_particle_push
+        ecsim_cuda_trajectory
+        ecsim_cuda_response
+    )
+    foreach(cuda_test IN LISTS CUDA_TESTS)
+        add_executable(${cuda_test} unit/cuda/${cuda_test}.cpp)
+        target_link_libraries(${cuda_test} PRIVATE
+            simulation
+            diagnostics
+            fields
+            particles
+            coupling
+            utils
+            simulation_boundaries
+            collisions
+            beren_io
+            beren_runtime
+            configuration
+            CUDA::cudart
+            CUDA::cusparse
+        )
+        add_test(NAME ${cuda_test} COMMAND ${cuda_test})
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/${cuda_test}")
+        # Pin every backend switch: the response reference is the CPU assembly,
+        # and an inherited BEREN_CUDA_* value must not turn it into CUDA-vs-CUDA.
+        set_tests_properties(${cuda_test} PROPERTIES
+            LABELS "gpu;numerics"
+            TIMEOUT 180
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/${cuda_test}"
+            ENVIRONMENT "OMP_NUM_THREADS=2;BEREN_ECSIM_CUDA=0;BEREN_CUDA_RESPONSE=0;BEREN_CUDA_RESPONSE_WMMA=0"
+        )
+    endforeach()
+    # The response kernel and its tensor-core variant read their switches once
+    # per process, so the WMMA path needs its own run.
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/ecsim_cuda_response_wmma")
+    add_test(NAME ecsim_cuda_response_wmma COMMAND ecsim_cuda_response)
+    set_tests_properties(ecsim_cuda_response_wmma PROPERTIES
+        LABELS "gpu;numerics"
+        SKIP_REGULAR_EXPRESSION "FP64 tensor-core response requires compute capability"
+        TIMEOUT 180
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/ecsim_cuda_response_wmma"
+        ENVIRONMENT "OMP_NUM_THREADS=2;BEREN_ECSIM_CUDA=0;BEREN_CUDA_RESPONSE=0;BEREN_CUDA_RESPONSE_WMMA=1"
+    )
+endif()
+
 set(UNIT_TESTS
     collision_configuration
     field_configuration
@@ -38,6 +86,7 @@ set(UNIT_TESTS
     environment_options
     profiler_window
     operator_invariants
+    field_smoothing
     neutral_collision_invariants
     recovery_fields
     simulation_restart
@@ -118,7 +167,7 @@ set_tests_properties(halton_loading PROPERTIES LABELS "unit;physics;sources")
 set_tests_properties(density_stencil PROPERTIES PROCESSORS 4)
 set_tests_properties(wall_scenarios PROPERTIES LABELS "unit;physics;geometry_boundary")
 set_tests_properties(domain domain_config path_policy er0_dirichlet PROPERTIES LABELS "unit;geometry_boundary")
-set_tests_properties(field_configuration operator_invariants solver_invariants lmat2_assembly field_solve PROPERTIES LABELS "unit;numerics")
+set_tests_properties(field_configuration operator_invariants field_smoothing solver_invariants lmat2_assembly field_solve PROPERTIES LABELS "unit;numerics")
 set_tests_properties(averaging diagnostic_outputs recovery_fields simulation_restart PROPERTIES LABELS "unit;io")
 set_tests_properties(diagnostic_density PROPERTIES LABELS "unit;physics;io")
 set_tests_properties(corrector_passes PROPERTIES LABELS "unit;physics")

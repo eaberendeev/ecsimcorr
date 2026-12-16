@@ -22,6 +22,11 @@ RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, c
     }
 }
 
+void RecoveryOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
+    if (timestep % interval_ == 0)
+        measured.request_particle_snapshot();
+}
+
 void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
     RECORD_TIMER;
     if (timestep % interval_ != 0)

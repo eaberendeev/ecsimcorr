@@ -161,7 +161,7 @@ class Array2D {
         resize(n1, n2);
     }
 
-    explicit Array2D(const int2& nn) {
+    explicit Array2D(const Vector2I& nn) {
         resize(nn);
     }
 
@@ -195,10 +195,10 @@ class Array2D {
 
     void resize(int n1, int n2) {
         data_.resize(static_cast<std::size_t>(n1) * n2);
-        size_ = int2(n1, n2);
+        size_ = Vector2I(n1, n2);
     }
 
-    void resize(const int2& nn) {
+    void resize(const Vector2I& nn) {
         data_.resize(nn.total_size());
         size_ = nn;
     }
@@ -233,7 +233,7 @@ class Array2D {
         return data_;
     }
 
-    int2 size() const {
+    Vector2I size() const {
         return size_;
     }
 
@@ -243,7 +243,7 @@ class Array2D {
 
    private:
     std::vector<T> data_;
-    int2 size_;
+    Vector2I size_;
 
     bool checkIndex(int i, int j) const {
         assert(i >= 0 && i < size_[0]);

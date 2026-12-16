@@ -232,3 +232,30 @@ bool bicgstab_iteration(const Operator& A, const VectorType& rhs, VectorType& x,
 
 template bool bicgstab_iteration<Field3d>(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal,
                                           size_t& iters, double& tol_error, double& divergenceNorm);
+
+namespace {
+// An operator known only by its product, for bicgstab_iteration_impl.
+struct LinearOperatorFunction {
+    const std::function<void(const Field3d&, Field3d&)>& apply;
+};
+
+void spmv(const LinearOperatorFunction& A, const Field3d& v, Field3d& res) {
+    A.apply(v, res);
+}
+}   // namespace
+
+double solve_linear_operator(const std::function<void(const Field3d&, Field3d&)>& apply, const Field3d& rhs, Field3d& x,
+                             const Field3d& x0, double tol) {
+    RECORD_TIMER;
+    const LinearOperatorFunction op{apply};
+    Field3d diagonal(rhs.size());
+    blas::fill(diagonal, 1.0);
+    x = x0;
+    size_t iterations = SLE_SOLVER_MAX_ITERATIONS;
+    double error = tol, norm = 0.0;
+    const bool success = bicgstab_iteration_impl(op, rhs, x, diagonal, iterations, error, norm);
+    if (!success || !std::isfinite(error))
+        throw std::runtime_error("field solver failed after " + std::to_string(iterations) +
+                                 " iterations; relative residual=" + std::to_string(error));
+    return norm;
+}

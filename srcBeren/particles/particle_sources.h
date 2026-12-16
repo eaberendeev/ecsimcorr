@@ -498,6 +498,8 @@ struct ParticleSources {
 class ParticlesArray;
 
 // Only particles accepted by the domain contribute to count and kinetic energy.
+// Source functions can also collect the accepted particles in a buffer, or
+// use that buffer as their sole destination when the population is on a device.
 struct InjectedParticles {
     double energy = 0;
     int count = 0;
@@ -505,9 +507,12 @@ struct InjectedParticles {
 
 InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDistribution& distribution,
                                                   LehmerEngine& space, LehmerEngine& momentum, const Domain& domain,
-                                                  double dt, bool check_boundaries);
+                                                  double dt, bool check_boundaries,
+                                                  std::vector<Particle>* accepted = nullptr,
+                                                  bool append_to_species = true);
 double distribute_initial_particles(ParticlesArray& species,
                                     const std::vector<std::unique_ptr<IDistribution>>& distributions,
                                     const Domain& domain, bool co_locate_species = true);
 double inject_particles_step(ParticlesArray& species, std::vector<std::unique_ptr<IDistribution>>& distributions,
-                             int timestep, const Domain& domain, double dt, bool co_locate_species = true);
+                             int timestep, const Domain& domain, double dt, bool co_locate_species = true,
+                             std::vector<Particle>* accepted = nullptr, bool append_to_species = true);
