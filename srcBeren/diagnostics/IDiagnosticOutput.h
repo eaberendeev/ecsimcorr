@@ -30,7 +30,6 @@ class IDiagnosticOutput {
     virtual const SliceIndices* read_field_planes(int) const {
         return nullptr;
     }
-
     // Continuity needs both endpoints of the selected step, before output time.
     virtual bool checks_charge_continuity(int) const {
         return false;

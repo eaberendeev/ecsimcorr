@@ -486,7 +486,8 @@ void measurements_share_planes_and_observe_the_current_state() {
 }
 
 // Reference: each component deposited on the whole grid, then sliced.
-std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& species, const SliceIndices& planes) {
+std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& species, const SliceIndices& planes,
+                                                      const BoundaryConditionHandler& boundaries) {
     std::array<FieldSlices, 6> result;
     Field3d moment(species.get_domain().size(), 1);
     const std::array<std::array<double (*)(const Vector3R&, const Vector3R&, const Vector3R&), 2>, 6> components{
@@ -498,6 +499,7 @@ std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& spec
          {coupling::z_velocity, coupling::phi_velocity}}};
     for (int c = 0; c < 6; ++c) {
         coupling::deposit_second_moment(species, moment, components[c][0], components[c][1]);
+        boundaries.apply_to_fields(moment, FieldType::DENSITY, species.get_domain());
         result[c] = make_field_slices(moment.sizes(), 1, planes);
         add_field_to_slices(result[c], moment);
     }
@@ -506,10 +508,15 @@ std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& spec
 
 // Plane-only moments equal slices of the full-grid deposit: particles on, next
 // to and between planes, planes on the ghost layers, with and without a cylinder.
-void plane_second_moments_match_sliced_full_deposit(bool cylinder) {
+void plane_second_moments_match_sliced_full_deposit(bool cylinder, bool periodic = false) {
     Domain domain;
+    domain.init(Vector3I(7, 6, periodic ? 1 : 9), Vector3R(0.5, 0.7, 0.4));
     BoundaryConditionHandler boundaries;
-    domain.init(Vector3I(7, 6, 9), Vector3R(0.5, 0.7, 0.4));
+    if (periodic)
+        boundaries = boundary_conditions_from_config(
+            nlohmann::json::parse(
+                R"({"Boundary_conditions":[{"periodic":[{"face":"XMIN"},{"face":"YMIN"},{"face":"ZMIN"}]}]})"),
+            domain);
     if (cylinder)
         domain.set_cylinder(Vector3R(1.6, 2.2, 0), 1.5);
     Species species;
@@ -533,12 +540,13 @@ void plane_second_moments_match_sliced_full_deposit(bool cylinder) {
     SliceIndices planes;
     planes[0] = {0, GHOST_CELLS + 3, domain.size().x() - 1};
     planes[1] = {GHOST_CELLS, GHOST_CELLS + 4};
-    planes[2] = {GHOST_CELLS + 5, domain.size().z() - 2};
+    planes[2] = periodic ? std::vector<int>{GHOST_CELLS, GHOST_CELLS + 1}
+                         : std::vector<int>{GHOST_CELLS + 5, domain.size().z() - 2};
     DiagnosticMeasurements measured(sources);
     measured.request_second_moment("Beam", planes);
     measured.calculate();
     const std::array<FieldSlices, 6>& fast = measured.second_moment("Beam");
-    const std::array<FieldSlices, 6> reference = sliced_full_second_moments(beam, planes);
+    const std::array<FieldSlices, 6> reference = sliced_full_second_moments(beam, planes, boundaries);
     double scale = 0;
     double error = 0;
     for (int c = 0; c < 6; ++c) {
@@ -633,6 +641,8 @@ int main() {
                         [] { plane_second_moments_match_sliced_full_deposit(false); });
         check::scenario("Plane-only second moments match the sliced full deposit, cylinder",
                         [] { plane_second_moments_match_sliced_full_deposit(true); });
+        check::scenario("plane-only pressure folds both normal and transverse periodic aliases",
+                        [] { plane_second_moments_match_sliced_full_deposit(false, true); });
         for (bool periodic : {false, true})
             for (ShapeType shape : {ShapeType::Linear, ShapeType::Quadratic})
                 check::scenario(std::string("Plane-only density matches the sliced full measurement, ") +

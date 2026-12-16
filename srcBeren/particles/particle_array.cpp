@@ -10,6 +10,31 @@
 #include "runtime/profiler.h"
 #include "utils/containers.h"
 
+// Spin locks striped over the buckets: threads that append to one bucket take turns.
+class BucketLocks {
+    static constexpr int64_t COUNT = 1 << 16;
+    std::vector<std::atomic<int64_t>> locks_;
+
+   public:
+    BucketLocks() : locks_(COUNT) {
+#pragma omp parallel for
+        for (int64_t i = 0; i < COUNT; ++i) locks_[i].store(0, std::memory_order_relaxed);
+    }
+
+    void lock(int64_t bucket) {
+        std::atomic<int64_t>& lock = locks_[bucket & (COUNT - 1)];
+        int64_t expected = 0;
+        while (!lock.compare_exchange_strong(expected, 1)) {
+            expected = 0;
+            asm volatile("pause");
+        }
+    }
+
+    void unlock(int64_t bucket) {
+        locks_[bucket & (COUNT - 1)].store(0);
+    }
+};
+
 ParticlesArray::ParticlesArray(const nlohmann::json& config, const Domain& domain)
     : parameters_(species_parameters_from_config(config)),
       domain_(domain),
@@ -57,6 +82,18 @@ void ParticlesArray::add_particles(const std::vector<Particle>& particles) {
     }
 }
 
+void ParticlesArray::insert_moves(const std::vector<std::vector<Move>>& moves) {
+    RECORD_TIMER;
+    BucketLocks locks;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int list = 0; list < std::ssize(moves); ++list)
+        for (const Move& move : moves[list]) {
+            locks.lock(move.cell);
+            cells_(move.cell).push_back(move.particle);
+            locks.unlock(move.cell);
+        }
+}
+
 void ParticlesArray::update_cells(const Domain& domain) {
     RECORD_TIMER;
 
@@ -66,12 +103,7 @@ void ParticlesArray::update_cells(const Domain& domain) {
     const int ny = cells_.size().y();
     const int nz = cells_.size().z();
 
-    constexpr int64_t locksCount = 1 << 16;
-    std::vector<std::atomic<int64_t>> locks(locksCount);
-#pragma omp parallel for
-    for (int i = 0; i < std::ssize(locks); ++i) {
-        locks[i].store(0, std::memory_order_relaxed);
-    }
+    BucketLocks locks;
 
 #pragma omp parallel
     {
@@ -104,15 +136,10 @@ void ParticlesArray::update_cells(const Domain& domain) {
                                         const int iy2 = cell_id[1];
                                         const int iz2 = cell_id[2];
 
-                                        std::atomic<int64_t>& lock =
-                                            locks.at(domain_.sind(ix2, iy2, iz2) & (locksCount - 1));
-                                        int64_t expected = 0;
-                                        while (!lock.compare_exchange_strong(expected, 1)) {
-                                            expected = 0;
-                                            asm volatile("pause");
-                                        }
+                                        const int target = domain_.sind(ix2, iy2, iz2);
+                                        locks.lock(target);
                                         cells_(ix2, iy2, iz2).push_back(particle);
-                                        lock.store(0);
+                                        locks.unlock(target);
                                     }
                                 }
                             }

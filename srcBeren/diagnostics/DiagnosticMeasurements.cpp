@@ -34,7 +34,8 @@ double sample_density(const Field3d& field, const Vector3R& point, const Domain&
 // Raw second moments m*mpw*v_a*v_b (rr, pp, zz, rp, rz, zp) on the planes of
 // `result`, all six in one pass: the planes of deposit_second_moment, from the
 // two cell layers whose linear shape reaches each plane instead of every cell.
-void deposit_second_moments_on_planes(const ParticlesArray& species, std::array<FieldSlices, 6>& result) {
+void deposit_second_moments_on_planes(const ParticlesArray& species, const FieldBoundaryConditions& boundaries,
+                                      std::array<FieldSlices, 6>& result) {
     RECORD_TIMER;
     const Domain& domain = species.get_domain();
     const Array3D<std::vector<Particle>>& cells = species.cells();
@@ -46,45 +47,71 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, std::array<
         const int position = result[0][plane].position;
         const int across1 = (axis + 1) % 3;
         const int across2 = (axis + 2) % 3;
-        for (int layer = position - 1; layer <= position; ++layer) {
-            if (layer < 0 || layer >= layers[axis])
-                continue;
+        const bool normal_periodic = boundaries.is_periodic(axis);
+        const bool periodic1 = boundaries.is_periodic(across1);
+        const bool periodic2 = boundaries.is_periodic(across2);
+        const int owner = normal_periodic ? domain.grid.periodic_node_owner(position, axis) : position;
+        const int period = normal_periodic ? domain.num_cells(axis) : layers[axis];
+        for (int raw_node = owner % period; raw_node < layers[axis]; raw_node += period) {
+            for (int layer = std::max(0, raw_node - 1); layer <= raw_node; ++layer) {
 #pragma omp parallel for collapse(2) schedule(dynamic, 64)
-            for (int a = 0; a < layers[across1]; ++a)
-                for (int b = 0; b < layers[across2]; ++b) {
-                    Vector3I cell;
-                    cell[axis] = layer;
-                    cell[across1] = a;
-                    cell[across2] = b;
-                    for (const Particle& particle : cells(cell.x(), cell.y(), cell.z())) {
-                        const Stencil3D<2> stencil =
-                            make_point_stencil<ShapeType::Linear>(domain.to_cell_coordinates(particle.coord));
-                        const Vector3I start = to_storage_index(stencil.origin);
-                        assert(start[axis] == layer);
-                        const double normal = stencil(position - start[axis], static_cast<Axis>(axis));
-                        if (normal == 0)
-                            continue;
-                        const Vector3R v = coupling::cylindrical_velocity(particle.coord, particle.velocity, center);
-                        const std::array<double, 6> moment{v.x() * v.x(), v.y() * v.y(), v.z() * v.z(),
-                                                           v.x() * v.y(), v.x() * v.z(), v.z() * v.y()};
-                        for (int n1 = 0; n1 < 2; ++n1)
-                            for (int n2 = 0; n2 < 2; ++n2) {
-                                const double w = weight * normal * stencil(n1, static_cast<Axis>(across1)) *
-                                                 stencil(n2, static_cast<Axis>(across2));
-                                if (w == 0)
-                                    continue;
-                                Vector3I node;
-                                node[axis] = 0;
-                                node[across1] = start[across1] + n1;
-                                node[across2] = start[across2] + n2;
-                                for (int c = 0; c < 6; ++c) {
+                for (int a = 0; a < layers[across1]; ++a)
+                    for (int b = 0; b < layers[across2]; ++b) {
+                        Vector3I cell;
+                        cell[axis] = layer;
+                        cell[across1] = a;
+                        cell[across2] = b;
+                        for (const Particle& particle : cells(cell.x(), cell.y(), cell.z())) {
+                            const Stencil3D<2> stencil =
+                                make_point_stencil<ShapeType::Linear>(domain.to_cell_coordinates(particle.coord));
+                            const Vector3I start = to_storage_index(stencil.origin);
+                            assert(start[axis] == layer);
+                            const double normal = stencil(raw_node - start[axis], static_cast<Axis>(axis));
+                            if (normal == 0)
+                                continue;
+                            const Vector3R v =
+                                coupling::cylindrical_velocity(particle.coord, particle.velocity, center);
+                            const std::array<double, 6> moment{v.x() * v.x(), v.y() * v.y(), v.z() * v.z(),
+                                                               v.x() * v.y(), v.x() * v.z(), v.z() * v.y()};
+                            for (int n1 = 0; n1 < 2; ++n1)
+                                for (int n2 = 0; n2 < 2; ++n2) {
+                                    const double w = weight * normal * stencil(n1, static_cast<Axis>(across1)) *
+                                                     stencil(n2, static_cast<Axis>(across2));
+                                    if (w == 0)
+                                        continue;
+                                    Vector3I node;
+                                    node[axis] = 0;
+                                    node[across1] = start[across1] + n1;
+                                    node[across2] = start[across2] + n2;
+                                    if (periodic1)
+                                        node[across1] = domain.grid.periodic_node_owner(node[across1], across1);
+                                    if (periodic2)
+                                        node[across2] = domain.grid.periodic_node_owner(node[across2], across2);
+                                    for (int c = 0; c < 6; ++c) {
 #pragma omp atomic update
-                                    result[c][plane].values(node.x(), node.y(), node.z(), 0) += w * moment[c];
+                                        result[c][plane].values(node.x(), node.y(), node.z(), 0) += w * moment[c];
+                                    }
                                 }
-                            }
+                        }
                     }
-                }
+            }
         }
+        // Copy folded transverse owners to their stored images within the slice.
+        for (int a = 0; a < layers[across1]; ++a)
+            for (int b = 0; b < layers[across2]; ++b) {
+                const int x = periodic1 ? domain.grid.periodic_node_owner(a, across1) : a;
+                const int y = periodic2 ? domain.grid.periodic_node_owner(b, across2) : b;
+                if (a == x && b == y)
+                    continue;
+                Vector3I node(0, 0, 0), source(0, 0, 0);
+                node[across1] = a;
+                node[across2] = b;
+                source[across1] = x;
+                source[across2] = y;
+                for (FieldSlices& component : result)
+                    component[plane].values(node.x(), node.y(), node.z(), 0) =
+                        component[plane].values(source.x(), source.y(), source.z(), 0);
+            }
     }
 }
 }   // namespace
@@ -186,7 +213,7 @@ void DiagnosticMeasurements::calculate() {
             continue;
         for (FieldSlices& component : result) component = make_field_slices(sources_.domain.size(), 1, planes);
         if (!device) {
-            deposit_second_moments_on_planes(species, result);
+            deposit_second_moments_on_planes(species, sources_.boundaries, result);
             continue;
         }
         Field3d moments(sources_.domain.size(), 6), component(sources_.domain.size(), 1);

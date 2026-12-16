@@ -253,7 +253,8 @@ std::vector<std::unique_ptr<IDiagnosticOutput>> OutputFactory::create_from_list(
             // explicitly configured interval must be positive.
             if (cfg.contains("interval")) {
                 const int interval = get_interval(cfg);
-                result.push_back(std::make_unique<RecoveryOutput>(fieldEn, fieldBn, species, interval));
+                result.push_back(std::make_unique<RecoveryOutput>(fieldEn, fieldBn, species, interval,
+                                                                  system_config.value("StartTimeStep", 0)));
             }
         } else if (type == "fields_3d") {
             result.push_back(std::make_unique<Fields3DOutput>(

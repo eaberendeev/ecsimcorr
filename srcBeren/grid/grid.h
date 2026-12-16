@@ -129,9 +129,13 @@ class Grid {
     }
 
     // Unshifted logical coordinates in cell units; ghost storage is not included.
+    double to_cell_coordinate(double world_coord, int axis) const {
+        return world_coord / cell_size_[axis];
+    }
+
     Vector3R to_cell_coordinates(const Vector3R& world_coord) const {
-        return Vector3R(world_coord.x() / cell_size_.x(), world_coord.y() / cell_size_.y(),
-                        world_coord.z() / cell_size_.z());
+        return {to_cell_coordinate(world_coord.x(), 0), to_cell_coordinate(world_coord.y(), 1),
+                to_cell_coordinate(world_coord.z(), 2)};
     }
 
     // Storage bin containing a world position, including halo bins.

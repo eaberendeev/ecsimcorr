@@ -3,7 +3,6 @@
 #include "particles/particle_array.h"
 #include "runtime/profiler.h"
 
-namespace {
 void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& species, double& kineticEnergy,
                                      double& kineticEnergyNew, double& totalLostEnergy,
                                      const std::map<std::string, ParticleMoments>* endpoint_moments) {
@@ -50,8 +49,6 @@ void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& spe
     diagnostic.addValue("totalInjectEnergy", totalInjectEnergy);
     diagnostic.addValue("totalEmitEnergy", totalEmitEnergy);
 }
-
-}   // namespace
 
 void measure_field_energy_and_conservation(Diagnostics& diagnostic, const EnergyFields& fields,
                                            const IndexRange& irange, double dt, double kineticEnergy,

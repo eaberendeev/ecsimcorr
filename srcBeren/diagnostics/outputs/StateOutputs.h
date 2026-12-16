@@ -14,10 +14,11 @@ class RecoveryOutput : public IDiagnosticOutput {
     const Field3d& fieldEn_;
     const Field3d& fieldBn_;
     const Species& species_;
-    int interval_;
+    int interval_, initial_step_;
 
    public:
-    RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval);
+    RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval,
+                   int initial_step);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
 
     bool reads_fields(int timestep) const override {

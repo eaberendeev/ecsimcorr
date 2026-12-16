@@ -281,11 +281,22 @@ inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3
     consider_plane(Face::YMIN, Face::YMAX, start.y(), trial_end.y(), box_min.y(), box_max.y());
     consider_plane(Face::ZMIN, Face::ZMAX, start.z(), trial_end.z(), box_min.z(), box_max.z());
 
-    // Цилиндр: |(p.xy(t) - c.xy)|^2 = R^2.
-    if (policy.clips(Face::CYLINDER) && domain.geom.use_cylinder) {
-        const double time = cylinder_exit_fraction(start, trial_end, domain.geom.cyl_center, domain.geom.cyl_radius);
-        if (time < best_t) {
-            best_t = time;
+    // The cylinder is convex. Only an endpoint outside it can leave it,
+    // including a path tangent to the wall that starts exactly on it.
+    if (policy.clips(Face::CYLINDER) && domain.geom.use_cylinder && domain.geom.in_cylinder(start) &&
+        !domain.geom.in_cylinder(trial_end)) {
+        const Vector3R offset = start - domain.geom.cyl_center;
+        const Vector3R d = trial_end - start;
+        const double a = d.x() * d.x() + d.y() * d.y();
+        const double b = offset.x() * d.x() + offset.y() * d.y();
+        const double c =
+            offset.x() * offset.x() + offset.y() * offset.y() - domain.geom.cyl_radius * domain.geom.cyl_radius;
+        const double root = std::sqrt(std::max(0.0, b * b - a * c));
+        // Use the equivalent form without subtraction when going outward.
+        const double t = c == 0 && b >= 0 ? 0.0 : (b >= 0 ? -c / (b + root) : (root - b) / a);
+        const double hit = std::clamp(t, 0.0, 1.0);
+        if (hit < best_t || best_face == Face::UNAVAILABLE) {
+            best_t = hit;
             best_face = Face::CYLINDER;
         }
     }
