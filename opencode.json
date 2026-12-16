@@ -1,0 +1,9 @@
+{
+  "formatter": {
+    "clang-format": {"disabled": true},
+    "beren": {
+      "command": ["python3", "scripts/format.py", "$FILE"],
+      "extensions": [".cpp", ".cc", ".h", ".hpp"]
+    }
+  }
+}
