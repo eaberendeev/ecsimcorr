@@ -10,6 +10,9 @@
 #include <map>
 #include <string>
 
+#include "drift_response.h"
+#include "fields/block_jacobi.h"
+#include "fields/gmres.h"
 #include "grid/domain.h"
 #include "guiding_center.h"
 #include "particles/particle_array.h"
@@ -65,8 +68,13 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     bool magnetic_feedback_ = false;
     std::map<std::string, corr_drift::Paths> drift_paths_;
     Field3d magnetization_;
+    Field3d mag_current_;
     Field3d trial_B_mid_;
     Field3d trial_B_end_;
+    corr_drift::ResponseScratch drift_response_scratch_;
+    solvers::GmresWorkspace gmres_workspace_;
+    solvers::DiagonalPreconditioner gmres_preconditioner_;
+    bool gmres_preconditioner_ready_ = false;
     void advance_magnetic_field();
     void advance_guiding_centers();
     void advance_full_orbits();

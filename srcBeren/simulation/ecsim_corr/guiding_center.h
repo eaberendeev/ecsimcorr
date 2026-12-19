@@ -44,7 +44,7 @@ struct Paths {
 // so grid fields can supply a discrete gradient along the step.
 template <typename Sample>
 Orbit push(const Vector3R& start, double parallel, double mu, double charge, double mass, double dt,
-           const Sample& sample, const Orbit* initial_guess = nullptr) {
+           const Sample& sample, const Orbit* initial_guess = nullptr, const Vector3R* displacement_scale = nullptr) {
     const auto evaluate = [&](const Orbit& state) -> Orbit {
         Fields f;
         if constexpr (std::is_invocable_v<Sample, const Vector3R&, const Vector3R&>)
@@ -78,7 +78,20 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
     }
 
     // Fallback to damped 4x4 finite-difference Newton when Picard stalls across
-    // a grid gradient kink or in a stiff field.
+    // a grid gradient kink or in a stiff field. Scale perturbations and the
+    // backtracking merit norm by characteristic cell length and parallel speed.
+    const Vector3R len_scale = displacement_scale ? Vector3R(std::max(1e-12, displacement_scale->x()),
+                                                             std::max(1e-12, displacement_scale->y()),
+                                                             std::max(1e-12, displacement_scale->z()))
+                                                  : Vector3R(1.0, 1.0, 1.0);
+    const double vel_scale = std::max({1e-3, std::abs(parallel), std::abs(guess.parallel)});
+    const auto merit = [&](const Eigen::Vector4d& r) -> double {
+        const double sx = r[0] / len_scale.x();
+        const double sy = r[1] / len_scale.y();
+        const double sz = r[2] / len_scale.z();
+        const double su = r[3] / vel_scale;
+        return sx * sx + sy * sy + sz * sz + su * su;
+    };
     const auto residual_of = [&](const Orbit& state, Orbit& mapped) -> Eigen::Vector4d {
         mapped = evaluate(state);
         Eigen::Vector4d r;
@@ -96,7 +109,8 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
         Eigen::Matrix4d jacobian;
         for (int col = 0; col < 4; ++col) {
             const double base = col < 3 ? guess.displacement[col] : guess.parallel;
-            const double eps = 1e-7 * std::max(1.0, std::abs(base));
+            const double scale = col < 3 ? len_scale[col] : vel_scale;
+            const double eps = 1e-7 * std::max(scale, std::abs(base));
             Orbit perturbed = guess;
             if (col < 3)
                 perturbed.displacement[col] += eps;
@@ -109,20 +123,26 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
         const Eigen::Vector4d step = jacobian.partialPivLu().solve(-residual);
         if (!step.allFinite())
             break;
-        const double current_norm = residual.squaredNorm();
+        const double current_merit = merit(residual);
         double alpha = 1.0;
         bool accepted = false;
-        for (int trial = 0; trial < 8; ++trial) {
+        for (int trial = 0; trial < 10; ++trial) {
             Orbit candidate = guess;
             candidate.displacement.x() += alpha * step[0];
             candidate.displacement.y() += alpha * step[1];
             candidate.displacement.z() += alpha * step[2];
             candidate.parallel += alpha * step[3];
+            if (displacement_scale && (std::abs(candidate.displacement.x()) > 4.0 * len_scale.x() ||
+                                       std::abs(candidate.displacement.y()) > 4.0 * len_scale.y() ||
+                                       std::abs(candidate.displacement.z()) > 4.0 * len_scale.z())) {
+                alpha *= 0.5;
+                continue;
+            }
             Orbit candidate_mapped;
             const Eigen::Vector4d candidate_residual = residual_of(candidate, candidate_mapped);
             if (converged(candidate, candidate_mapped))
                 return candidate_mapped;
-            if (candidate_residual.squaredNorm() < current_norm) {
+            if (merit(candidate_residual) < current_merit) {
                 guess = candidate;
                 mapped = candidate_mapped;
                 residual = candidate_residual;

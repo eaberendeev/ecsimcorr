@@ -1,6 +1,12 @@
+#pragma once
+
 #include <omp.h>
 
 #include <Eigen/Dense>
+#include <cassert>
+#include <cmath>
+#include <limits>
+#include <type_traits>
 
 #include "runtime/profiler.h"
 
@@ -11,8 +17,12 @@ static inline bool useOmp(int size) {
 }
 
 // Dot of 2 vectors with run-to run reproducibility in the same vector and omp configuration
-template <typename T, typename inner_t = double>
-static inline T dot(const Eigen::VectorX<T>& x, const Eigen::VectorX<T>& y) {
+// Accept lazy vector differences, so dot(a - b, c - b) needs no scratch vectors.
+template <typename X, typename Y, typename inner_t = double>
+static inline typename X::Scalar dot(const Eigen::MatrixBase<X>& x, const Eigen::MatrixBase<Y>& y) {
+    using T = typename X::Scalar;
+    static_assert(X::ColsAtCompileTime == 1 && Y::ColsAtCompileTime == 1);
+    static_assert(std::is_same_v<T, typename Y::Scalar>);
     assert(x.rows() == y.rows());
     const int size = x.rows();
     RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
@@ -89,6 +99,11 @@ static inline T squaredNorm(const Eigen::VectorX<T>& x) {
     return static_cast<T>(res);
 }
 
+template <typename T, typename inner_t = double>
+static inline T norm(const Eigen::VectorX<T>& x) {
+    return std::sqrt(squaredNorm<T, inner_t>(x));
+}
+
 // If ||x||!=0, then returns dot(x, y)/||x||^2; else returns 0. Hold run-to run reproducibility for the same vectors and
 // omp configuration
 template <typename T, typename inner_t = double>
@@ -151,9 +166,12 @@ template <typename T>
 static inline void fill(Eigen::VectorX<T>& a, T value) {
     const int size = a.rows();
     RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
-#pragma omp parallel for if (useOmp(size))
-    for (int i = 0; i < size; ++i) {
-        a[i] = value;
+    if (useOmp(size)) {
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < size; ++i) a[i] = value;
+    } else {
+#pragma omp simd
+        for (int i = 0; i < size; ++i) a[i] = value;
     }
 }
 
@@ -162,9 +180,12 @@ template <typename T>
 static inline void scale(Eigen::VectorX<T>& a, T coeff) {
     const int size = a.rows();
     RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
-#pragma omp parallel for if (useOmp(size))
-    for (int i = 0; i < size; ++i) {
-        a[i] *= coeff;
+    if (useOmp(size)) {
+#pragma omp parallel for simd schedule(static)
+        for (int i = 0; i < size; ++i) a[i] *= coeff;
+    } else {
+#pragma omp simd
+        for (int i = 0; i < size; ++i) a[i] *= coeff;
     }
 }
 
@@ -177,20 +198,38 @@ static inline void axpby(T alpha, const Eigen::VectorX<T>& x, T beta, Eigen::Vec
 
     if (beta == T{1}) {
         const inner_t alpha2 = static_cast<inner_t>(alpha);
-#pragma omp parallel for simd if (useOmp(size))
-        for (int i = 0; i < size; ++i) {
-            const inner_t x2 = static_cast<inner_t>(x[i]);
-            const inner_t y2 = static_cast<inner_t>(y[i]);
-            y[i] = static_cast<T>(alpha2 * x2 + y2);
+        if (useOmp(size)) {
+#pragma omp parallel for simd schedule(static)
+            for (int i = 0; i < size; ++i) {
+                const inner_t x2 = static_cast<inner_t>(x[i]);
+                const inner_t y2 = static_cast<inner_t>(y[i]);
+                y[i] = static_cast<T>(alpha2 * x2 + y2);
+            }
+        } else {
+#pragma omp simd
+            for (int i = 0; i < size; ++i) {
+                const inner_t x2 = static_cast<inner_t>(x[i]);
+                const inner_t y2 = static_cast<inner_t>(y[i]);
+                y[i] = static_cast<T>(alpha2 * x2 + y2);
+            }
         }
     } else {
         const inner_t alpha2 = static_cast<inner_t>(alpha);
         const inner_t beta2 = static_cast<inner_t>(beta);
-#pragma omp parallel for simd if (useOmp(size))
-        for (int i = 0; i < size; ++i) {
-            const inner_t x2 = static_cast<inner_t>(x[i]);
-            const inner_t y2 = static_cast<inner_t>(y[i]);
-            y[i] = static_cast<T>(alpha2 * x2 + beta2 * y2);
+        if (useOmp(size)) {
+#pragma omp parallel for simd schedule(static)
+            for (int i = 0; i < size; ++i) {
+                const inner_t x2 = static_cast<inner_t>(x[i]);
+                const inner_t y2 = static_cast<inner_t>(y[i]);
+                y[i] = static_cast<T>(alpha2 * x2 + beta2 * y2);
+            }
+        } else {
+#pragma omp simd
+            for (int i = 0; i < size; ++i) {
+                const inner_t x2 = static_cast<inner_t>(x[i]);
+                const inner_t y2 = static_cast<inner_t>(y[i]);
+                y[i] = static_cast<T>(alpha2 * x2 + beta2 * y2);
+            }
         }
     }
 }
@@ -204,19 +243,30 @@ static inline void sum(const T alpha, const Eigen::VectorX<T>& x, const T beta, 
     RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
 
     if (alpha == T{1} && beta == T{1}) {
-#pragma omp parallel for simd if (useOmp(size))
-        for (int i = 0; i < size; ++i) {
-            // don't use inner T, since computation units in CPU use more bits in internal operations
-            z[i] = x[i] + y[i];
+        if (useOmp(size)) {
+#pragma omp parallel for simd schedule(static)
+            for (int i = 0; i < size; ++i) z[i] = x[i] + y[i];
+        } else {
+#pragma omp simd
+            for (int i = 0; i < size; ++i) z[i] = x[i] + y[i];
         }
     } else {
         const inner_t alpha2 = static_cast<inner_t>(alpha);
         const inner_t beta2 = static_cast<inner_t>(beta);
-#pragma omp parallel for simd if (useOmp(size))
-        for (int i = 0; i < size; ++i) {
-            const inner_t x2 = static_cast<inner_t>(x[i]);
-            const inner_t y2 = static_cast<inner_t>(y[i]);
-            z[i] = static_cast<T>(alpha2 * x2 + beta2 * y2);
+        if (useOmp(size)) {
+#pragma omp parallel for simd schedule(static)
+            for (int i = 0; i < size; ++i) {
+                const inner_t x2 = static_cast<inner_t>(x[i]);
+                const inner_t y2 = static_cast<inner_t>(y[i]);
+                z[i] = static_cast<T>(alpha2 * x2 + beta2 * y2);
+            }
+        } else {
+#pragma omp simd
+            for (int i = 0; i < size; ++i) {
+                const inner_t x2 = static_cast<inner_t>(x[i]);
+                const inner_t y2 = static_cast<inner_t>(y[i]);
+                z[i] = static_cast<T>(alpha2 * x2 + beta2 * y2);
+            }
         }
     }
 }
@@ -228,10 +278,66 @@ static inline void copy(const Eigen::VectorX<T1>& x, Eigen::VectorX<T2>& y) {
     const int size = x.rows();
     RECORD_TIMER_PARAMS(size * std::max(sizeof(T1), sizeof(T2)), timer::MeasureUnit::byte);
 
-#pragma omp parallel for if (useOmp(size))
-    for (int i = 0; i < size; ++i) {
-        y[i] = static_cast<T2>(x[i]);
+    if (useOmp(size)) {
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < size; ++i) y[i] = static_cast<T2>(x[i]);
+    } else {
+#pragma omp simd
+        for (int i = 0; i < size; ++i) y[i] = static_cast<T2>(x[i]);
     }
+}
+
+// a *= b (element-wise)
+template <typename T>
+static inline void cwise_mul(Eigen::VectorX<T>& a, const Eigen::VectorX<T>& b) {
+    assert(a.rows() == b.rows());
+    const int size = a.rows();
+    RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
+
+    if (useOmp(size)) {
+#pragma omp parallel for simd schedule(static)
+        for (int i = 0; i < size; ++i) a[i] *= b[i];
+    } else {
+#pragma omp simd
+        for (int i = 0; i < size; ++i) a[i] *= b[i];
+    }
+}
+
+// c = a * b (element-wise)
+template <typename T>
+static inline void cwise_mul(const Eigen::VectorX<T>& a, const Eigen::VectorX<T>& b, Eigen::VectorX<T>& c) {
+    assert(a.rows() == b.rows() && a.rows() == c.rows());
+    const int size = a.rows();
+    RECORD_TIMER_PARAMS(3 * size * sizeof(T), timer::MeasureUnit::byte);
+
+    if (useOmp(size)) {
+#pragma omp parallel for simd schedule(static)
+        for (int i = 0; i < size; ++i) c[i] = a[i] * b[i];
+    } else {
+#pragma omp simd
+        for (int i = 0; i < size; ++i) c[i] = a[i] * b[i];
+    }
+}
+
+template <typename T>
+static inline bool allFinite(const Eigen::VectorX<T>& x) {
+    const int size = x.rows();
+    RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
+
+    int finite = 1;
+    if (useOmp(size)) {
+#pragma omp parallel for reduction(& : finite)
+        for (int i = 0; i < size; ++i) {
+            if (!std::isfinite(x[i]))
+                finite = 0;
+        }
+    } else {
+        for (int i = 0; i < size; ++i) {
+            if (!std::isfinite(x[i]))
+                finite = 0;
+        }
+    }
+    return finite != 0;
 }
 
 }   // namespace blas

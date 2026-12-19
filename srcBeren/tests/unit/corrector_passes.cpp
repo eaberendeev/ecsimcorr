@@ -9,6 +9,7 @@
 #include <random>
 #include <stdexcept>
 
+#include "diagnostics/DensityMeasurements.h"
 #include "diagnostics/Diagnostic.h"
 #include "raw_gather_reference.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
@@ -677,10 +678,12 @@ void hybrid_step() {
         corr.bc_handler.apply_to_fields(free, FieldType::CURRENT, corr.domain);
         const Field3d curl = electrons.currentOnGrid - free;
         const Field3d trial_bend = corr.fieldBInit + (corr.fieldB - 2.0 * (corr.maxwell.curlE * corr.fieldEp));
-        const Vector3R dir0 =
-            corr_drift::betatron_direction(sample_b_s2(corr.fieldBInit, start), sample_b_s2(trial_bend, start));
+        const auto exact_betatron_dir = [](const Vector3R& a, const Vector3R& b) {
+            return (a + b) / (a.norm() + b.norm());
+        };
+        const Vector3R dir0 = exact_betatron_dir(sample_b_s2(corr.fieldBInit, start), sample_b_s2(trial_bend, start));
         const Vector3R dir1 =
-            corr_drift::betatron_direction(sample_b_s2(corr.fieldBInit, p.coord), sample_b_s2(trial_bend, p.coord));
+            exact_betatron_dir(sample_b_s2(corr.fieldBInit, p.coord), sample_b_s2(trial_bend, p.coord));
         const auto s2_periodic = [](double u, int index, int period) {
             double total = 0;
             for (int shift = -1; shift <= 1; ++shift) total += Shape2(u - (index + shift * period));
@@ -894,10 +897,362 @@ void mirror_second_reflection() {
     check::near(crossing, period, period * std::pow(k * (8.0 / 64.0), 2), "64-cell full mirror bounce period");
 }
 
+void newton_fallback_and_guards() {
+    // 1. Stiff harmonic mirror potential where Picard has spectral radius > 1
+    //    (dt^2 * omega^2 / 4 > 1) so Picard diverges and 4x4 Newton must solve
+    //    the exact implicit midpoint fixed point.
+    const double dt = 3.0;
+    const double omega2 = 2.0;   // Picard gain = 0.25 * dt^2 * omega^2 = 4.5 > 1
+    const double mu = 0.5;
+    const auto stiff_sample = [&](const Vector3R& mid) {
+        corr_drift::Fields f{};
+        f.magnetic = Vector3R(0.0, 0.0, 10.0 + 0.5 * (omega2 / mu) * mid.z() * mid.z());
+        f.grad_strength = Vector3R(0.0, 0.0, (omega2 / mu) * mid.z());
+        return f;
+    };
+    const Vector3R start(0.0, 0.0, 0.4);
+    const double u0 = 0.15;
+    const Vector3R scale(1.0, 1.0, 1.0);
+    const corr_drift::Orbit orbit = corr_drift::push(start, u0, mu, -1.0, 1.0, dt, stiff_sample, nullptr, &scale);
+    // Exact midpoint solution for dz = dt * (u0 + u1) / 2, u1 = u0 - dt * omega^2 * (z0 + dz / 2).
+    const double factor = 0.25 * dt * dt * omega2;
+    const double expected_dz = dt * (u0 - 0.5 * dt * omega2 * start.z()) / (1.0 + factor);
+    const double expected_u1 = u0 - dt * omega2 * (start.z() + 0.5 * expected_dz);
+    check::near(orbit.displacement.z(), expected_dz, 1e-12, "Newton fallback solves stiff midpoint dz");
+    check::near(orbit.parallel, expected_u1, 1e-12, "Newton fallback solves stiff midpoint u");
+
+    // 2. Oversized trial displacement in edge_secant must fail fast instead of looping.
+    nlohmann::json config = mirror_settings();
+    config["DriftKinetic"] = {"Electrons"};
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
+    char program[] = "guards";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    const corr_drift::Guide guide(corr.domain, corr.bc_handler, corr.fieldBInit);
+    const Field3d zero_e(corr.domain.size(), 3);
+    const Vector3R p0(1.5, 1.5, 1.5);
+    const Vector3R p0_r = guide.wrapped_cell_coordinate(p0);
+    const corr_drift::MagneticPoint pt0 = guide.magnetic_point(p0);
+    const corr_drift::StrengthPair pair0 = guide.evaluate_pair(pt0);
+    bool knot_rejected = false;
+    try {
+        (void) guide.sample_step(zero_e, p0, Vector3R(0.0, 0.0, 500.0), p0_r, pt0, pair0);
+    } catch (const std::runtime_error&) {
+        knot_rejected = true;
+    }
+    check::require(knot_rejected, "oversized trial displacement must throw in edge_secant");
+
+    // 3. finish_paths with zero parallel energy accepts scaled roundoff defect and rejects large defect.
+    ParticlesArray& electrons = *corr.species.at("Electrons");
+    const Vector3R b_dir = guide.magnetic(p0).normalized();
+    const Vector3R perp = b_dir.cross(Vector3R(1.0, 0.0, 0.0)).normalized();
+    const double v_perp = 10.0;   // total_energy_scale = 50 >> 1
+    electrons.add_particle(Particle(p0, v_perp * perp));
+    const double b_mag = guide.magnetic(p0).norm();
+    const double mu_p = 0.5 * v_perp * v_perp / b_mag;
+    corr_drift::Paths paths;
+    paths.first.assign(electrons.size() + 1, 0);
+    for (int c = 0; c < electrons.size(); ++c) paths.first[c + 1] = paths.first[c] + electrons(c).size();
+    paths.endpoints = {{p0, 0.0, mu_p}};
+    // Tiny defect scaled by energy (1e-14 * 50 = 5e-13 > 1e-13 unscaled, but < 1e-13 * 50) must be accepted.
+    corr_drift::finish_paths(electrons, paths, guide, 5e-13);
+    bool large_defect_rejected = false;
+    try {
+        corr_drift::finish_paths(electrons, paths, guide, 1e-8);
+    } catch (const std::runtime_error&) {
+        large_defect_rejected = true;
+    }
+    check::require(large_defect_rejected, "zero-parallel-energy finish_paths must reject large defect");
+}
+
+void nonuniform_open_hybrid_response() {
+    nlohmann::json config = mirror_settings();
+    config["CorrectorPasses"] = 1;
+    config["NumCellsX"] = 6;
+    config["NumCellsY"] = 4;
+    config["NumCellsZ"] = 6;
+    config["Dx"] = 2.0;
+    config["Dy"] = 2.0;
+    config["Dz"] = 2.0;
+    config["Dt"] = 0.5;
+    config["DriftKinetic"] = {"Reduced"};
+    config["Boundary_conditions"] = nlohmann::json::parse(
+        R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Reduced", -1, 1, 0.5, 4),
+                                                                           check::species("Kinetic", 1, 12, 1.0, 4)})}};
+    char program[] = "nonuniform_resp";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    ParticlesArray& reduced = *corr.species.at("Reduced");
+    ParticlesArray& kinetic = *corr.species.at("Kinetic");
+    const Domain& domain = corr.domain;
+    for (const Vector3R& point : {Vector3R(2.3, 1.7, 2.6), Vector3R(8.4, 5.2, 6.4), Vector3R(5.1, 3.3, 9.3)}) {
+        reduced.add_particle(Particle(point, {}));
+        kinetic.add_particle(Particle(point + Vector3R(0.05, -0.04, 0.06), {}));
+    }
+    EcsimFieldSystem& system = corr.field_system;
+    const corr_drift::Guide guide(domain, corr.bc_handler, corr.fieldBInit);
+    std::map<std::string, corr_drift::Paths> paths;
+    corr_drift::Paths& path = paths["Reduced"];
+    const double dt = 0.5;
+    corr_drift::assemble_response(system, corr.species, paths, domain, guide, dt);
+    corr.bc_handler.apply_to_operator(system.L, domain, system.storage_index);
+
+    Field3d probe(system.unknowns());
+    for (int i = 0; i < system.unknowns(); ++i) probe[i] = std::sin(1.3 * i) + 0.5 * std::cos(2.1 * i);
+    const auto current = [&](double scale) {
+        Field3d field(domain.size(), 3);
+        system.prolong(probe, field);
+        field *= scale;
+        corr.bc_handler.apply_to_fields(field, FieldType::ELECTRIC, domain);
+        corr_drift::deposit_paths(reduced, guide, field, dt, corr.bc_handler.path_policy(reduced, domain), nullptr,
+                                  path, true);
+        Field3d total(domain.size(), 3);
+        total.setZero();
+        trial_push_and_deposit<SHAPE_CH>(kinetic, field, corr.fieldBInit, dt, total,
+                                         corr.bc_handler.path_policy(kinetic, domain));
+        total *= 0.5;
+        total += reduced.currentOnGrid;
+        corr.bc_handler.apply_to_fields(total, FieldType::CURRENT, domain);
+        return system.restrict(total);
+    };
+    constexpr double eps = 1e-5;
+    const Field reference = dt / (4 * eps) * (current(eps).data() - current(-eps).data());
+    const Field actual = system.L * probe.data();
+    check::require(reference.norm() > 1e-4, "nonzero nonuniform open-wall response");
+    check::near((actual - reference).norm() / reference.norm(), 0.0, 1e-7,
+                "nonuniform B + open-wall response matches finite difference");
+}
+
+void drift_open_walls_and_er0() {
+    // 1. Open ZMIN/ZMAX mirror box: particles escape through open throats with exact
+    //    energy balance (including totalLostEnergy) and charge continuity.
+    {
+        nlohmann::json config = mirror_settings();
+        config["CorrectorPasses"] = 1;
+        config["NumCellsX"] = 6;
+        config["NumCellsY"] = 4;
+        config["NumCellsZ"] = 8;
+        config["Dx"] = 1.0;
+        config["Dy"] = 1.0;
+        config["Dz"] = 1.0;
+        config["Dt"] = 0.5;
+        config["DriftKinetic"] = {"Electrons"};
+        config["Boundary_conditions"] = nlohmann::json::parse(
+            R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+        const nlohmann::json particles = {
+            {"particles", nlohmann::json::array(
+                              {check::species("Electrons", -1, 1, 0.2, 4), check::species("Ions", 1, 25, 0.2, 4)})}};
+        char program[] = "open_mirror";
+        char* argv[] = {program};
+        std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+        SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+        corr.init();
+        ParticlesArray& electrons = *corr.species.at("Electrons");
+        ParticlesArray& ions = *corr.species.at("Ions");
+        // Seed both trapped particles and loss-cone particles aimed at ZMIN and ZMAX.
+        for (int idx = 0; idx < 12; ++idx) {
+            const double x = 0.5 + 0.45 * idx;
+            const double y = 0.5 + 0.25 * (idx % 4);
+            const double z = idx < 4 ? 0.35 : (idx < 8 ? 7.65 : 4.0);
+            const double vz = idx < 4 ? -0.45 : (idx < 8 ? 0.45 : 0.05);
+            electrons.add_particle(Particle({x, y, z}, {0.15, -0.08, vz}));
+            ions.add_particle(Particle({x, y, z}, {0.02, 0.01, 0.1 * vz}));
+        }
+        double cumulative_lost = 0.0;
+        for (int step = 1; step <= 6; ++step) {
+            corr.prepare_step(step);
+            corr.make_step(step);
+            Diagnostics values(corr.species);
+            corr.diagnostic_values(values);
+            cumulative_lost += values.values.at("totalLostEnergy");
+            const double scale =
+                values.values.at("Electrons") + values.values.at("Ions") + values.values.at("totalLostEnergy");
+            check::require(values.charge_continuity.has_value(), "open mirror continuity recorded");
+            check::near(values.values.at("energyConserve") / scale, 0.0, 1e-11, "open mirror energy balance");
+            check::near(values.charge_continuity->linf, 0.0, 1e-12, "open mirror charge continuity");
+        }
+        check::require(cumulative_lost > 0.0, "open mirror absorbs escaping guiding-center particles");
+        check::require(electrons.get_total_num_of_particles() < 12, "escaping electrons removed at open Z walls");
+    }
+
+    // 2. er0 radial electrode in both "solv" and "overwrite" modes.
+    for (const std::string& mode : {std::string("solv"), std::string("overwrite")}) {
+        nlohmann::json config = settings(1, false, mode);
+        config["NumCellsX"] = 6;
+        config["NumCellsY"] = 6;
+        config["NumCellsZ"] = 6;
+        config["Dx"] = 2.0;
+        config["Dy"] = 2.0;
+        config["Dz"] = 2.0;
+        config["Dt"] = 0.5;
+        config["DriftKinetic"] = {"Electrons"};
+        config["ExternalFieldB"] = nlohmann::json::parse(R"([{"uniform_field":{"value":[0,0,2.0]}}])");
+        config["Boundary_conditions"] = nlohmann::json::parse(
+            R"([{"open":[{"face":"XMIN"},{"face":"XMAX"},{"face":"YMIN"},{"face":"YMAX"},{"face":"ZMAX"}]}])");
+        config["Boundary_conditions"].push_back({{"er0",
+                                                  {{"face", "ZMIN"},
+                                                   {"profile", "cosine"},
+                                                   {"r0", 3.0},
+                                                   {"width", 2.0},
+                                                   {"potential_drop", 0.05},
+                                                   {"mode", mode}}}});
+        const nlohmann::json particles = {
+            {"particles", nlohmann::json::array(
+                              {check::species("Electrons", -1, 1, 0.1, 4), check::species("Ions", 1, 25, 0.1, 4)})}};
+        char program[] = "drift_er0";
+        char* argv[] = {program};
+        std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+        SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+        corr.init();
+        ParticlesArray& electrons = *corr.species.at("Electrons");
+        ParticlesArray& ions = *corr.species.at("Ions");
+        for (int ix = 1; ix < 5; ++ix)
+            for (int iy = 1; iy < 5; ++iy)
+                for (int iz = 1; iz < 5; ++iz) {
+                    const Vector3R pos(2.0 * (ix + 0.5), 2.0 * (iy + 0.5), 2.0 * (iz + 0.5));
+                    electrons.add_particle(Particle(pos, {0.06, -0.04, 0.05}));
+                    ions.add_particle(Particle(pos, {0.01, 0.0, -0.01}));
+                }
+        Field3d expected_e0(corr.domain.size(), 3);
+        expected_e0.setZero();
+        corr.bc_handler.init_electric_field(expected_e0, corr.domain);
+        check::require(expected_e0.norm() > 0.0, "er0 " + mode + " initializes nonzero ring field");
+        for (int step = 1; step <= 4; ++step) {
+            corr.prepare_step(step);
+            corr.make_step(step);
+            // Prescribed er0 ring values must be preserved in both E' and E^{n+1}.
+            for (int s = 0; s < static_cast<int>(expected_e0.data().size()); ++s) {
+                if (expected_e0[s] != 0.0) {
+                    check::near(corr.fieldEp[s], expected_e0[s], 1e-14, "er0 " + mode + " keeps Ep on ring");
+                    check::near(corr.fieldEn[s], expected_e0[s], 1e-14, "er0 " + mode + " keeps En on ring");
+                }
+            }
+            Diagnostics values(corr.species);
+            corr.diagnostic_values(values);
+            check::require(values.charge_continuity.has_value(), "er0 " + mode + " continuity recorded");
+            check::near(values.charge_continuity->linf, 0.0, 1e-12, "er0 " + mode + " charge continuity");
+            check::require(
+                std::isfinite(values.values.at("energyFieldE")) && std::isfinite(values.values.at("Electrons")),
+                "er0 " + mode + " finite energies");
+        }
+    }
+
+    // 3. Unsupported electron_reflection condition must be rejected in DriftKinetic mode.
+    {
+        nlohmann::json config = settings(1);
+        config["DriftKinetic"] = {"Electrons"};
+        config["Boundary_conditions"] = nlohmann::json::parse(
+            R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},
+                {"electron_reflection":{"face":"ZMIN","radius":5.0,"energy_threshold":0.1}},
+                {"open":[{"face":"ZMAX"}]}])");
+        const nlohmann::json particles = {
+            {"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
+        char program[] = "reject_refl";
+        char* argv[] = {program};
+        bool rejected = false;
+        try {
+            std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+            simulation->init();
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check::require(rejected, "DriftKinetic must reject electron_reflection boundary condition");
+    }
+}
+
+void drift_cylinder_walls() {
+    nlohmann::json config = settings(1);
+    config["NumCellsX"] = 8;
+    config["NumCellsY"] = 8;
+    config["NumCellsZ"] = 6;
+    config["Dx"] = 1.0;
+    config["Dy"] = 1.0;
+    config["Dz"] = 1.0;
+    config["Dt"] = 0.5;
+    config["DriftKinetic"] = {"Electrons"};
+    config["CylinderDomain"] = {{"radius", 3.5}, {"center", {4.0, 4.0}}};
+    config["Boundary_conditions"] =
+        nlohmann::json::parse(R"([{"open":[{"face":"CYLINDER"},{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+    config["ExternalFieldB"] = nlohmann::json::parse(R"([{"uniform_field":{"value":[0,0,2.0]}}])");
+    config["ExternalFieldE"] = nlohmann::json::parse(R"([{"uniform_field":{"value":[0.0,0.4,0.0]}}])");
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 0.1, 4),
+                                                                           check::species("Ions", 1, 25, 0.1, 4)})}};
+    char program[] = "drift_cyl";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    ParticlesArray& electrons = *corr.species.at("Electrons");
+    ParticlesArray& ions = *corr.species.at("Ions");
+    // Place particles inside the cylinder, including near x = 4 + 3.2 so E_y x B_z drift (+x)
+    // carries guiding-center electrons straight across the curved cylinder wall.
+    for (int idx = 0; idx < 16; ++idx) {
+        const double angle = 2.0 * std::acos(-1.0) * idx / 16.0;
+        const double radius = idx % 2 == 0 ? 3.25 : 1.8;
+        const double z = 1.5 + 0.2 * (idx % 12);
+        const Vector3R pos(4.0 + radius * std::cos(angle), 4.0 + radius * std::sin(angle), z);
+        electrons.add_particle(Particle(pos, {0.12, -0.05, 0.08}));
+        ions.add_particle(Particle(pos, {0.03, 0.02, -0.02}));
+    }
+    // Identify interior cylinder nodes whose six surrounding E edges are all
+    // solved by the field (matching reflected_current.cpp's cylinder contract).
+    Field3d solved_edges(corr.domain.size(), 3);
+    blas::fill(solved_edges, 1.0);
+    corr.bc_handler.apply_to_fields(solved_edges, FieldType::ELECTRIC, corr.domain);
+
+    double cyl_lost_n = 0.0;
+    for (int step = 1; step <= 6; ++step) {
+        corr.prepare_step(step);
+        const Field3d charge_before =
+            measure_charge_density(corr.species, corr.domain, corr.bc_handler, corr.diagnostic_density_shape());
+        corr.make_step(step);
+        const Field3d charge_after =
+            measure_charge_density(corr.species, corr.domain, corr.bc_handler, corr.diagnostic_density_shape());
+        Field3d div_j(corr.domain.size(), 1);
+        div_j.setZero();
+        spmv(corr.maxwell.divE, corr.fieldJe, div_j);
+        double interior_continuity = 0.0;
+        int interior_nodes = 0;
+        const Vector3I sizes = corr.domain.size();
+        for (int i = 1; i < sizes.x() - 1; ++i)
+            for (int j = 1; j < sizes.y() - 1; ++j)
+                for (int k = 1; k < sizes.z() - 1; ++k) {
+                    const bool all_solved = solved_edges(i, j, k, 0) != 0.0 && solved_edges(i - 1, j, k, 0) != 0.0 &&
+                                            solved_edges(i, j, k, 1) != 0.0 && solved_edges(i, j - 1, k, 1) != 0.0 &&
+                                            solved_edges(i, j, k, 2) != 0.0 && solved_edges(i, j, k - 1, 2) != 0.0;
+                    if (!all_solved)
+                        continue;
+                    ++interior_nodes;
+                    const double res = (charge_after(i, j, k, 0) - charge_before(i, j, k, 0)) / 0.5 + div_j(i, j, k, 0);
+                    interior_continuity = std::max(interior_continuity, std::abs(res));
+                }
+        check::require(interior_nodes > 0, "cylinder has interior solved nodes");
+        Diagnostics values(corr.species);
+        corr.diagnostic_values(values);
+        cyl_lost_n += values.values.at("Electrons_CYLINDERLostN");
+        const double scale =
+            values.values.at("Electrons") + values.values.at("Ions") + values.values.at("totalLostEnergy");
+        check::near(values.values.at("energyConserve") / scale, 0.0, 1e-11, "cylinder energy balance");
+        check::near(interior_continuity, 0.0, 1e-12, "cylinder interior absorption-tail charge continuity");
+    }
+    check::require(cyl_lost_n > 0.0, "cylinder wall absorbs radially drifting guiding-center electrons");
+}
+
 void scenarios() {
     check::scenario("Itoh-Abe discrete gradient, betatron rotation work and near-aligned axis",
                     discrete_gradient_and_betatron);
     check::scenario("64-cell mirror full bounce across both reflections", mirror_second_reflection);
+    check::scenario("Newton fallback, knot bound, and zero-parallel-energy defect guard", newton_fallback_and_guards);
+    check::scenario("Nonuniform B open-wall hybrid current derivative", nonuniform_open_hybrid_response);
+    check::scenario("Drift-kinetic open absorbing walls, er0 electrodes, and reflection guard",
+                    drift_open_walls_and_er0);
+    check::scenario("Drift-kinetic CylinderDomain radial absorption, continuity, and energy balance",
+                    drift_cylinder_walls);
     check::scenario("Hybrid current derivative", hybrid_response);
     check::scenario("Nonlinear grad B on Yee faces", nonlinear_gradient);
     check::scenario("Hybrid mirror loss cone", hybrid_loss_cone);

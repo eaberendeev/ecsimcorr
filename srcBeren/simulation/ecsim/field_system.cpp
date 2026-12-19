@@ -247,9 +247,9 @@ void EcsimFieldSystem::zero_response() {
 // An entry of I-M+L is kept when I-M has it or its response exceeds
 // LMAT_VALUE_TOLERANCE, as the per-step assembly kept before the fixed pattern.
 // Rows are counted and filled in chunks taken dynamically: a row with plasma
-// response keeps up to 123 entries, a vacuum row only its compact I-M row, so
-// equal row ranges per thread are unbalanced when the plasma occupies part of
-// the box.
+// response keeps up to 123 (Linear) or 235 (Quadratic) entries, a vacuum row
+// only its compact I-M row, so equal row ranges per thread are unbalanced when
+// the plasma occupies part of the box.
 const Operator& EcsimFieldSystem::predictor_matrix() {
     RECORD_TIMER;
     constexpr int chunk_rows = 2048;

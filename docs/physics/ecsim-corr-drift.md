@@ -10,7 +10,9 @@ perturbations and negligible electron polarization relative to ions.
 The global parallel velocity rescaling still requires finite parallel kinetic
 energy whenever an electric work defect remains.
 
-Set these entries in system_config.json for a collisionless periodic box without damping.
+Set these entries in system_config.json for a collisionless domain without damping
+(periodic box, open absorbing walls, `er0` electrodes in `overwrite` or `solv` mode,
+or `CylinderDomain`).
 
 ```json
 {
@@ -109,12 +111,15 @@ approximation omits changes of support, guide gradients, curvature and
 the magnetization derivative. Trial currents include the actual paths
 and, in array mode, curl M.
 
-Start the predictor with zero trial self-field to evaluate the intercept
-J(0), including imposed E. The Maxwell right side still includes E^n.
-One predictor and CorrectorPasses refinements use the same I−M+L.
-GMRES handles the skew Hall response. Up to three residual solves check
-the unpreconditioned linear tolerance without any additional orbit passes.
-Only the final path evaluation commits particles.
+Start the predictor from `fieldE0` (zero when no electrode is present, or the
+prescribed `er0` ring field) to evaluate the intercept $J(E_0)$, including
+imposed `ExternalFieldE`. The Maxwell right side still includes $E^n$.
+One predictor and `CorrectorPasses` refinements use the same $I - M + L$,
+filtered by `bc_handler.apply_to_operator` on open, `er0` and cylinder walls.
+Shared OpenMP-parallel restarted GMRES (`srcBeren/fields/gmres.h`) with diagonal
+right preconditioning (`srcBeren/fields/block_jacobi.h`) handles the skew-symmetric
+staggered Hall response and verifies the true unpreconditioned residual. Only the
+final commit pass updates particles and captures `ParticleBoundaryEvents`.
 
 In array mode, after the initial $J(0)$ intercept pass (`pass = -1`), every
 trial and commit pass updates the magnetic field from the trial midpoint
@@ -174,13 +179,39 @@ $\mathbf{b}$. The zero-parallel-energy defect guard scales with the species
 kinetic energy. This work form accounts for the remaining finite-path electric
 work defect while exact mirror and betatron balances keep $\lambda - 1$ small.
 
+## Boundaries and walls
+
+`DriftKinetic` supports:
+- Periodic axes (`periodic`) and mixed periodic/open boxes (`open` absorbing walls).
+- Radial electrodes (`er0`) in both `"overwrite"` and `"solv"` modes, preserving the
+  prescribed Dirichlet ring field in both `fieldEp` and `fieldEn`.
+- Cylindrical walls (`CylinderDomain` with `open` on `Face::CYLINDER`), depositing
+  absorption tails via `visit_current_path` so charge continuity holds to rounding
+  on every interior node whose six surrounding `E` edges are solved.
+
+Reflecting wall conditions (`electron_reflection`, `bphi`), `Collider`, collisions
+and field damping remain rejected explicitly in `SimulationEcsimCorr::init_fields()`.
+
+For non-periodic walls:
+- `corr_drift::Guide` wraps only periodic axes, clamps non-periodic magnetic reads
+  beyond storage (only reachable for wall-crossing endpoints since every interior
+  point in `[0, N]` fits its full $S_2$ Yee-face stencil inside `GHOST_CELLS = 1`),
+  and zeroes out-of-storage electric samples safely.
+- `corr_drift::deposit_paths` records wall-crossing `ParticleBoundaryEvents` on the
+  commit pass against the stored particle address before `finish_paths` applies the
+  energy correction and `bc_handler.apply_to_particles` removes absorbed particles
+  and credits their kinetic energy to `totalLostEnergy`.
+- Magnetization `M` folds only periodic aliases (`apply_periodic_to_fields`), zeroes
+  outside magnetic faces (`apply_to_fields(..., FieldType::MAGNETIC)`), takes
+  `curl_B M`, and masks only non-periodic walls (`apply_nonperiodic_to_fields`) so
+  periodic axes are never double-folded and discrete work adjointness holds at open
+  and cylindrical walls.
+
 ## Limits and checks
 
 This experiment assumes weak, slowly changing magnetic perturbations.
-It has no adaptive switching, subcycling, walls or collisions. Only the
-full-orbit species resolve gyromotion, subject to timestep accuracy. The
-periodic mirror can test reflection and passage through a throat. It
-cannot determine escape rates through open ends.
+It has no adaptive switching, subcycling, reflecting walls, damping or collisions.
+Only the full-orbit species resolve gyromotion, subject to timestep accuracy.
 
 OpenMP distributes occupied cells across threads. Each cell accumulates
 ordinary paths in one buffer. Rebased segments use their own stencil and
