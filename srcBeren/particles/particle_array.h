@@ -40,6 +40,9 @@ class ParticlesArray {
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
     void update_cells(const Domain& domain);
 
+    // Several threads may append to the same destination cell.
+    void insert_particles(const std::vector<std::vector<Particle>>& particles);
+
     const std::string& name() const noexcept {
         return parameters_.name;
     }

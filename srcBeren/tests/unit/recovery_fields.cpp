@@ -25,8 +25,8 @@ void recovery_fields() {
         for (int i = 0; i < actual.capacity(); ++i)
             check::near(actual[i], 7, 0, "failed recovery must not partially replace field");
     };
-    for (auto bytes : {size_t{0}, sizeof(int), 3 * sizeof(int),
-                       3 * sizeof(int) + size_t(expected.capacity()) * sizeof(double) - 1}) {
+    const size_t expected_bytes = 3 * sizeof(int) + size_t(expected.capacity()) * sizeof(double);
+    for (const size_t bytes : {size_t{0}, sizeof(int), 3 * sizeof(int), expected_bytes - 1, expected_bytes + 1}) {
         write_field_to_file(path, expected);
         std::filesystem::resize_file(path, bytes);
         reject();

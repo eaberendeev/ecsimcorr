@@ -185,6 +185,12 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
                 for (Face face : faces) pathPolicy_.enable(face);
             }
         }
+
+        constexpr Face low[] = {Face::XMIN, Face::YMIN, Face::ZMIN};
+        constexpr Face high[] = {Face::XMAX, Face::YMAX, Face::ZMAX};
+        for (int axis = 0; axis < 3; ++axis)
+            if (periodic[axis] && (pathPolicy_.clips(low[axis]) || pathPolicy_.clips(high[axis])))
+                throw std::invalid_argument("cannot combine periodic and open boundaries on one axis");
     }
 
     // Применяет все условия к частицам

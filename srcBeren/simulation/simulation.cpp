@@ -49,6 +49,9 @@ void Simulation::init() {
     domain = domain_from_config(system_config);
     bc_handler = boundary_conditions_from_config(system_config, domain);
 
+    if (get_checked<double>(system_config, "StartFromTime") > 0)
+        recovery_manifest_ =
+            read_recovery_manifest(get_checked<int>(system_config, "StartTimeStep"), particles_config);
     init_fields();
     init_particles(particles_config);
     // Проверка сортов-продуктов secondary_emission после того, как созданы все
@@ -195,8 +198,8 @@ void Simulation::init_particles(const nlohmann::json& j) {
                 sp(k).reserve(get_checked<double>(system_config, "k_particles_reservation") * sp.particles_per_cell());
             }
         }
-        if (get_checked<int>(system_config, "StartFromTime") > 0) {
-            read_particles_from_recovery(&sp);
+        if (get_checked<double>(system_config, "StartFromTime") > 0) {
+            read_particles_from_recovery(sp);
             std::cout << "  Loaded " << sp.name() << " from recovery\n";
         } else {
             double init_energy = distribute_initial_particles(sp, particle_sources.at(sp.name()).initial, domain,

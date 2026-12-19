@@ -40,9 +40,9 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
         selected[axis].assign(cells[axis], 0);
         for (int position : planes[axis])
             for (int node = 0; node < nodes[axis]; ++node) {
-                const bool alias = boundaries.is_periodic(axis) ? domain.grid.periodic_node_owner(node, axis) ==
-                                                                      domain.grid.periodic_node_owner(position, axis)
-                                                                : node == position;
+                const bool periodic = boundaries.is_periodic(axis);
+                const bool alias =
+                    domain.node_owner(node, axis, periodic) == domain.node_owner(position, axis, periodic);
                 if (!alias)
                     continue;
                 for (int cell = std::max(0, node - 2); cell <= std::min(cells[axis] - 1, node + 1); ++cell)

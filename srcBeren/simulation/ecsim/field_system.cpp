@@ -11,9 +11,7 @@
 
 namespace {
 Vector3I owner_node(const Grid& grid, const FieldBoundaryConditions& boundaries, Vector3I node) {
-    for (int axis = 0; axis < 3; ++axis)
-        if (boundaries.is_periodic(axis))
-            node[axis] = grid.periodic_node_owner(node[axis], axis);
+    for (int axis = 0; axis < 3; ++axis) node[axis] = grid.node_owner(node[axis], axis, boundaries.is_periodic(axis));
     return node;
 }
 

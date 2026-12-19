@@ -1,6 +1,5 @@
 #include "particle_array.h"
 
-#include <atomic>
 #include <iterator>
 #include <source_location>
 #include <vector>
@@ -9,6 +8,7 @@
 #include "grid/domain.h"
 #include "runtime/profiler.h"
 #include "utils/containers.h"
+#include "utils/util.h"
 
 ParticlesArray::ParticlesArray(const nlohmann::json& config, const Domain& domain)
     : parameters_(species_parameters_from_config(config)),
@@ -57,6 +57,20 @@ void ParticlesArray::add_particles(const std::vector<Particle>& particles) {
     }
 }
 
+void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& particles) {
+    RECORD_TIMER;
+    BucketLocks locks;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int list = 0; list < std::ssize(particles); ++list)
+        for (const Particle& particle : particles[list]) {
+            const Vector3I target = domain_.storage_cell_index(particle.coord);
+            const int cell = domain_.sind(target.x(), target.y(), target.z());
+            locks.lock(cell);
+            cells_(cell).push_back(particle);
+            locks.unlock(cell);
+        }
+}
+
 void ParticlesArray::update_cells(const Domain& domain) {
     RECORD_TIMER;
 
@@ -66,12 +80,7 @@ void ParticlesArray::update_cells(const Domain& domain) {
     const int ny = cells_.size().y();
     const int nz = cells_.size().z();
 
-    constexpr int64_t locksCount = 1 << 16;
-    std::vector<std::atomic<int64_t>> locks(locksCount);
-#pragma omp parallel for
-    for (int i = 0; i < std::ssize(locks); ++i) {
-        locks[i].store(0, std::memory_order_relaxed);
-    }
+    BucketLocks locks;
 
 #pragma omp parallel
     {
@@ -104,15 +113,10 @@ void ParticlesArray::update_cells(const Domain& domain) {
                                         const int iy2 = cell_id[1];
                                         const int iz2 = cell_id[2];
 
-                                        std::atomic<int64_t>& lock =
-                                            locks.at(domain_.sind(ix2, iy2, iz2) & (locksCount - 1));
-                                        int64_t expected = 0;
-                                        while (!lock.compare_exchange_strong(expected, 1)) {
-                                            expected = 0;
-                                            asm volatile("pause");
-                                        }
+                                        const int target = domain_.sind(ix2, iy2, iz2);
+                                        locks.lock(target);
                                         cells_(ix2, iy2, iz2).push_back(particle);
-                                        lock.store(0);
+                                        locks.unlock(target);
                                     }
                                 }
                             }
