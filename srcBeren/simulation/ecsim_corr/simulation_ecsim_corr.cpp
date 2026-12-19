@@ -38,6 +38,10 @@ void SimulationEcsimCorr::init_fields() {
         for (int axis = 0; axis < 3; ++axis)
             if (!bc_handler.is_periodic(axis))
                 throw std::invalid_argument("DriftKinetic requires periodic boundaries");
+        if (system_config.contains("CylinderDomain") || system_config.contains("Collider") ||
+            system_config.value("DampingType", "None") != "None" || fieldE0.norm() != 0)
+            throw std::invalid_argument(
+                "DriftKinetic requires a periodic box without damping, collisions or electrodes");
         if (quadratic_point_predictor_ ||
             (system_config.contains("Collisions") && !system_config.at("Collisions").empty()))
             throw std::invalid_argument("DriftKinetic excludes collisions and QuadraticPointPredictor");
@@ -264,8 +268,8 @@ void SimulationEcsimCorr::advance_guiding_centers() {
     // A uniform guide needs no off-axis gathers for grad |B| and curl b.
     const Vector3R guide{fieldBInit[0], fieldBInit[1], fieldBInit[2]};
     bool uniform = true;
-    for (int i = 3; i < fieldBInit.data().size(); ++i)
-        if (fieldBInit[i] != guide[i % 3]) {
+    for (Eigen::Index i = 3; i < fieldBInit.data().size(); ++i)
+        if (fieldBInit.data()[i] != guide[static_cast<int>(i % 3)]) {
             uniform = false;
             break;
         }

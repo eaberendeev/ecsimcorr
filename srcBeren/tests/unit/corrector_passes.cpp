@@ -210,6 +210,11 @@ void slow_orbits() {
         const corr_drift::Orbit grad = corr_drift::push({}, 0, 0.01, -1, 1, 1, gradient);
         check::near(grad.displacement.y(), -0.01 / strength, 1e-14, "electron grad-B sign");
     }
+    // Frozen local curvature and twist. For u=0.2, m=2, q=-1,
+    // B*_parallel=10-0.4*0.5 and v_y=-2*u^2*0.25/B*_parallel.
+    const auto curved = [](const Vector3R&) { return corr_drift::Fields{{}, {0, 0, 10}, {}, {0, 0.25, 0.5}}; };
+    const corr_drift::Orbit bend = corr_drift::push({}, 0.2, 0, -1, 2, 1, curved);
+    check::vector(bend.displacement, {0, -0.02 / 9.8, 0.2}, 1e-14, "curvature drift and field twist");
     // On the mirror axis B=100+z^2, mu=0.005, omega_bounce=0.1.
     // Implicit midpoint rotates by 2 atan(omega_bounce dt / 2) per step.
     const auto mirror = [](const Vector3R& x) {
@@ -308,12 +313,17 @@ void grid_mirror() {
     throw std::runtime_error("no mirror reflection");
 }
 
-void drift_balance() {
+void drift_balance(bool nonuniform) {
     nlohmann::json config = settings(1);
     config["DriftKinetic"] = true;
     config["ExternalFieldB"][0]["uniform_field"]["value"] = {0, 0, 50};
     const nlohmann::json particles = {
         {"particles", nlohmann::json::array({thermal_species("Electrons", -1, 1), thermal_species("Ions", 1, 2)})}};
+    if (nonuniform) {
+        config["ExternalFieldB"].push_back(
+            nlohmann::json::parse(R"({"cosine_field":{"amplitude":[0,0,5],"mode":[1,0,0]}})"));
+        config["ExternalFieldE"] = nlohmann::json::parse(R"([{"uniform_field":{"value":[0,0.1,0.001]}}])");
+    }
     char program[] = "drift_balance";
     char* argv[] = {program};
     std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
@@ -322,14 +332,24 @@ void drift_balance() {
     ParticlesArray& electrons = *corr.species.at("Electrons");
     electrons.add_particle(Particle({2, 3, 19.99}, {0.1, 0.2, 0.1}));
     const int64_t count = electrons.get_total_num_of_particles();
-    const auto perpendicular = [&]() {
+    // Independent scalar interpolation of Bz on x-shifted Yee faces.
+    const auto perpendicular = [&](bool moment) {
         double sum = 0;
         for (int cell = 0; cell < electrons.size(); ++cell)
-            for (const Particle& p : electrons(cell))
-                sum += p.velocity.x() * p.velocity.x() + p.velocity.y() * p.velocity.y();
+            for (const Particle& p : electrons(cell)) {
+                const double x = p.coord.x() / 10 - 0.5;
+                const double left = std::floor(x);
+                const double phase = std::acos(-1.) / 4;
+                const double wave = std::lerp(std::cos((left + 0.5) * phase), std::cos((left + 1.5) * phase), x - left);
+                const double strength = nonuniform ? 50 + 5 * wave : 50;
+                sum += 0.5 * (p.velocity.x() * p.velocity.x() + p.velocity.y() * p.velocity.y()) /
+                       (moment ? strength : 1.);
+            }
         return sum;
     };
-    const double initial = perpendicular();
+    const double initial = perpendicular(true);
+    const double initial_energy = perpendicular(false);
+    const double initial_kinetic = electrons.get_kinetic_energy();
     for (int step = 1; step <= STEPS; ++step) {
         corr.prepare_step(step);
         corr.make_step(step);
@@ -339,10 +359,14 @@ void drift_balance() {
         const double error = values.values.at("energyConserve") / kinetic;
         check::require(values.charge_continuity.has_value(), "missing drift continuity");
         std::cout << "DK energy " << error << " continuity " << values.charge_continuity->linf << " mu relative "
-                  << perpendicular() / initial - 1 << "\n";
+                  << perpendicular(true) / initial - 1 << "\n";
         check::near(error, 0, 1e-12, "drift energy balance");
         check::near(values.charge_continuity->linf, 0, 1e-12, "drift charge continuity");
-        check::near(perpendicular() / initial, 1, 1e-12, "parallel correction preserves magnetic moment");
+        check::near(perpendicular(true) / initial, 1, 1e-12, "parallel correction preserves magnetic moment");
+        if (nonuniform && step == 1) {
+            check::require(std::abs(perpendicular(false) - initial_energy) > 1e-10, "magnetic energy must change");
+            check::require(std::abs(electrons.get_kinetic_energy() - initial_kinetic) > 1e-10, "nonzero electron work");
+        }
         check::require(electrons.get_total_num_of_particles() == count, "periodic crossing preserves markers");
     }
 }
@@ -351,7 +375,8 @@ void scenarios() {
     check::scenario("Drift-kinetic mirror on the Yee grid", grid_mirror);
     check::scenario("Drift-kinetic periodic E cross B", periodic_drift);
     check::scenario("Drift-kinetic slow orbits", slow_orbits);
-    check::scenario("Drift-kinetic corrected step", drift_balance);
+    check::scenario("Drift-kinetic corrected step", [] { drift_balance(false); });
+    check::scenario("Drift-kinetic electric and magnetic work", [] { drift_balance(true); });
     check::scenario("ECSIM-Corr: corrector passes shrink the predicted-field mismatch", passes_shrink_field_mismatch);
     check::scenario("ECSIM-Corr: the quadratic point predictor shrinks the predicted-field mismatch",
                     quadratic_predictor_shrinks_field_mismatch);

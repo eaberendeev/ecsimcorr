@@ -1,6 +1,6 @@
 # Experimental guiding centers in ECSIM-Corr
 
-Set these entries in system_config.json for a collisionless periodic box.
+Set these entries in system_config.json for a collisionless periodic box without damping.
 
 ```json
 {
