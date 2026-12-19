@@ -28,6 +28,7 @@ void close_output(std::ofstream& file, const std::filesystem::path& filename) {
 
 void write_field_to_file(const std::filesystem::path& dataName, const Field3d& field) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
+
     std::ofstream file_bin(dataName, std::ios::out | std::ios::binary);
     const Vector3I sizes = field.sizes();
     const int size_x = sizes.x();
@@ -46,10 +47,12 @@ void write_field_to_file(const std::filesystem::path& dataName, const Field3d& f
 
 void read_field_from_file(const std::filesystem::path& dataName, Field3d& field) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
+
     std::ifstream file_bin(dataName, std::ios::in | std::ios::binary);
     if (!file_bin.is_open()) {
         throw std::runtime_error("Cannot open " + dataName.string() + " for reading");
     }
+
     int size_x = 0;
     int size_y = 0;
     int size_z = 0;
@@ -58,6 +61,7 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
     file_bin.read(reinterpret_cast<char*>(&size_z), sizeof(size_z));
     if (!file_bin)
         throw std::runtime_error("Truncated recovery field header: " + dataName.string());
+
     const Vector3I sizes = field.sizes();
     if (field.nd() <= 0 || size_x != sizes.x() || size_y != sizes.y() || size_z != sizes.z())
         throw std::runtime_error("Recovery field dimensions do not match: " + dataName.string());
@@ -74,6 +78,7 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
     for (int64_t i = 0; i < data3d.size; ++i)
         if (!std::isfinite(data3d[i]))
             throw std::runtime_error("Non-finite recovery field value: " + dataName.string());
+
     std::copy_n(data3d.get(), data3d.size, field.data().data());
     file_bin.close();
 }

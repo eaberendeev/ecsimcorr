@@ -368,12 +368,13 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                        double kick_dt, std::span<const AxisFlow> flows, const FieldBoundaryConditions& boundaries,
                        const PathPolicy& walls, Field3d& current) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
+
     const Domain& domain = particles.get_domain();
     const Vector3I size = domain.size();
     const double qm = particles.charge() / particles.mass();
     const double qw = particles.charge() * particles.mpw();
     const double impulse = E ? kick_dt * qm : 0;
-    std::vector<std::vector<Particle>> moves(omp_get_max_threads());
+    std::vector<std::vector<Particle>> moved_particles(omp_get_max_threads());
     std::vector<SpeciesStepState> losses(walls.active() ? omp_get_max_threads() : 0);
     int64_t count = 0;
     bool valid = true;
@@ -425,7 +426,7 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
 
                 // Particles that left the bucket cell, possibly through a periodic seam.
                 const int cell = domain.sind(i, j, k);
-                std::vector<Particle>& outbox = moves[omp_get_thread_num()];
+                std::vector<Particle>& outbox = moved_particles[omp_get_thread_num()];
                 for (int n = std::ssize(bucket) - 1; n >= 0; --n) {
                     Particle& p = bucket[n];
                     if (!domain.contains(p.coord))
@@ -439,9 +440,11 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                     }
                 }
             }
-    particles.insert_particles(moves);
+
+    particles.insert_particles(moved_particles);
     for (const SpeciesStepState& loss : losses) particles.step_state.merge_from(loss);
     timer.flat.m = sizeof(Particle) * count;
+
     return valid;
 }
 

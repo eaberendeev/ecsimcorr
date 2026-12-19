@@ -67,15 +67,16 @@ void recovery_replaces_checkpoint_and_preserves_previous_on_failure(const fs::pa
     first_field.data().setConstant(1.0);
     write_recovery(first_field, first_field, initial_species, 1, std::nullopt);
     check::require(fs::exists("Recovery/Particles/Stale.backup"), "initial checkpoint wrote stale species");
-    check::require(!fs::exists("Recovery.tmp") && !fs::exists("Recovery.old"), "swap leaves no temporary directories");
+    check::require(!fs::exists(".Recovery_new") && !fs::exists(".Recovery_old"),
+                   "swap leaves no temporary directories");
 
     Field3d second_field(field.sizes(), field.nd());
     second_field.data().setConstant(2.0);
-    fs::create_directories("Recovery.tmp");
-    std::ofstream("Recovery.tmp/abandoned.txt") << "interrupted";
+    fs::create_directories(".Recovery_new");
+    std::ofstream(".Recovery_new/abandoned.txt") << "interrupted";
     write_recovery(second_field, second_field, species, 2, std::nullopt);
     check::require(!fs::exists("Recovery/Particles/Stale.backup"), "old checkpoint files must be removed after swap");
-    check::require(!fs::exists("Recovery.tmp") && !fs::exists("Recovery.old"),
+    check::require(!fs::exists(".Recovery_new") && !fs::exists(".Recovery_old"),
                    "second swap cleans both staging and previous directories");
     const nlohmann::json second_manifest = nlohmann::json::parse(std::ifstream("Recovery/checkpoint.json"));
     check::equal(second_manifest.at("step").get<int>(), 2, "replaced checkpoint step");
@@ -93,7 +94,7 @@ void recovery_replaces_checkpoint_and_preserves_previous_on_failure(const fs::pa
         failed = std::string(error.what()).find("Electrons.backup") != std::string::npos;
     }
     check::require(failed, "failed recovery write must identify the failing file");
-    check::require(!fs::exists("Recovery.tmp") && !fs::exists("Recovery.old"),
+    check::require(!fs::exists(".Recovery_new") && !fs::exists(".Recovery_old"),
                    "failed recovery cleans up staging directory");
     const nlohmann::json preserved_manifest = nlohmann::json::parse(std::ifstream("Recovery/checkpoint.json"));
     check::equal(preserved_manifest.at("step").get<int>(), 2, "failed write must preserve previous checkpoint step");

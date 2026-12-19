@@ -30,10 +30,8 @@ void validate_boundaries(const Domain& domain, const BoundaryConditionHandler& b
     constexpr Face low[] = {Face::XMIN, Face::YMIN, Face::ZMIN};
     constexpr Face high[] = {Face::XMAX, Face::YMAX, Face::ZMAX};
     for (int axis = 0; axis < 3; ++axis) {
-        const bool periodic = boundaries.is_periodic(axis);
-        if (periodic && (open.clips(low[axis]) || open.clips(high[axis])))
-            throw std::invalid_argument("symplectic cannot combine periodic and open boundaries on one axis");
-        if (!periodic && !(domain.geom.use_cylinder && axis < 2) && !(open.clips(low[axis]) && open.clips(high[axis])))
+        if (!boundaries.is_periodic(axis) && !(domain.geom.use_cylinder && axis < 2) &&
+            !(open.clips(low[axis]) && open.clips(high[axis])))
             throw std::invalid_argument("symplectic requires each box axis to be periodic or open at both ends");
     }
 }
