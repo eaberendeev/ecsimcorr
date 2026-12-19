@@ -10,13 +10,18 @@ from validate_physics import component_errors, execute, state_arrays, validate_r
 
 
 def fixed_state(values, mass, system):
-    """Project onto the prescribed Yee guide of hybrid_mirror.mirror."""
+    """Project onto the prescribed quadratic Yee guide of hybrid_mirror.mirror."""
     def sample(function, position, axis, offset):
         cell = position / system["D" + axis.lower()] - offset
-        left = math.floor(cell)
+        center = math.floor(cell + 0.5)
+        d = cell - center
         phase = math.tau / system["NumCells" + axis]
-        return ((1 - (cell - left)) * function(phase * (left + offset))
-                + (cell - left) * function(phase * (left + offset + 1)))
+        w0 = 0.5 * (0.5 - d) ** 2
+        w1 = 0.75 - d * d
+        w2 = 0.5 * (0.5 + d) ** 2
+        return (w0 * function(phase * (center - 1 + offset))
+                + w1 * function(phase * (center + offset))
+                + w2 * function(phase * (center + 1 + offset)))
 
     result = []
     for i in range(0, len(values), 6):

@@ -12,7 +12,7 @@
 #include "diagnostics/Diagnostic.h"
 #include "raw_gather_reference.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
-#include "simulation/ecsim_corr/drift_coupling.h"
+#include "simulation/ecsim_corr/drift_response.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
 #include "test_support.h"
 
@@ -356,15 +356,20 @@ void drift_balance(bool nonuniform) {
     ParticlesArray& electrons = *corr.species.at("Electrons");
     electrons.add_particle(Particle({2, 3, 19.99}, {0.1, 0.2, 0.1}));
     const int64_t count = electrons.get_total_num_of_particles();
-    // Independent scalar interpolation of Bz on x-shifted Yee faces.
+    // Independent scalar quadratic (S2) interpolation of Bz on x-shifted Yee faces.
     const auto perpendicular = [&](bool moment) {
         double sum = 0;
         for (int cell = 0; cell < electrons.size(); ++cell)
             for (const Particle& p : electrons(cell)) {
-                const double x = p.coord.x() / 10 - 0.5;
-                const double left = std::floor(x);
+                const double u = p.coord.x() / 10 - 0.5;
+                const int center = static_cast<int>(std::floor(u + 0.5));
+                const double d = u - center;
                 const double phase = std::acos(-1.) / 4;
-                const double wave = std::lerp(std::cos((left + 0.5) * phase), std::cos((left + 1.5) * phase), x - left);
+                const double w0 = 0.5 * (0.5 - d) * (0.5 - d);
+                const double w1 = 0.75 - d * d;
+                const double w2 = 0.5 * (0.5 + d) * (0.5 + d);
+                const double wave = w0 * std::cos((center - 0.5) * phase) + w1 * std::cos((center + 0.5) * phase) +
+                                    w2 * std::cos((center + 1.5) * phase);
                 const double strength = nonuniform ? 50 + 5 * wave : 50;
                 sum += 0.5 * (p.velocity.x() * p.velocity.x() + p.velocity.y() * p.velocity.y()) /
                        (moment ? strength : 1.);
@@ -525,6 +530,66 @@ void hybrid_bounce() {
     for (double dt : {4., 2., 1., 0.5, 0.25}) measure_bounce(32, dt);
 }
 
+// At rest in a uniform guide the frozen matrix is the derivative of
+// the actual trajectory current. A nonuniform probe distinguishes the
+// transverse shapes even where several stencil nodes share a periodic owner.
+void hybrid_response() {
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Reduced", -2, 3, 0.7, 4),
+                                                                           check::species("Kinetic", 1, 7, 1.4, 4)})}};
+    for (int transverse : {1, 2, 6}) {
+        nlohmann::json config = settings(1);
+        config["NumCellsY"] = transverse;
+        config["NumCellsZ"] = transverse;
+        config["DriftKinetic"] = {"Reduced"};
+        config["ExternalFieldB"][0]["uniform_field"]["value"] = {0.6, -0.3, 0.7};
+        char program[] = "hybrid_response";
+        char* argv[] = {program};
+        std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+        SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+        corr.init();
+        ParticlesArray& reduced = *corr.species.at("Reduced");
+        ParticlesArray& kinetic = *corr.species.at("Kinetic");
+        const Domain& domain = corr.domain;
+        const double dt = 2;
+        const double width = 10. * transverse;
+        for (const Vector3R& point : {Vector3R(0.1, 0.4, 0.7), Vector3R(79.9, width - 0.1, width - 0.6),
+                                      Vector3R(15.7, 6.3, 2.8), Vector3R(48.2, 3.6, width - 1.3)}) {
+            reduced.add_particle(Particle(point, {}));
+            kinetic.add_particle(Particle(point + Vector3R(0.01, 0.05, 0.03), {}));
+        }
+        EcsimFieldSystem& system = corr.field_system;
+        const corr_drift::Guide guide(domain, corr.bc_handler, corr.fieldBInit);
+        std::map<std::string, corr_drift::Paths> paths;
+        corr_drift::Paths& path = paths["Reduced"];
+        corr_drift::assemble_response(system, corr.species, paths, domain, guide, dt);
+        Field3d probe(system.unknowns());
+        for (int i = 0; i < system.unknowns(); ++i) probe[i] = std::sin(1.7 * i) + 0.4 * std::cos(2.8 * i);
+        const auto current = [&](double scale) {
+            Field3d field(domain.size(), 3);
+            system.prolong(probe, field);
+            field *= scale;
+            corr_drift::deposit_paths(reduced, guide, field, dt, corr.bc_handler.path_policy(reduced, domain), nullptr,
+                                      path, true);
+            Field3d total(domain.size(), 3);
+            total.setZero();
+            trial_push_and_deposit<SHAPE_CH>(kinetic, field, corr.fieldBInit, dt, total,
+                                             corr.bc_handler.path_policy(kinetic, domain));
+            total *= 0.5;
+            total += reduced.currentOnGrid;
+            corr.bc_handler.apply_to_fields(total, FieldType::CURRENT, domain);
+            return system.restrict(total);
+        };
+        // Centered difference balances O(eps^2) and roundoff/eps.
+        constexpr double eps = 1e-5;
+        const Field3d plus = current(eps);
+        const Field3d minus = current(-eps);
+        const Field reference = dt / (4 * eps) * (plus.data() - minus.data());
+        const Field actual = system.L * probe.data();
+        check::require(reference.norm() > 0.01, "nonzero response");
+        check::near((actual - reference).norm() / reference.norm(), 0, 1e-7, "hybrid current derivative");
+    }
+}
+
 void hybrid_step() {
     nlohmann::json config = settings(1);
     config["DriftKinetic"] = {"Electrons"};
@@ -547,7 +612,39 @@ void hybrid_step() {
         corr.prepare_step(step);
         corr.make_step(step);
         const Particle& p = single_marker(electrons);
-        const Vector3R b = raw_gather_reference::interpolateB_linear(corr.fieldBInit + corr.fieldBn, p.coord / 10.);
+        // Independent scalar quadratic B-spline gather on periodic Yee faces.
+        const auto sample_b_s2 = [&](const Field3d& field, const Vector3R& pos) {
+            const Vector3R r = pos / 10.;
+            const int n[3] = {8, 2, 2};
+            Vector3R result(0, 0, 0);
+            for (int c = 0; c < 3; ++c) {
+                int idx[3][3];
+                double w[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    const double u = r[a] - (a == c ? 0.0 : 0.5);
+                    const int center = static_cast<int>(std::floor(u + 0.5));
+                    const double d = u - center;
+                    w[a][0] = 0.5 * (0.5 - d) * (0.5 - d);
+                    w[a][1] = 0.75 - d * d;
+                    w[a][2] = 0.5 * (0.5 + d) * (0.5 + d);
+                    for (int m = 0; m < 3; ++m) {
+                        int wrapped = (center - 1 + m) % n[a];
+                        if (wrapped < 0)
+                            wrapped += n[a];
+                        idx[a][m] = wrapped + GHOST_CELLS;
+                    }
+                }
+                double sum = 0;
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        for (int k = 0; k < 3; ++k)
+                            sum += w[0][i] * w[1][j] * w[2][k] * field(idx[0][i], idx[1][j], idx[2][k], c);
+                result[c] = sum;
+            }
+            return result;
+        };
+        const Field3d total_b = corr.fieldBInit + corr.fieldBn;
+        const Vector3R b = sample_b_s2(total_b, p.coord);
         const Vector3R perp = p.velocity - p.velocity.dot(b) * b / b.squaredNorm();
         check::near(0.5 * perp.squaredNorm() / b.norm(), mu, 1e-14, "mu in accepted total field");
         Diagnostics values(corr.species);
@@ -569,9 +666,8 @@ void hybrid_step() {
         check::vector(single_marker(ions).coord, start + Vector3R(0.02, 0, 0) + rotated, bound + 1e-13,
                       "ion half paths");
 
-        // Subtract a scalar reference path. At B^0 parallel to z, the
-        // remaining x/y currents are backward differences of Mz. The
-        // x-shifted support crosses the periodic seam.
+        // Subtract a scalar reference path. The remaining current is curl_B M
+        // of the endpoint-averaged quadratic dipole density with betatron_direction.
         ParticlesArray reference(electron, corr.domain);
         reference.add_particle(Particle(start, (p.coord - start) / 2.));
         Field3d free(corr.domain.size(), 3);
@@ -580,10 +676,27 @@ void hybrid_step() {
                                                                 corr.bc_handler.path_policy(reference, corr.domain));
         corr.bc_handler.apply_to_fields(free, FieldType::CURRENT, corr.domain);
         const Field3d curl = electrons.currentOnGrid - free;
-        const Vector3R middle = (p.coord + start) / 20.;
-        const auto weight = [](double x, int n) { return std::max(0., 1. - std::abs(std::remainder(x, double(n)))); };
-        const auto mz = [&](int i, int j, int k) {
-            return -mu * weight(middle.x() - i - 0.5, 8) * weight(middle.y() - j - 0.5, 2) * weight(middle.z() - k, 2);
+        const Field3d trial_bend = corr.fieldBInit + (corr.fieldB - 2.0 * (corr.maxwell.curlE * corr.fieldEp));
+        const Vector3R dir0 =
+            corr_drift::betatron_direction(sample_b_s2(corr.fieldBInit, start), sample_b_s2(trial_bend, start));
+        const Vector3R dir1 =
+            corr_drift::betatron_direction(sample_b_s2(corr.fieldBInit, p.coord), sample_b_s2(trial_bend, p.coord));
+        const auto s2_periodic = [](double u, int index, int period) {
+            double total = 0;
+            for (int shift = -1; shift <= 1; ++shift) total += Shape2(u - (index + shift * period));
+            return total;
+        };
+        const auto moment_at = [&](int i, int j, int k, int c) {
+            const Vector3R r0 = start / 10.;
+            const Vector3R r1 = p.coord / 10.;
+            const double ox = c == 0 ? 0.0 : 0.5;
+            const double oy = c == 1 ? 0.0 : 0.5;
+            const double oz = c == 2 ? 0.0 : 0.5;
+            const double w0 =
+                s2_periodic(r0.x() - ox, i, 8) * s2_periodic(r0.y() - oy, j, 2) * s2_periodic(r0.z() - oz, k, 2);
+            const double w1 =
+                s2_periodic(r1.x() - ox, i, 8) * s2_periodic(r1.y() - oy, j, 2) * s2_periodic(r1.z() - oz, k, 2);
+            return -0.5 * mu * (dir0[c] * w0 + dir1[c] * w1);
         };
         double magnetic_work = 0;
         double field_work = 0;
@@ -593,11 +706,25 @@ void hybrid_step() {
                     const int x = i + GHOST_CELLS;
                     const int y = j + GHOST_CELLS;
                     const int z = k + GHOST_CELLS;
-                    check::near(curl(x, y, z, 0), (mz(i, j, k) - mz(i, j - 1, k)) / 10, 1e-14, "curl M x");
-                    check::near(curl(x, y, z, 1), (mz(i - 1, j, k) - mz(i, j, k)) / 10, 1e-14, "curl M y");
-                    check::near(curl(x, y, z, 2), 0, 1e-14, "curl M z");
-                    magnetic_work -= mz(i, j, k) * corr.fieldBn(x, y, z, 2);
-                    for (int d = 0; d < 3; ++d) field_work += curl(x, y, z, d) * corr.fieldEn(x, y, z, d);
+                    const int im = (i + 7) % 8;
+                    const int jm = (j + 1) % 2;
+                    const int km = (k + 1) % 2;
+                    check::near(curl(x, y, z, 0),
+                                (moment_at(i, j, k, 2) - moment_at(i, jm, k, 2)) / 10 -
+                                    (moment_at(i, j, k, 1) - moment_at(i, j, km, 1)) / 10,
+                                1e-14, "curl M x");
+                    check::near(curl(x, y, z, 1),
+                                (moment_at(i, j, k, 0) - moment_at(i, j, km, 0)) / 10 -
+                                    (moment_at(i, j, k, 2) - moment_at(im, j, k, 2)) / 10,
+                                1e-14, "curl M y");
+                    check::near(curl(x, y, z, 2),
+                                (moment_at(i, j, k, 1) - moment_at(im, j, k, 1)) / 10 -
+                                    (moment_at(i, j, k, 0) - moment_at(i, jm, k, 0)) / 10,
+                                1e-14, "curl M z");
+                    for (int d = 0; d < 3; ++d) {
+                        magnetic_work -= moment_at(i, j, k, d) * corr.fieldBn(x, y, z, d);
+                        field_work += curl(x, y, z, d) * corr.fieldEn(x, y, z, d);
+                    }
                 }
         check::require(std::abs(magnetic_work) > 1e-14, "nonzero magnetization work");
         check::near(field_work, magnetic_work, 1e-15, "dt E_mid curl M = -M delta B");
@@ -624,7 +751,154 @@ void invalid_drift_species() {
     }
 }
 
+void discrete_gradient_and_betatron() {
+    nlohmann::json config = settings(1);
+    config["NumCellsX"] = 6;
+    config["NumCellsY"] = 6;
+    config["NumCellsZ"] = 6;
+    config["Dx"] = 1.0;
+    config["Dy"] = 1.0;
+    config["Dz"] = 1.0;
+    config["DriftKinetic"] = {"Electrons"};
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1)})}};
+    char program[] = "discrete_grad";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    const Domain& domain = corr.domain;
+    const Vector3I size = domain.size();
+    Field3d b_start(size, 3);
+    Field3d b_end(size, 3);
+    Field3d e_mid(size, 3);
+    // Construct a genuinely 3D, non-uniform magnetic field and a large Faraday
+    // rotation dB = -dt curl_E E_mid with |dB_perp| ~ 0.3 |B|.
+    const double two_pi = 2.0 * std::acos(-1.0);
+    for (int i = 0; i < size.x(); ++i)
+        for (int j = 0; j < size.y(); ++j)
+            for (int k = 0; k < size.z(); ++k) {
+                const double x = (i - GHOST_CELLS) * two_pi / 6.0;
+                const double y = (j - GHOST_CELLS) * two_pi / 6.0;
+                const double z = (k - GHOST_CELLS) * two_pi / 6.0;
+                b_start(i, j, k, 0) = 0.25 * std::sin(y + z);
+                b_start(i, j, k, 1) = 0.2 * std::cos(x - z);
+                b_start(i, j, k, 2) = 1.0 + 0.15 * std::cos(x) + 0.1 * std::sin(y) + 0.12 * std::cos(z);
+                e_mid(i, j, k, 0) = 0.18 * std::sin(z) + 0.09 * std::cos(y);
+                e_mid(i, j, k, 1) = -0.15 * std::cos(x + z);
+                e_mid(i, j, k, 2) = 0.12 * std::sin(x - y);
+            }
+    const double dt = 2.0;
+    const Field3d delta_b = -dt * (corr.maxwell.curlE * e_mid);
+    b_end = b_start + delta_b;
+    const Field3d b_mid = 0.5 * (b_start + b_end);
+    const corr_drift::Guide guide(domain, corr.bc_handler, b_mid, &b_start, &b_end);
+    const Field3d zero_e(size, 3);
+    const Vector3R start(1.37, 2.81, 4.19);
+    const Vector3R start_r = guide.wrapped_cell_coordinate(start);
+    const corr_drift::MagneticPoint pt0 = guide.magnetic_point(start);
+    const corr_drift::StrengthPair p0 = guide.evaluate_pair(pt0);
+    // Test both large knot-crossing displacements and tiny displacements.
+    for (const Vector3R& dr : {Vector3R(0.63, -0.47, 0.58), Vector3R(1e-11, -3e-12, 2e-11), Vector3R(0.4, 0.0, 0.0)}) {
+        const corr_drift::Fields f = guide.sample_step(zero_e, start, dr, start_r, pt0, p0);
+        const corr_drift::StrengthPair p1 = guide.evaluate_pair(guide.magnetic_point(start + dr));
+        const double expected_spatial = 0.5 * (corr_drift::strength_difference(p0.start, p1.start) +
+                                               corr_drift::strength_difference(p0.end, p1.end));
+        check::near(f.grad_strength.dot(dr), expected_spatial, 1e-14, "Itoh-Abe discrete gradient identity");
+    }
+    // Verify exact betatron work under large transverse B rotation:
+    // dt <E_mid, curl_B M> = -<dB, M> = mu * delta_B_temporal to machine precision.
+    const Vector3R dr(0.42, -0.31, 0.27);
+    const Vector3R end = start + dr;
+    const corr_drift::StrengthPair p1 = guide.evaluate_pair(guide.magnetic_point(end));
+    const double mu = 0.7;
+    Field3d moment(size, 3);
+    moment.setZero();
+    corr_drift::deposit_moment(moment, guide.deposit_point(start),
+                               (-0.5 * mu) * corr_drift::betatron_direction(p0.start, p0.end));
+    corr_drift::deposit_moment(moment, guide.deposit_point(end),
+                               (-0.5 * mu) * corr_drift::betatron_direction(p1.start, p1.end));
+    corr.bc_handler.apply_to_fields(moment, FieldType::CURRENT, domain);
+    const Field3d curl_m = corr.maxwell.curlB * moment;
+    const IndexRange active = corr.bc_handler.active_range(domain.grid);
+    const double work_e = dt * dot_product_sum(e_mid, curl_m, active);
+    const double work_b = -dot_product_sum(delta_b, moment, active);
+    const double expected_temporal = mu * 0.5 * ((p0.end.norm() - p0.start.norm()) + (p1.end.norm() - p1.start.norm()));
+    check::require(std::abs(expected_temporal) > 1e-3, "nonzero betatron heating under rotation");
+    check::near(work_e, work_b, 1e-14, "periodic curl_B / curl_E adjointness under rotation");
+    check::near(work_b, expected_temporal, 1e-14, "exact betatron work to all orders in delta B");
+
+    // Near-aligned velocity and zero-mu encoding in finish_paths.
+    ParticlesArray& electrons = *corr.species.at("Electrons");
+    const Vector3R b_at = guide.magnetic(start).normalized();
+    const Vector3R tiny_perp = b_at.cross(Vector3R(1, 0, 0)).normalized();
+    electrons.add_particle(Particle(start, 0.3 * b_at + 1e-14 * tiny_perp));
+    electrons.add_particle(Particle(start, 0.2 * b_at));
+    corr_drift::Paths paths;
+    paths.first.assign(electrons.size() + 1, 0);
+    for (int c = 0; c < electrons.size(); ++c) paths.first[c + 1] = paths.first[c] + electrons(c).size();
+    paths.endpoints = {{start, 0.3, 0.05}, {start, 0.2, 0.0}};
+    const double b_strength = guide.magnetic(start).norm();
+    const double delta_k = 0.05 * b_strength - 0.5 * 1e-28;
+    corr_drift::finish_paths(electrons, paths, guide, delta_k);
+    int seen = 0;
+    for (int c = 0; c < electrons.size(); ++c)
+        for (const Particle& p : electrons(c)) {
+            if (seen == 0) {
+                check::near(p.velocity.dot(b_at), 0.3, 1e-13, "near-aligned finish_paths preserves parallel speed");
+                const Vector3R vp = p.velocity - p.velocity.dot(b_at) * b_at;
+                check::near(0.5 * vp.squaredNorm() / b_strength, 0.05, 1e-13, "near-aligned finish_paths preserves mu");
+            } else {
+                check::near(p.velocity.dot(b_at), 0.2, 1e-14, "zero-mu finish_paths preserves parallel speed");
+                const Vector3R vp = p.velocity - p.velocity.dot(b_at) * b_at;
+                check::near(vp.norm(), 0.0, 1e-15, "zero-mu finish_paths keeps zero perpendicular speed");
+            }
+            ++seen;
+        }
+    check::equal(seen, 2, "two finish_paths markers");
+}
+
+void mirror_second_reflection() {
+    // Previously failed at t=87.5 (second turn) due to mirror-force work defect.
+    nlohmann::json config = mirror_settings();
+    config["NumCellsX"] = 64;
+    config["NumCellsZ"] = 64;
+    config["Dx"] = 8.0 / 64.0;
+    config["Dz"] = 8.0 / 64.0;
+    config["Dt"] = 0.5;
+    config["DriftKinetic"] = true;
+    const nlohmann::json particles = {
+        {"particles", nlohmann::json::array({check::species("Minus", -1), check::species("Plus", 1)})}};
+    char program[] = "mirror_64";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    for (const Species::value_type& entry : corr.species)
+        entry.second->add_particle(Particle({4, 3, 0}, {0.2, 0, 0.05}));
+    const ParticlesArray& sp = *corr.species.at("Minus");
+    const double k = std::acos(-1.) / 4;
+    const double mu = 0.2 * 0.2 / (2 * 80);
+    const double period = 4 * std::comp_ellint_1(0.05 / (2 * std::sqrt(mu * 20))) / (k * std::sqrt(mu * 20));
+    double previous = 0;
+    double crossing = 0;
+    for (int step = 1; step <= 256; ++step) {
+        corr.prepare_step(step);
+        corr.make_step(step);
+        const Particle& p = single_marker(sp);
+        check::near(p.velocity.squaredNorm(), 0.0425, 1e-12, "64-cell mirror energy across both reflections");
+        const double z = std::remainder(p.coord.z(), 8.);
+        if (previous < 0 && z >= 0)
+            crossing = 0.5 * (step - 1 - previous / (z - previous));
+        previous = z;
+    }
+    check::near(crossing, period, period * std::pow(k * (8.0 / 64.0), 2), "64-cell full mirror bounce period");
+}
+
 void scenarios() {
+    check::scenario("Itoh-Abe discrete gradient, betatron rotation work and near-aligned axis",
+                    discrete_gradient_and_betatron);
+    check::scenario("64-cell mirror full bounce across both reflections", mirror_second_reflection);
+    check::scenario("Hybrid current derivative", hybrid_response);
     check::scenario("Nonlinear grad B on Yee faces", nonlinear_gradient);
     check::scenario("Hybrid mirror loss cone", hybrid_loss_cone);
     check::scenario("Hybrid Boris and guiding centers with magnetization", hybrid_step);

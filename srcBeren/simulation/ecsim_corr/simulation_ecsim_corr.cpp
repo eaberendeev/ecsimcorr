@@ -6,6 +6,7 @@
 
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -15,6 +16,7 @@
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/EnergyMeasurements.h"
 #include "drift_coupling.h"
+#include "drift_response.h"
 #include "fields/Coil.h"
 #include "fields/Damping.h"
 #include "fields/solverSLE.h"
@@ -62,8 +64,11 @@ void SimulationEcsimCorr::init_fields() {
     }
     fieldJe.resize(domain.size(), 3);
     fieldJe.setZero();
-    if (magnetic_feedback_)
+    if (magnetic_feedback_) {
         magnetization_.resize(domain.size(), 3);
+        trial_B_mid_.resize(domain.size(), 3);
+        trial_B_end_.resize(domain.size(), 3);
+    }
     if (magnetic_feedback_ || (!drift_kinetic_ && corrector_passes_ > 0))
         trial_current_.resize(domain.size(), 3);
 }
@@ -153,7 +158,30 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
         return;
     Field3d solution(field_system.unknowns());
     solution.setZero();
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
+    double err;
+    if (drift_kinetic_) {
+        // Hall response is skew. Check the actual residual after each preconditioned solve.
+        gmres solver;
+        solver.set_restart(std::min<int>(64, A.rows()));
+        solver.setMaxIterations(SLE_SOLVER_MAX_ITERATIONS);
+        solver.setTolerance(0.01 * SLE_SOLVER_TOLERANCE);
+        solver.compute(A);
+        Field residual = rhs.data();
+        for (int refinement = 0; refinement < 3; ++refinement) {
+            solution.data() += solver.solve(residual);
+            residual = rhs.data() - A * solution.data();
+            err = residual.norm() / rhs.norm();
+            if (err <= SLE_SOLVER_TOLERANCE)
+                break;
+        }
+        if (!(err <= SLE_SOLVER_TOLERANCE)) {
+            std::ostringstream message;
+            message << "drift response solve failed, relative residual " << err;
+            throw std::runtime_error(message.str());
+        }
+    } else {
+        err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
+    }
     LOG_STEP("  corrector pass: |(I-M)(E_mid-E')|=" << rhs.norm() << " solver error=" << err << "\n");
     Field3d correction(domain.size(), 3);
     field_system.prolong(solution, correction);
@@ -283,15 +311,16 @@ void SimulationEcsimCorr::advance_magnetic_field() {
     bc_handler.apply_to_fields(fieldBn, FieldType::MAGNETIC, domain);
 }
 
-// The ECSIM response preconditions the field iteration. Each residual
-// uses the actual paths of both populations at the same trial field.
+// The ECSIM/drift response preconditions the field iteration. Each residual
+// uses the actual paths of both populations at the same trial electric field
+// and the Faraday-consistent trial magnetic field B' = B^n - dt curl_E E'.
 void SimulationEcsimCorr::advance_guiding_centers() {
     RECORD_TIMER;
     if (magnetic_feedback_)
         fieldBFull = fieldBInit + fieldB;
     else
         fieldBFull = fieldBInit;
-    const corr_drift::Guide guide(domain, bc_handler, fieldBFull);
+    const corr_drift::Guide start_guide(domain, bc_handler, fieldBFull);
     SecondHalfStepResults kinetic;
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
         ParticlesArray& sp = entry.second.get();
@@ -304,18 +333,32 @@ void SimulationEcsimCorr::advance_guiding_centers() {
         sp.update_cells(domain);
         kinetic.try_emplace(entry.first);
     }
-    assembleLmat2(dt_);
+    corr_drift::assemble_response(field_system, species, drift_paths_, domain, start_guide, dt_);
     const Operator& matrix = field_system.predictor_matrix();
-    fieldEp = fieldE;
+    // Evaluate the intercept J(0) with the external field. E^n remains in the Maxwell RHS.
+    fieldEp.setZero();
     for (int pass = -1;; ++pass) {
         const bool commit = pass == corrector_passes_;
         const Field3d electric = fieldEp + fieldE_external;
+        const bool update_magnetic = magnetic_feedback_ && pass >= 0;
+        if (update_magnetic) {
+            // Faraday update at the trial midpoint electric field E':
+            // B'_end = B^n - dt curl_E E', B'_mid = (B^n + B'_end)/2.
+            trial_B_end_ = fieldB - dt_ * (maxwell.curlE * fieldEp);
+            bc_handler.apply_to_fields(trial_B_end_, FieldType::MAGNETIC, domain);
+            trial_B_mid_ = fieldBInit + 0.5 * (fieldB + trial_B_end_);
+            trial_B_end_ += fieldBInit;
+        }
+        const Field3d& pass_B_mid = update_magnetic ? trial_B_mid_ : fieldBFull;
+        const corr_drift::Guide pass_guide =
+            update_magnetic ? corr_drift::Guide(domain, bc_handler, trial_B_mid_, &fieldBFull, &trial_B_end_)
+                            : start_guide;
         fieldJe.setZero();
         for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
             ParticlesArray& sp = entry.second.get();
             const auto path = drift_paths_.find(entry.first);
             if (path != drift_paths_.end()) {
-                corr_drift::deposit_paths(sp, guide, electric, dt_, bc_handler.path_policy(sp, domain),
+                corr_drift::deposit_paths(sp, pass_guide, electric, dt_, bc_handler.path_policy(sp, domain),
                                           magnetic_feedback_ ? &magnetization_ : nullptr, path->second, pass == -1);
                 bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
                 if (magnetic_feedback_) {
@@ -329,11 +372,11 @@ void SimulationEcsimCorr::advance_guiding_centers() {
                 Field3d& current = commit ? sp.currentOnGrid : trial_current_;
                 if (commit) {
                     SpeciesSecondHalfStep& result = kinetic.at(entry.first);
-                    fused_push_and_deposit<SHAPE_CH>(sp, electric, fieldBFull, dt_, current, result.predictor_power,
+                    fused_push_and_deposit<SHAPE_CH>(sp, electric, pass_B_mid, dt_, current, result.predictor_power,
                                                      bc_handler.path_policy(sp, domain, &result.boundary_events));
                 } else {
                     current = sp.currentOnGrid;
-                    trial_push_and_deposit<SHAPE_CH>(sp, electric, fieldBFull, dt_, current,
+                    trial_push_and_deposit<SHAPE_CH>(sp, electric, pass_B_mid, dt_, current,
                                                      bc_handler.path_policy(sp, domain));
                 }
                 current *= 0.5;

@@ -1,10 +1,14 @@
 # Experimental guiding centers in ECSIM-Corr
 
-**Experimental configuration only.** A single corrector pass can amplify
-even a spatially uniform transverse perturbation. See the [large-step
-checks](#large-steps-and-the-single-corrector-pass) before using this input.
-A cold parallel population or a single reflected particle can exhaust
-the energy available for correction. Extra passes do not guarantee stability.
+**Experimental configuration only.** In array mode, a single corrector pass
+(`CorrectorPasses = 1`) uses a linearized drift-kinetic/Boris response matrix,
+Faraday-centered trial magnetic fields, endpoint-averaged quadratic
+magnetization and a symmetric Itoh-Abe discrete gradient for the mirror force.
+It omits electron polarization drift and terms proportional to $\partial_t \mathbf{b}$;
+restrict use to frequencies well below the electron gyrofrequency, weak
+perturbations and negligible electron polarization relative to ions.
+The global parallel velocity rescaling still requires finite parallel kinetic
+energy whenever an electric work defect remains.
 
 Set these entries in system_config.json for a collisionless periodic box without damping.
 
@@ -61,52 +65,101 @@ at the midpoint in position and u.
     dR/dt = (u B* + F cross b/q) / (b dot B*)
     du/dt = F dot B* / (m b dot B*)
 
-This retains electric, grad-B and curvature drift. A fixed-point iteration
-solves only the slow motion. Failure to converge or a singular effective
-field stops the step. The drift-Lorentz experiment at 6e881204 keeps a
-rotating velocity and adjusts the split path and sampled mirror fraction.
+This retains electric, grad-B and curvature drift. A fixed-point Picard
+iteration solves the midpoint system and falls back to damped 4×4
+finite-difference Newton if Picard stalls. Failure to converge or a singular
+effective field stops the step. The drift-Lorentz experiment at 6e881204 keeps
+a rotating velocity and adjusts the split path and sampled mirror fraction.
 
 ## Field coupling
 
-SimulationEcsimCorr::advance_guiding_centers uses linear Yee gathers of
-edge E and face B. Centered differences across one cell give grad |B| and
-curl b. A single straight Esirkepov path joins the endpoints, with periodic
-folding. Starting at E^n, one plus CorrectorPasses trial currents refine
-the midpoint electric field. The ordinary ECSIM matrix at the guiding-center
-start positions and kinetic half-step positions is an approximate Jacobian.
-Its Boris point current is discarded. Each refinement evaluates both trial
-currents from the same field without committing the particle updates.
+SimulationEcsimCorr::advance_guiding_centers uses $C^1$ quadratic B-spline
+($S_2$) Yee-face gathers for $\mathbf{B}$. Exact analytical $S_2$ derivatives
+give $\nabla \times \mathbf{b}$ without finite-difference steps. For the mirror
+force along a displacement $\Delta \mathbf{R} = \mathbf{R}^{n+1} - \mathbf{R}^n$,
+`corr_drift::Guide::sample_step` builds a symmetric Itoh-Abe discrete gradient
+$\mathbf{G}_B$ from cancellation-free piecewise-quadratic secants along each
+coordinate axis:
 
-In array mode both pushers use the lagged B_external + B^n throughout
-the field passes. The accepted Maxwell solve advances the perturbation.
-The final guiding-center energy and velocity use B_external + B^{n+1}.
-This is a time-lagged approximation for slowly varying magnetic fields.
-It omits polarization and terms involving the time derivative of b.
-Restrict this approximation to frequencies well below the electron gyrofrequency,
-weak perturbations and negligible electron polarization relative to the ion
-response. The lagged magnetic direction retains only the linear part of
-the change in field strength. At fixed position the missing term starts at
-|delta B_perp|²/(2|B|), which can affect the parallel work correction.
-Use a curl-free imposed electric field with a static imposed magnetic field.
+    G_B dot (R^{n+1} - R^n) = delta|B|_spatial
+    delta|B|_spatial = 1/2 [ (|B^n(R^{n+1})| - |B^n(R^n)|)
+                           + (|B'_{end}(R^{n+1})| - |B'_{end}(R^n)|) ].
+
+This satisfies the discrete chain rule to machine precision with zero
+cross-axis leakage and a $C^0$ continuous limit as any displacement component
+vanishes, eliminating turning-point mirror energy defects. A single straight
+Esirkepov path joins the guiding-center endpoints, with periodic folding. Both
+pushers gather each E component with linear weights along the edge and
+quadratic weights transverse to it. These are the infinitesimal transport
+current weights. Finite path deposition still integrates the path, so the
+midpoint gather is only approximately adjoint.
+
+For h = dt/2, freeze B and the support at the initial guiding center or
+the kinetic half-step position. In the units above let w = mpw, e be
+a Cartesian basis vector and t = h q B/m. The corresponding column of
+the local response h dJ/dE in corr_drift::response_column is
+
+    guiding center     w h q [e cross B + (t dot e) B] / |B|²
+    full orbit         w h² q² [e + e cross t + (t dot e) t] / [m (1 + |t|²)].
+
+The first follows by differentiating the uniform-guide drift and midpoint
+parallel impulse above. The second follows by solving the Boris midpoint
+equation. With G the edge gather, sum G^T (h dJ/dE) G into L. This
+approximation omits changes of support, guide gradients, curvature and
+the magnetization derivative. Trial currents include the actual paths
+and, in array mode, curl M.
+
+Start the predictor with zero trial self-field to evaluate the intercept
+J(0), including imposed E. The Maxwell right side still includes E^n.
+One predictor and CorrectorPasses refinements use the same I−M+L.
+GMRES handles the skew Hall response. Up to three residual solves check
+the unpreconditioned linear tolerance without any additional orbit passes.
+Only the final path evaluation commits particles.
+
+In array mode, after the initial $J(0)$ intercept pass (`pass = -1`), every
+trial and commit pass updates the magnetic field from the trial midpoint
+electric field via Faraday's law:
+
+    B'_{end} = B^n - dt curl_E E'
+    B'_{mid} = B_external + 1/2 (B^n + B'_{end}).
+
+Both pushers evaluate orbits in the time-centered field $\mathbf{B}'_{\text{mid}}$,
+while start-of-step guiding-center projection ($u, \mu$) always uses
+$\mathbf{B}_{\text{external}} + \mathbf{B}^n$ to match the accepted frame of the
+previous step. Using a lagged $\mathbf{B}^n$ instead of $\mathbf{B}'_{\text{mid}}$
+turns the $\nabla B$ and curvature drift currents into a high-$k$ anti-diffusive
+instability ($+\frac{1}{2}\beta_e \frac{\Delta t}{2} k^2 \mathbf{E}$ in
+Ampere's law) that drains parallel electron energy into Nyquist modes.
+The model still omits electron polarization drift and terms involving
+$\partial_t \mathbf{b}$. Restrict it to frequencies well below the electron
+gyrofrequency, weak perturbations and negligible electron polarization relative
+to the ion response. Use a curl-free imposed electric field with a static
+imposed magnetic field.
 
 ### Magnetization and work
 
-At each trial and final evaluation deposit the intrinsic magnetic dipoles
-at the path midpoint using the transpose of the linear face gather.
-This follows the negative dipole sign in Beren3D 42a909e5
-`YeeCoupling::deposit_magnetization`. That implementation averages two
-quadratic endpoint shapes and uses both field levels. Here the spatial
-midpoint and lagged unit direction are available before the field solve.
+At each trial and final evaluation deposit the intrinsic magnetic dipoles at
+both endpoints of the guiding-center step using the exact transpose of the
+quadratic ($S_2$) Yee-face gather and the exact betatron direction
+$\hat{\mathbf{b}} = (\mathbf{B}^n_{\text{full}} + \mathbf{B}'_{\text{end,full}}) / (|\mathbf{B}^n_{\text{full}}| + |\mathbf{B}'_{\text{end,full}}|)$:
 
-    M = -sum_p mpw mu b S_B
+    M = -1/2 sum_p mpw mu [ b_hat(R^n) S2_B(R^n) + b_hat(R^{n+1}) S2_B(R^{n+1}) ]
     J = J_path + curl_B M
     dt <E_mid, curl_B M> = dt <curl_E E_mid, M> = -<B^{n+1} - B^n, M>
+                         = sum_p mpw mu * 1/2 [ (|B^{n+1}(R^n)| - |B^n(R^n)|)
+                                              + (|B^{n+1}(R^{n+1})| - |B^n(R^{n+1})|) ].
 
-The last identity follows from periodic Yee adjointness and Faraday's law
-for the evolved fields. Fold M before taking its curl. The curl contributes
-zero discrete divergence. External electric work enters the particle
-balance separately through the total E in W. Adding another magnetic
-work term would count the induced electric work twice.
+This follows the negative dipole sign and endpoint quadratic averaging in
+Beren3D 42a909e5 `YeeCoupling::deposit_magnetization`. Because
+$\hat{\mathbf{b}} \cdot (\mathbf{B}_1 - \mathbf{B}_0) = |\mathbf{B}_1| - |\mathbf{B}_0|$
+identically to all orders in $\Delta \mathbf{B}$, the temporal betatron work
+and the spatial discrete-gradient work sum identically to
+$\mu (|\mathbf{B}^{n+1}(\mathbf{R}^{n+1})| - |\mathbf{B}^n(\mathbf{R}^n)|)$
+when $\mathbf{E}' = \mathbf{E}_{\text{mid}}$ (zero $O(|\Delta \mathbf{B}_\perp|^2/(2|B|))$
+defect). Fold M before taking its curl. The curl contributes zero discrete
+divergence. External electric work enters the particle balance separately
+through the total E in W. Adding another magnetic work term would count the
+induced electric work twice.
 
 For each reduced species, use one copy of the periodic mesh and compute
 
@@ -114,10 +167,12 @@ For each reduced species, use one copy of the periodic mesh and compute
     delta K = sum_p mpw [m (u'² - u_n²)/2 + mu (B_end - B_start)]
     lambda² = 1 + (W - delta K) / sum_p mpw m u'²/2
 
-Here B in the energy is the local strength at each endpoint. Scaling only u' preserves mu.
-This work form accounts for the mirror defect of (14)–(16) with a different
-predictor and 3D current. The correction is global per species and becomes
-ill-conditioned for cold parallel motion. Nonpositive factors fail the step.
+Here B in the energy is the local quadratic strength at each endpoint. Scaling
+only u' preserves mu. Re-orthogonalizing the transverse axis with a relative
+guard preserves both u and mu even when $\mathbf{v}$ is nearly aligned with
+$\mathbf{b}$. The zero-parallel-energy defect guard scales with the species
+kinetic energy. This work form accounts for the remaining finite-path electric
+work defect while exact mirror and betatron balances keep $\lambda - 1$ small.
 
 ## Limits and checks
 
@@ -178,8 +233,8 @@ Bx = 20 sin(kx) sin(kz) and Bz = 100 + 20 cos(kx) cos(kz), k = pi/4.
 Interpolate their samples on x and z faces before projecting velocities.
 The transverse direction can change between implementations.
 
-Add `--fixed-reference /path/to/old/beren3d` to use an earlier build
-(e.g. 8bb72a57) for the serial prescribed-guide run. The hybrid runs
+Add `--fixed-reference /path/to/old/beren3d` to use a build with
+the same gather and predictor for the serial prescribed-guide run. The hybrid runs
 (ion mass 1836) always use the current build and compare every stored
 field and particle component, including the transverse encoding.
 The absolute tolerance of 1e-10 in normalized units allows for repeated
@@ -190,10 +245,9 @@ in time or accuracy over a full bounce.
 
 ## Large steps and the single corrector pass
 
-The hybrid path at 7b68f03d is unstable in the FMS cases below with
-`CorrectorPasses=1`. Reproduce the failure on the standard Beren wave grid
-with the first command. The second isolates the linear response. It checks
-agreement with the current algorithm, including its unstable modes.
+The first command checks the standing wave. The second compares the
+uniform response to an independent coupled implicit midpoint solution.
+For one pass it follows 20 steps at each of seven (B, dt) pairs.
 
 ```bash
 python3 tests/integration/hybrid_fms.py --binary _build_cpu/beren3d --field 0.2 --dt 50 --passes 1
@@ -210,6 +264,12 @@ Rescaling changes the parallel energy at second order in the perturbation.
 The ion velocity scale also differs from unity only at second order.
 
 Write each transverse vector as x − i y, so crossing with z acts as i.
+The current predictor uses D_e below in place of the old L_e. Thus G
+vanishes and the uniform linearized step is the midpoint map for
+dE/dt = i E/B − V and dV/dt = (E + i B V)/100. Its spectral radius is one.
+
+#### Historical control at a3724a3b
+
 Let h = dt/2, a = h B and V be the ion velocity at n. For trial field P
 the mean ion velocity from Boris is U = R (V + h P/100). The linear
 coefficients below include h from Ampere's law.
@@ -261,6 +321,34 @@ energy balance below 1e-8 and continuity below 1e-10. As a guard against
 unphysical growth in this small standing wave, peak electric energy must
 stay below the initial magnetic perturbation energy.
 
+With one corrector pass (`CorrectorPasses = 1`), the drift-kinetic response,
+Faraday-centered $\mathbf{B}'_{\text{mid}}$, endpoint-averaged quadratic
+magnetization and Itoh-Abe discrete gradient pass all seven 1D FMS cases:
+
+| B | dt | Completed / target | Frequency error | Peak E / wave B0 | Max energy balance |
+|---:|---:|---:|---:|---:|---:|
+| 0.2 | 50 | 614 / 614 | 0.875% | 0.0397 | 1.52e-15 |
+| 0.2 | 25 | 1228 / 1228 | 0.918% | 0.0581 | 6.69e-15 |
+| 0.2 | 10 | 3070 / 3070 | 0.913% | 0.0336 | 3.33e-15 |
+| 1 | 5 | 1340 / 1340 | 0.577% | 0.0144 | 3.65e-14 |
+| 1 | 10 | 670 / 670 | 0.577% | 0.0148 | 1.80e-13 |
+| 1 | 20 | 335 / 335 | 0.580% | 0.0143 | 1.73e-13 |
+| 2 | 5 | 680 / 680 | 0.557% | 0.0493 | 1.49e-12 |
+
+All seven cases keep charge continuity $L_\infty \le 2.2 \times 10^{-16}$.
+With the lagged $\mathbf{B}^n$ field before centering, the `B = 0.2` runs
+amplified the Nyquist $(E_y, B_z)$ mode through the lagged $\nabla B$ drift
+(`B = 0.2, dt = 25` stopped at step 990 with peak E / wave B0 = 25.7;
+`B = 0.2, dt = 10` stopped at step 1723 with peak E / wave B0 = 28.2;
+`B = 0.2, dt = 50` finished 614 steps with peak E / wave B0 = 0.420; and on
+`32 × 4 × 4` cells it stopped at step 182 after peak E exceeded the initial
+wave energy). Centering $\mathbf{B}'_{\text{mid}}$ eliminates that Nyquist
+instability; on `8 × 4 × 4` at `B = 0.2, dt = 50` the hybrid run stays 12×
+quieter in electric energy than the full-orbit control (`peak E / B0 = 0.30`
+versus `3.63`), limited by 3D parallel thermal particle noise at 64 ppc.
+
+#### Historical wave control at a3724a3b
+
 | B | dt | N | Last completed step / target | Outcome |
 |---:|---:|---:|---:|---|
 | 0.2 | 50 | 1 | 3 / 614 | Displacement reaches one cell |
@@ -287,34 +375,34 @@ first step. The uniform mode analysis above cannot explain every failure.
 
 ```bash
 ctest --test-dir _build_cpu -V -R '^corrector_passes$'
-OMP_NUM_THREADS=2 _build_cpu/tests/unit/corrector_passes --bounce-scan
-OMP_NUM_THREADS=2 _build_cpu/tests/unit/corrector_passes --bounce 64 0.5
+OMP_NUM_THREADS=4 _build_cpu/tests/unit/corrector_passes --bounce-scan
+OMP_NUM_THREADS=4 _build_cpu/tests/unit/corrector_passes --bounce 64 0.5
 ```
 
-The last command reproduces a failure. The dilute hybrid pair from the
-loss-cone test starts at z = 0 with electron u = 0.05. Measure the next
-upward crossing by linear interpolation across the periodic seam.
-The continuum period is 116.945. Runs to t = 128 on 32 × 2 × 32 cells
-with N = 1 give periods 118.115, 117.738, 117.605, 117.510 and 117.508
-at dt = 4, 2, 1, 0.5 and 0.25. At dt = 0.5 the 16-cell period is 122.776.
-On 64 cells the parallel correction fails at t = 87.5 near the second
-reflection (3T/4 = 87.709). At dt = 1 and 2 the periods are 116.635 and
-116.872. These data do not establish an order for the coupled scheme.
+All three commands pass. The dilute hybrid pair from the loss-cone test starts
+at z = 0 with electron u = 0.05. Measure the next upward crossing by linear
+interpolation across the periodic seam. The continuum period is 116.945. Runs
+to t = 128 on 32 × 2 × 32 cells with N = 1 give periods 118.086, 117.776,
+117.699, 117.680 and 117.675 at dt = 4, 2, 1, 0.5 and 0.25 (clean second-order
+convergence in dt). On 64 × 2 × 64 cells at dt = 0.5 the run now completes both
+reflections with period 117.141 (0.17% error, second-order spatial convergence
+relative to 32 cells).
 
 The smooth quadratic mirror isolates the orbit solver and checks the
 midpoint phase at every step. Halving dt from 4 to 0.25 reduces the
 relative frequency error from 1.30% to 0.00521%. The aligned nonlinear
 grad-B test uses xPIC ex9 geometry with an analytic guiding-center
-reference. Relative drift errors at 16, 32, 64 and 128 cells are 2.21%,
-0.567%, 0.141% and 0.0353%. The parallel acceleration check follows xPIC
+reference. Relative drift errors at 16, 32, 64 and 128 cells are 2.13%,
+0.549%, 0.136% and 0.0341%. The parallel acceleration check follows xPIC
 ex11 through reversal at t = 100 and verifies work up to t = 300.
 These prescribed-field tests exclude self-consistent field errors.
 
-### Isolating the second reflection
+### Historical note: isolating the second reflection (before discrete gradient)
 
-A scalar zero-density calculation reproduces the failure at t = 87.5
-without a Maxwell solve, corrector iterations or ion dynamics. On the axis
-let d = 8/N, k = pi/4 and interpolate the samples
+Before introducing the $C^1$ quadratic magnetic gather and symmetric Itoh-Abe
+discrete gradient, a scalar zero-density calculation reproduced the turning-point
+failure at t = 87.5 on 64 cells without a Maxwell solve, corrector iterations
+or ion dynamics. On the axis let d = 8/N, k = pi/4 and interpolate the samples
 B_j = 100 − 20 cos(k d/2) cos(k j d) linearly in z. The first cosine factor
 is the x interpolation between two Yee faces. Start with u = 0.05, z = 0
 and mu = 0.02/B(0). For step length dt iterate the first three equations
@@ -327,11 +415,11 @@ to the midpoint fixed point, then apply the scalar work correction.
     K_target = u²/2 − mu [B(z_new) − B(z)]
     u_new = sign(v) sqrt(2 K_target)
 
-At N = 64 and dt = 0.5 the step from t = 87 starts with z = −0.919037765
-and u = −0.001300265. The centered gradient is −10.35773 while the slope
-over the actual displacement is −10.53189. The particle has 8.45345e-7
-of parallel energy and needs 8.59541e-7 to reach the proposed endpoint.
-The target is −1.41961e-8. No real rescaling of the parallel velocity
-can pay this difference. This local work defect is independent of the
-uniform transverse instability. For the successful 32-cell runs this
-scalar calculation reproduces all five periods to the displayed precision.
+At N = 64 and dt = 0.5 the step from t = 87 started with z = −0.919037765
+and u = −0.001300265. The centered gradient was −10.35773 while the slope
+over the actual displacement was −10.53189. The particle had 8.45345e-7
+of parallel energy and needed 8.59541e-7 to reach the proposed endpoint,
+leaving a negative target −1.41961e-8. With the discrete gradient
+$\mathbf{G}_B \cdot \Delta \mathbf{R} = |\mathbf{B}(\mathbf{R}^{n+1})| - |\mathbf{B}(\mathbf{R}^n)|$,
+the mirror work defect vanishes identically at every step, eliminating the
+overshoot and enabling the 64-cell run above to pass.

@@ -9,26 +9,13 @@ from hybrid_fms import configuration
 from validate_physics import execute
 
 
-def response(field, dt, passes):
+def response(field, dt):
     # Represent a transverse vector by x - i y. Cross with z acts as +i.
-    # Each current response includes the half step h in Ampere's law.
-    h = dt / 2
-    a = field * h
-    boris = h**2 / (1 + 1j * a)
-    rotation = 1 / (1 - 1j * a / 100)
-    ion = h**2 * rotation / 100
-    drift = -1j * h / field
-    factor = (boris - drift) / (1 + boris + ion)
-
-    def advance(electric, velocity):
-        midpoint = (electric - h * rotation * velocity) / (1 + drift + ion)
-        trial = midpoint + factor**(passes + 1) * (electric - midpoint)
-        mean = rotation * (velocity + h * trial / 100)
-        return electric - 2 * (drift * trial + h * mean), 2 * mean - velocity
-
-    # Linearization about zero flow with finite parallel kinetic energies.
-    # Species energy rescalings differ from one at second order in amplitude.
-    return abs(factor), np.column_stack([advance(1, 0), advance(0, 1)])
+    # Uniform E cross B current and Lorentz ion motion give d(E,V)/dt.
+    # Solve their coupled midpoint system without using the predictor.
+    generator = np.array([[1j / field, -1], [1 / 100, 1j * field / 100]])
+    identity = np.eye(2)
+    return np.linalg.solve(identity - dt / 2 * generator, identity + dt / 2 * generator)
 
 
 def measure(binary, directory, field, dt, passes, steps):
@@ -59,19 +46,14 @@ def main():
     print(f"Results in {root}", flush=True)
     for field, dt in ((0.2, 2), (0.2, 5), (0.2, 10), (0.2, 50), (1., 5), (1., 10), (1., 20)):
         for passes in range(3):
-            factor, matrix = response(field, dt, passes)
+            matrix = response(field, dt)
             radius = max(abs(np.linalg.eigvals(matrix)))
-            steps = 1
-            if passes == 1:
-                if field == 1:
-                    steps = 20
-                elif dt == 50:
-                    steps = 3
+            steps = 20 if passes == 1 else 1
             directory = root / f"{field}-{dt}-{passes}"
             actual = measure(binary, directory, field, dt, passes, steps)
             expected = np.array([np.linalg.matrix_power(matrix, n)[0, 0] for n in range(1, steps + 1)])
             error = max(abs(actual - expected) / abs(expected))
-            print(f"B={field} dt={dt} passes={passes} iteration={factor:.6g} spectral_radius={radius:.7g} "
+            print(f"B={field} dt={dt} passes={passes} spectral_radius={radius:.7g} "
                   f"steps={steps} final_gain={abs(actual[-1]):.6g} max_relative_error={error:.3g}")
             # Seven significant probe digits plus finite-amplitude corrections.
             if not np.allclose(actual, expected, rtol=1e-5, atol=0):

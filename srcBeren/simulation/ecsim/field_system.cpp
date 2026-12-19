@@ -89,6 +89,7 @@ void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domai
     node_cells_.resize(domain.size());
     widen_buffer_.resize(domain.size());
 
+    transverse_ = ShapeType::Linear;
     cover_margin_ = min_cover_margin;
     // The first cover is not a frequent rebuild and keeps the minimal margin.
     covers_since_rebuild_ = frequent_rebuild_covers;
@@ -127,7 +128,7 @@ void widen_flags(const Array3D<int8_t>& flags, int radius, Array3D<int8_t>& buff
 }
 }   // namespace
 
-bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
+bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied, ShapeType transverse) {
     RECORD_TIMER;
     assert(occupied.size() == covered_cells_.size() && "one flag per storage cell");
     ++covers_since_rebuild_;
@@ -135,8 +136,9 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
     bool uncovered = false;
 #pragma omp parallel for schedule(static) reduction(|| : uncovered)
     for (int cell = 0; cell < cells; ++cell) uncovered = uncovered || (occupied(cell) && !covered_cells_(cell));
-    if (!uncovered)
+    if (!uncovered && transverse_ == transverse)
         return false;
+    transverse_ = transverse;
 
     timer::commonTimer timerCover("cover uncovered cells");
     // Margin: doubled after a rebuild that follows the previous one within
@@ -187,8 +189,12 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
 
 void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     RECORD_TIMER;
-    L = ecsim_response::response_pattern(domain_, periodic_, unknown_index, storage_index, active_rows, &IM);
-    response_layout = ecsim_response::response_layout(L, domain_, unknown_index, storage_index);
+    L = ecsim_response::response_pattern(domain_, periodic_, unknown_index, storage_index, active_rows, &IM,
+                                         transverse_);
+    if (transverse_ == ShapeType::Linear)
+        response_layout = ecsim_response::response_layout(L, domain_, unknown_index, storage_index);
+    else
+        response_layout = {};
 
     // Nonzero I-M entries by their positions in L: both rows are sorted, and the
     // columns of an I-M row are a subset of the columns of the L row.

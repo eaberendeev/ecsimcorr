@@ -36,11 +36,19 @@ constexpr int box_entries = 3 * box_extent * box_extent * box_extent;
 // Couplings of a row of component c1 as (dx, dy, dz, c2), in the order of a regular
 // row: unknowns follow storage order, which sorts nodes by x, y, z and then the
 // component.
-std::vector<std::array<int, 4>> ordered_couplings(int c1) {
+std::vector<std::array<int, 4>> ordered_couplings(int c1, ShapeType transverse = ShapeType::Linear) {
     std::vector<std::array<int, 4>> keys;
     for (int c2 = 0; c2 < 3; ++c2) {
         Vector3I lo, hi;
         coupling_box(c1, c2, lo, hi);
+        if (transverse == ShapeType::Quadratic) {
+            // At a common nearest node, support starts one node below it.
+            // Two edges along the component and three nodes across it.
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = a == c1 ? -1 : -2;
+                hi[a] = a == c2 ? 1 : 2;
+            }
+        }
         for (int dx = lo.x(); dx <= hi.x(); ++dx)
             for (int dy = lo.y(); dy <= hi.y(); ++dy)
                 for (int dz = lo.z(); dz <= hi.z(); ++dz) keys.push_back({dx, dy, dz, c2});
@@ -193,13 +201,13 @@ void pattern_row(int row, const Domain& domain, const std::array<bool, 3>& perio
 
 Operator response_pattern(const Domain& domain, const std::array<bool, 3>& periodic,
                           const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
-                          const std::vector<int8_t>& active_rows, const Operator* united_with) {
+                          const std::vector<int8_t>& active_rows, const Operator* united_with, ShapeType transverse) {
     RECORD_TIMER;
     constexpr int chunk_rows = 1024;
     const int n = std::ssize(storage_index);
     assert((active_rows.empty() || std::ssize(active_rows) == n) && "one flag per unknown");
-    const std::array<std::vector<std::array<int, 4>>, 3> couplings{ordered_couplings(0), ordered_couplings(1),
-                                                                   ordered_couplings(2)};
+    const std::array<std::vector<std::array<int, 4>>, 3> couplings{
+        ordered_couplings(0, transverse), ordered_couplings(1, transverse), ordered_couplings(2, transverse)};
 
     Operator pattern(n, n);
     const VectorView<int> starts(pattern.outerIndexPtr(), n + 1);

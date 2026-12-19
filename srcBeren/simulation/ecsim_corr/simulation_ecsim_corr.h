@@ -65,6 +65,8 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     bool magnetic_feedback_ = false;
     std::map<std::string, corr_drift::Paths> drift_paths_;
     Field3d magnetization_;
+    Field3d trial_B_mid_;
+    Field3d trial_B_end_;
     void advance_magnetic_field();
     void advance_guiding_centers();
     void advance_full_orbits();
