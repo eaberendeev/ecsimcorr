@@ -137,6 +137,8 @@ void read_particles_from_recovery(ParticlesArray& particles) {
         }
         remaining -= batch;
     }
+    if (file.peek() != std::ifstream::traits_type::eof())
+        throw std::runtime_error("Trailing data in recovery particles: " + filename.string());
     timer.flat.m = size;
 }
 

@@ -69,6 +69,8 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
     timer.flat.m = 3 * sizeof(int) + bytes;
     if (!file_bin)
         throw std::runtime_error("Truncated recovery field payload: " + dataName.string());
+    if (file_bin.peek() != std::ifstream::traits_type::eof())
+        throw std::runtime_error("Trailing data in recovery field: " + dataName.string());
     for (int64_t i = 0; i < data3d.size; ++i)
         if (!std::isfinite(data3d[i]))
             throw std::runtime_error("Non-finite recovery field value: " + dataName.string());
