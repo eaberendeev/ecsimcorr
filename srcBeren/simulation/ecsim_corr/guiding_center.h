@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 #include "core/vector3.h"
 
@@ -18,12 +19,27 @@ struct Orbit {
     double parallel;
 };
 
+// Particle order stays fixed between trial paths and the final work
+// correction. Reuse storage across steps, rebuilding offsets after rebinning.
+struct Endpoint {
+    Vector3R position;
+    double parallel;
+    double mu;
+};
+
+struct Paths {
+    std::vector<size_t> first;
+    std::vector<Endpoint> endpoints;
+    std::vector<double> parallel_energy;
+    std::vector<double> energy_change;
+};
+
 // Normalized c=1. mu is energy per unit field, not divided by mass.
 // Solve for the slow displacement and parallel speed at the same midpoint.
 template <typename Sample>
 Orbit push(const Vector3R& start, double parallel, double mu, double charge, double mass, double dt,
-           const Sample& sample) {
-    Orbit guess{{}, parallel};
+           const Sample& sample, const Orbit* initial_guess = nullptr) {
+    Orbit guess = initial_guess ? *initial_guess : Orbit{{}, parallel};
     for (int iteration = 0; iteration < 32; ++iteration) {
         const Fields f = sample(start + 0.5 * guess.displacement);
         const double strength = f.magnetic.norm();

@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "diagnostics/Diagnostic.h"
+#include "raw_gather_reference.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
 #include "simulation/ecsim_corr/guiding_center.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
@@ -264,7 +265,7 @@ void periodic_drift() {
 // The two divergence-free Fourier modes give Bz=100-20 cos(kz)
 // on x=4. Opposite charges on axis cancel the transport current.
 // The continuum bounce obeys the pendulum equation for k z.
-void grid_mirror() {
+nlohmann::json mirror_settings() {
     nlohmann::json config = settings(0);
     config["Dt"] = 1.;
     config["DriftKinetic"] = true;
@@ -276,6 +277,11 @@ void grid_mirror() {
         {"uniform_field":{"value":[0,0,100]}},
         {"cosine_field":{"amplitude":[-10,0,10],"mode":[1,0,1]}},
         {"cosine_field":{"amplitude":[10,0,10],"mode":[1,0,-1]}}])");
+    return config;
+}
+
+void grid_mirror() {
+    const nlohmann::json config = mirror_settings();
     const nlohmann::json particles = {
         {"particles", nlohmann::json::array({check::species("Minus", -1), check::species("Plus", 1)})}};
     char program[] = "grid_mirror";
@@ -371,7 +377,152 @@ void drift_balance(bool nonuniform) {
     }
 }
 
+const Particle& single_marker(const ParticlesArray& sp) {
+    check::equal(sp.get_total_num_of_particles(), int64_t(1), "one marker");
+    for (int cell = 0; cell < sp.size(); ++cell)
+        if (!sp(cell).empty())
+            return sp(cell).front();
+    throw std::runtime_error("marker lost");
+}
+
+void hybrid_loss_cone() {
+    // At Bmin=80, Bmax=120 and v_perp=0.2 the critical |u| is sqrt(0.02).
+    // The dilute pair keeps space-charge perturbations small, while the
+    // electron and ion currents still enter the common field solve.
+    for (double speed : {0.05, 0.17}) {
+        nlohmann::json config = mirror_settings();
+        config["DriftKinetic"] = {"Electrons"};
+        const nlohmann::json particles = {
+            {"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1e-8, 1),
+                                                 check::species("Ions", 1, 1836, 1e-8, 1)})}};
+        char program[] = "hybrid_mirror";
+        char* argv[] = {program};
+        std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+        SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+        corr.init();
+        ParticlesArray& electrons = *corr.species.at("Electrons");
+        electrons.add_particle(Particle({4, 3, 0}, {0.2, 0, speed}));
+        corr.species.at("Ions")->add_particle(Particle({4, 3, 0}, {0, 0, 0.001}));
+        bool classified = false;
+        for (int step = 1; step <= 45; ++step) {
+            corr.prepare_step(step);
+            corr.make_step(step);
+            const Particle& p = single_marker(electrons);
+            if (p.velocity.z() <= 0 || p.coord.z() >= 4) {
+                const bool trapped = speed * speed < 0.02;
+                check::require((p.velocity.z() <= 0) == trapped && (p.coord.z() < 4) == trapped, "mirror loss cone");
+                std::cout << "hybrid mirror u=" << speed << " step=" << step << " z=" << p.coord.z() << "\n";
+                classified = true;
+                break;
+            }
+        }
+        check::require(classified, "hybrid marker must reflect or reach the throat");
+    }
+}
+
+void hybrid_step() {
+    nlohmann::json config = settings(1);
+    config["DriftKinetic"] = {"Electrons"};
+    config["ExternalFieldB"][0]["uniform_field"]["value"] = {0, 0, 50};
+    const nlohmann::json electron = check::species("Electrons", -1, 1, 1, 1);
+    const nlohmann::json particles = {
+        {"particles", nlohmann::json::array({electron, check::species("Ions", 1, 1836, 1, 1)})}};
+    char program[] = "hybrid_step";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    ParticlesArray& electrons = *corr.species.at("Electrons");
+    ParticlesArray& ions = *corr.species.at("Ions");
+    const Vector3R start{0.25, 4, 6};
+    electrons.add_particle(Particle(start, {0.2, 0, 0.05}));
+    ions.add_particle(Particle(start, {0.02, 0, 0}));
+    const double mu = 0.5 * 0.2 * 0.2 / 50;
+    for (int step = 1; step <= 8; ++step) {
+        corr.prepare_step(step);
+        corr.make_step(step);
+        const Particle& p = single_marker(electrons);
+        const Vector3R b = raw_gather_reference::interpolateB_linear(corr.fieldBInit + corr.fieldBn, p.coord / 10.);
+        const Vector3R perp = p.velocity - p.velocity.dot(b) * b / b.squaredNorm();
+        check::near(0.5 * perp.squaredNorm() / b.norm(), mu, 1e-14, "mu in accepted total field");
+        Diagnostics values(corr.species);
+        corr.diagnostic_values(values);
+        const double error =
+            values.values.at("energyConserve") / (values.values.at("Electrons") + values.values.at("Ions"));
+        check::require(values.charge_continuity.has_value(), "missing hybrid continuity");
+        std::cout << "hybrid energy " << error << " continuity " << values.charge_continuity->linf << "\n";
+        check::near(error, 0, 1e-12, "hybrid energy");
+        check::near(values.charge_continuity->linf, 0, 1e-12, "hybrid continuity");
+        if (step != 1)
+            continue;
+        // A dilute ion rotates by the Boris angle up to O(dt E / m).
+        // Bound its displacement error using the maximum predicted field.
+        const double t = 50. / 1836;
+        const Vector3R rotated{0.02 * (1 - t * t) / (1 + t * t), -0.04 * t / (1 + t * t), 0};
+        const double bound = 2 * std::sqrt(3.) * corr.fieldEp.data().cwiseAbs().maxCoeff() / 1836;
+        check::require(bound < 1e-4, "ion orbit test resolves the rotation");
+        check::vector(single_marker(ions).coord, start + Vector3R(0.02, 0, 0) + rotated, bound + 1e-13,
+                      "ion half paths");
+
+        // Subtract a scalar reference path. At B^0 parallel to z, the
+        // remaining x/y currents are backward differences of Mz. The
+        // x-shifted support crosses the periodic seam.
+        ParticlesArray reference(electron, corr.domain);
+        reference.add_particle(Particle(start, (p.coord - start) / 2.));
+        Field3d free(corr.domain.size(), 3);
+        free.setZero();
+        coupling::drift_and_deposit_current_reference<SHAPE_CH>(reference, 2, free,
+                                                                corr.bc_handler.path_policy(reference, corr.domain));
+        corr.bc_handler.apply_to_fields(free, FieldType::CURRENT, corr.domain);
+        const Field3d curl = electrons.currentOnGrid - free;
+        const Vector3R middle = (p.coord + start) / 20.;
+        const auto weight = [](double x, int n) { return std::max(0., 1. - std::abs(std::remainder(x, double(n)))); };
+        const auto mz = [&](int i, int j, int k) {
+            return -mu * weight(middle.x() - i - 0.5, 8) * weight(middle.y() - j - 0.5, 2) * weight(middle.z() - k, 2);
+        };
+        double magnetic_work = 0;
+        double field_work = 0;
+        for (int i = 0; i < 8; ++i)
+            for (int j = 0; j < 2; ++j)
+                for (int k = 0; k < 2; ++k) {
+                    const int x = i + GHOST_CELLS;
+                    const int y = j + GHOST_CELLS;
+                    const int z = k + GHOST_CELLS;
+                    check::near(curl(x, y, z, 0), (mz(i, j, k) - mz(i, j - 1, k)) / 10, 1e-14, "curl M x");
+                    check::near(curl(x, y, z, 1), (mz(i - 1, j, k) - mz(i, j, k)) / 10, 1e-14, "curl M y");
+                    check::near(curl(x, y, z, 2), 0, 1e-14, "curl M z");
+                    magnetic_work -= mz(i, j, k) * corr.fieldBn(x, y, z, 2);
+                    for (int d = 0; d < 3; ++d) field_work += curl(x, y, z, d) * corr.fieldEn(x, y, z, d);
+                }
+        check::require(std::abs(magnetic_work) > 1e-14, "nonzero magnetization work");
+        check::near(field_work, magnetic_work, 1e-15, "dt E_mid curl M = -M delta B");
+    }
+}
+
+void invalid_drift_species() {
+    for (const nlohmann::json& selection :
+         nlohmann::json::parse(R"([[],["Typo"],["Gas"],["Electrons","Electrons"]])")) {
+        nlohmann::json config = settings(0);
+        config["DriftKinetic"] = selection;
+        const nlohmann::json particles = {
+            {"particles", nlohmann::json::array({check::species("Electrons"), check::species("Gas", 0)})}};
+        char program[] = "invalid_drift";
+        char* argv[] = {program};
+        bool rejected = false;
+        try {
+            std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+            simulation->init();
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check::require(rejected, "invalid DriftKinetic selection");
+    }
+}
+
 void scenarios() {
+    check::scenario("Hybrid mirror loss cone", hybrid_loss_cone);
+    check::scenario("Hybrid Boris and guiding centers with magnetization", hybrid_step);
+    check::scenario("Hybrid species selection rejects invalid names", invalid_drift_species);
     check::scenario("Drift-kinetic mirror on the Yee grid", grid_mirror);
     check::scenario("Drift-kinetic periodic E cross B", periodic_drift);
     check::scenario("Drift-kinetic slow orbits", slow_orbits);

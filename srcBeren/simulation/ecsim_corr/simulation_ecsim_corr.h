@@ -11,6 +11,7 @@
 #include <string>
 
 #include "grid/domain.h"
+#include "guiding_center.h"
 #include "particles/particle_array.h"
 #include "simulation/ecsim/simulation_ecsim_base.h"
 #include "simulation/simulation.h"
@@ -21,6 +22,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
    public:
     using SimulationEcsimBase::SimulationEcsimBase;
     void init_fields() override;
+    void init_particles(const nlohmann::json& config) override;
     void prepare_step(int timestep) override;
     // Current averaged over both half-paths; reset before each Corr step.
     Field3d fieldJe;
@@ -60,6 +62,10 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     bool quadratic_point_predictor_ = false;
 
     bool drift_kinetic_ = false;
+    bool magnetic_feedback_ = false;
+    std::map<std::string, corr_drift::Paths> drift_paths_;
+    Field3d magnetization_;
+    void advance_magnetic_field();
     void advance_guiding_centers();
     void advance_full_orbits();
     void drift_half_step_and_assemble_response();

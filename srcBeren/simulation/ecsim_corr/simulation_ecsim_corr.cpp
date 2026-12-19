@@ -14,11 +14,11 @@
 #include "diagnostics/DensityMeasurements.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/EnergyMeasurements.h"
+#include "drift_coupling.h"
 #include "fields/Coil.h"
 #include "fields/Damping.h"
 #include "fields/solverSLE.h"
 #include "grid/domain.h"
-#include "guiding_center.h"
 #include "io/recovery.h"
 #include "io/text_input.h"
 #include "particles/particle_array.h"
@@ -33,7 +33,19 @@ void SimulationEcsimCorr::init_fields() {
     if (corrector_passes_ < 0)
         throw std::invalid_argument("CorrectorPasses must not be negative");
     quadratic_point_predictor_ = system_config.value("QuadraticPointPredictor", false);
-    drift_kinetic_ = system_config.value("DriftKinetic", false);
+    drift_paths_.clear();
+    const nlohmann::json selection = system_config.value("DriftKinetic", nlohmann::json(false));
+    magnetic_feedback_ = selection.is_array();
+    if (magnetic_feedback_) {
+        if (selection.empty())
+            throw std::invalid_argument("DriftKinetic needs at least one species");
+        for (const nlohmann::json& name : selection)
+            if (!name.is_string() || !drift_paths_.try_emplace(name.get<std::string>()).second)
+                throw std::invalid_argument("DriftKinetic requires unique species names");
+    } else if (!selection.is_boolean()) {
+        throw std::invalid_argument("DriftKinetic requires a boolean or array of charged species names");
+    }
+    drift_kinetic_ = magnetic_feedback_ || selection.get<bool>();
     if (drift_kinetic_) {
         for (int axis = 0; axis < 3; ++axis)
             if (!bc_handler.is_periodic(axis))
@@ -50,8 +62,20 @@ void SimulationEcsimCorr::init_fields() {
     }
     fieldJe.resize(domain.size(), 3);
     fieldJe.setZero();
-    if (!drift_kinetic_ && corrector_passes_ > 0)
+    if (magnetic_feedback_)
+        magnetization_.resize(domain.size(), 3);
+    if (magnetic_feedback_ || (!drift_kinetic_ && corrector_passes_ > 0))
         trial_current_.resize(domain.size(), 3);
+}
+
+void SimulationEcsimCorr::init_particles(const nlohmann::json& config) {
+    Simulation::init_particles(config);
+    if (drift_kinetic_ && !magnetic_feedback_)
+        for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+            drift_paths_.try_emplace(entry.first);
+    for (const std::pair<const std::string, corr_drift::Paths>& entry : drift_paths_)
+        if (!charged_species.contains(entry.first))
+            throw std::invalid_argument("Unknown or neutral DriftKinetic species: " + entry.first);
 }
 
 void SimulationEcsimCorr::prepare_step(int timestep) {
@@ -171,14 +195,13 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
     RECORD_TIMER;
     const double dt = dt_;
 
-    for (auto& kv : charged_species) {
-        auto& sp = kv.second.get();
-        auto& result = second_half_step.at(sp.name());
+    for (std::pair<const std::string, SpeciesSecondHalfStep>& entry : second_half_step) {
+        ParticlesArray& sp = charged_species.at(entry.first).get();
+        SpeciesSecondHalfStep& result = entry.second;
         // Only velocities may change here. Apply the decisions made at the
         // crossing velocity before discarding the address snapshots.
         rescale_velocities_for_energy_balance(sp, dt, result.predictor_power);
         bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
-        second_half_step.erase(sp.name());
         sp.update_cells(domain);
     }
 }
@@ -200,11 +223,8 @@ void SimulationEcsimCorr::make_step(const int timestep) {
         advance_guiding_centers();
     } else {
         advance_full_orbits();
+        advance_magnetic_field();
     }
-
-    // calculate fieldB
-    maxwell.advance_magnetic_field(fieldBn, fieldB, fieldE, fieldEn, dt_);
-    bc_handler.apply_to_fields(fieldBn, FieldType::MAGNETIC, domain);
 
     if (check_continuity) {
         const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
@@ -258,153 +278,89 @@ void SimulationEcsimCorr::advance_full_orbits() {
     correct_particle_energy_and_apply_boundaries(second_half_step);
 }
 
-// Fixed guide field experiment. The ordinary ECSIM response is only a
-// preconditioner. Each residual uses a fresh guiding-center trajectory current.
+void SimulationEcsimCorr::advance_magnetic_field() {
+    maxwell.advance_magnetic_field(fieldBn, fieldB, fieldE, fieldEn, dt_);
+    bc_handler.apply_to_fields(fieldBn, FieldType::MAGNETIC, domain);
+}
+
+// The ECSIM response preconditions the field iteration. Each residual
+// uses the actual paths of both populations at the same trial field.
 void SimulationEcsimCorr::advance_guiding_centers() {
-    fieldBFull = fieldBInit;
+    RECORD_TIMER;
+    if (magnetic_feedback_)
+        fieldBFull = fieldBInit + fieldB;
+    else
+        fieldBFull = fieldBInit;
+    const corr_drift::Guide guide(domain, bc_handler, fieldBFull);
+    SecondHalfStepResults kinetic;
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
+        ParticlesArray& sp = entry.second.get();
+        if (drift_paths_.contains(entry.first))
+            continue;
+        // Keep the first half current unchanged until the last pass.
+        coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt_, sp.currentOnGrid,
+                                                      bc_handler.path_policy(sp, domain));
+        bc_handler.apply_to_particles(sp, species, domain);
+        sp.update_cells(domain);
+        kinetic.try_emplace(entry.first);
+    }
     assembleLmat2(dt_);
     const Operator& matrix = field_system.predictor_matrix();
     fieldEp = fieldE;
-    // A uniform guide needs no off-axis gathers for grad |B| and curl b.
-    const Vector3R guide{fieldBInit[0], fieldBInit[1], fieldBInit[2]};
-    bool uniform = true;
-    for (Eigen::Index i = 3; i < fieldBInit.data().size(); ++i)
-        if (fieldBInit.data()[i] != guide[static_cast<int>(i % 3)]) {
-            uniform = false;
-            break;
-        }
-    const auto magnetic = [&](const Vector3R& position) {
-        if (uniform)
-            return guide;
-        const Vector3R x = domain.to_cell_coordinates(bc_handler.wrap_periodic(position, domain));
-        const Vector3I origin = checked_floor_index(x);
-        const Vector3R value =
-            interpolateB(fieldBInit, make_linear_stencil_at(x, origin),
-                         make_linear_stencil_at(x, linear_half_shifted_origin(x, origin), Vector3R::Constant(0.5)));
-        if (!(value.norm() > 0) || !std::isfinite(value.norm()))
-            throw std::runtime_error("DriftKinetic requires nonzero finite ExternalFieldB");
-        return value;
-    };
-
-    // Retain the endpoint decomposition until the field work is known.
-    // No rebinning or insertion is allowed while these addresses are live.
-    struct Endpoint {
-        Particle* particle;
-        Vector3R position;
-        Vector3R parallel;
-        Vector3R perpendicular;
-    };
-
-    struct Balance {
-        std::vector<Endpoint> endpoints;
-        double parallel_energy = 0;
-        double energy_change = 0;
-    };
-
-    std::map<std::string, Balance> balances;
-    for (int pass = -1; pass <= corrector_passes_; ++pass) {
+    for (int pass = -1;; ++pass) {
         const bool commit = pass == corrector_passes_;
         const Field3d electric = fieldEp + fieldE_external;
-        const auto sample = [&](const Vector3R& position) {
-            const Vector3R x = domain.to_cell_coordinates(bc_handler.wrap_periodic(position, domain));
-            const Vector3I origin = checked_floor_index(x);
-            const Vector3R e =
-                interpolateE(electric, make_linear_stencil_at(x, origin),
-                             make_linear_stencil_at(x, linear_half_shifted_origin(x, origin), Vector3R::Constant(0.5)));
-            corr_drift::Fields result{e, magnetic(position), {}, {}};
-            if (uniform)
-                return result;
-            for (int axis = 0; axis < 3; ++axis) {
-                Vector3R unit{};
-                unit[axis] = 1;
-                const double h = domain.cell_size(axis);
-                const Vector3R plus = magnetic(position + 0.5 * h * unit);
-                const Vector3R minus = magnetic(position - 0.5 * h * unit);
-                result.grad_strength[axis] = (plus.norm() - minus.norm()) / h;
-                result.curl_direction += unit.cross(plus.normalized() - minus.normalized()) / h;
-            }
-            return result;
-        };
+        fieldJe.setZero();
         for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
             ParticlesArray& sp = entry.second.get();
-            Balance& balance = balances[entry.first];
-            if (commit)
-                balance.endpoints.reserve(sp.get_total_num_of_particles());
-            sp.currentOnGrid.setZero();
-            const PathPolicy policy = bc_handler.path_policy(sp, domain, nullptr);
-            const Vector3R scale = (sp.charge() * sp.mpw() / (6 * dt_)) * domain.cell_size();
-            constexpr ShapeFunction shape = ShapeKernel<SHAPE_CH>::weight;
-            for (int cell = 0; cell < sp.size(); ++cell) {
-                for (Particle& p : sp(cell)) {
-                    const Vector3R initial = magnetic(p.coord);
-                    const Vector3R b = initial.normalized();
-                    const double u = p.velocity.dot(b);
-                    const Vector3R transverse = p.velocity - u * b;
-                    const double mu = 0.5 * sp.mass() * transverse.squaredNorm() / initial.norm();
-                    const corr_drift::Orbit orbit =
-                        corr_drift::push(p.coord, u, mu, sp.charge(), sp.mass(), dt_, sample);
-                    for (int axis = 0; axis < 3; ++axis)
-                        if (!(std::abs(orbit.displacement[axis]) < domain.cell_size(axis)))
-                            throw std::runtime_error("DriftKinetic displacement reaches one cell, reduce Dt");
-                    Particle end = p;
-                    end.coord += orbit.displacement;
-                    const Stencil3D<4> start = make_deposition_stencil<shape, 4>(domain.to_cell_coordinates(p.coord));
-                    visit_current_path<shape>(
-                        start, p.coord, end, domain, policy, [&](const Stencil3D<4>& a, const Stencil3D<4>& z, bool) {
-                            CurrentBuffer<4> buffer;
-                            buffer.zero();
-                            decompose_esirkepov_current(a, z, scale.x(), scale.y(), scale.z(), buffer);
-                            flush_current_buffer(sp.currentOnGrid, buffer, to_storage_index(a.origin), domain.grid,
-                                                 policy.periodic);
-                        });
-                    if (!commit)
-                        continue;
-                    const Vector3R final_field = magnetic(end.coord);
-                    const Vector3R direction = final_field.normalized();
-                    // Carry an arbitrary transverse direction to encode mu in the
-                    // existing velocity record. It has no gyrophase dynamics.
-                    Vector3R axis = transverse - transverse.dot(direction) * direction;
-                    if (axis.norm() < 1e-14)
-                        axis = direction.cross(std::abs(direction.x()) < 0.8 ? Vector3R(1, 0, 0) : Vector3R(0, 1, 0));
-                    const Vector3R perpendicular =
-                        std::sqrt(2 * mu * final_field.norm() / sp.mass()) * axis.normalized();
-                    balance.endpoints.push_back({&p, end.coord, orbit.parallel * direction, perpendicular});
-                    const double factor = 0.5 * sp.mpw() * sp.mass();
-                    balance.parallel_energy += factor * orbit.parallel * orbit.parallel;
-                    balance.energy_change += factor * (orbit.parallel - u) * (orbit.parallel + u) +
-                                             sp.mpw() * mu * (final_field.norm() - initial.norm());
+            const auto path = drift_paths_.find(entry.first);
+            if (path != drift_paths_.end()) {
+                corr_drift::deposit_paths(sp, guide, electric, dt_, bc_handler.path_policy(sp, domain),
+                                          magnetic_feedback_ ? &magnetization_ : nullptr, path->second, pass == -1);
+                bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
+                if (magnetic_feedback_) {
+                    // Fold aliases BEFORE the discrete curl. Folding the curl
+                    // a second time would break the periodic work identity.
+                    bc_handler.apply_to_fields(magnetization_, FieldType::CURRENT, domain);
+                    sp.currentOnGrid += maxwell.curlB * magnetization_;
                 }
+                fieldJe += sp.currentOnGrid;
+            } else {
+                Field3d& current = commit ? sp.currentOnGrid : trial_current_;
+                if (commit) {
+                    SpeciesSecondHalfStep& result = kinetic.at(entry.first);
+                    fused_push_and_deposit<SHAPE_CH>(sp, electric, fieldBFull, dt_, current, result.predictor_power,
+                                                     bc_handler.path_policy(sp, domain, &result.boundary_events));
+                } else {
+                    current = sp.currentOnGrid;
+                    trial_push_and_deposit<SHAPE_CH>(sp, electric, fieldBFull, dt_, current,
+                                                     bc_handler.path_policy(sp, domain));
+                }
+                current *= 0.5;
+                bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
+                fieldJe += current;
             }
-            bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
         }
-        collect_current(fieldJe);
-        if (!commit)
-            refine_predicted_field(matrix);
-        else
+        if (commit)
             break;
+        refine_predicted_field(matrix);
     }
     solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
+    advance_magnetic_field();
+    if (magnetic_feedback_)
+        fieldBFull = fieldBInit + fieldBn;
+    const corr_drift::Guide final_guide(domain, bc_handler, fieldBFull);
     const Field3d midpoint = 0.5 * (fieldE + fieldEn) + fieldE_external;
-    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
-        ParticlesArray& sp = entry.second.get();
-        const Balance& balance = balances.at(entry.first);
+    for (std::pair<const std::string, corr_drift::Paths>& entry : drift_paths_) {
+        ParticlesArray& sp = charged_species.at(entry.first).get();
+        // J includes curl M, hence its work already includes -M dot delta B.
         const double work = dt_ * dot_product_sum(midpoint, sp.currentOnGrid, bc_handler.active_range(domain.grid));
-        const double defect = work - balance.energy_change;
-        double lambda = 1;
-        if (balance.parallel_energy > 0)
-            lambda = std::sqrt(1 + defect / balance.parallel_energy);
-        else if (std::abs(defect) > 1e-13 || !std::isfinite(defect))
-            throw std::runtime_error("DriftKinetic has no parallel energy for correction");
-        if (!std::isfinite(lambda) || lambda <= 0)
-            throw std::runtime_error("DriftKinetic invalid parallel energy correction, reduce Dt");
-        for (const Endpoint& end : balance.endpoints) {
-            end.particle->coord = end.position;
-            end.particle->velocity = lambda * end.parallel + end.perpendicular;
-        }
+        corr_drift::finish_paths(sp, entry.second, final_guide, work);
         bc_handler.apply_to_particles(sp, species, domain);
         sp.update_cells(domain);
     }
+    correct_particle_energy_and_apply_boundaries(kinetic);
 }
 
 // Secondaries born on a wall carry its charge back into the domain: their
