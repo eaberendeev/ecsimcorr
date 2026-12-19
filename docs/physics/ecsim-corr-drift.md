@@ -297,3 +297,29 @@ reference. Relative drift errors at 16, 32, 64 and 128 cells are 2.21%,
 0.567%, 0.141% and 0.0353%. The parallel acceleration check follows xPIC
 ex11 through reversal at t = 100 and verifies work up to t = 300.
 These prescribed-field tests exclude self-consistent field errors.
+
+### Isolating the second reflection
+
+A scalar zero-density calculation reproduces the failure at t = 87.5
+without a Maxwell solve, corrector iterations or ion dynamics. On the axis
+let d = 8/N, k = pi/4 and interpolate the samples
+B_j = 100 − 20 cos(k d/2) cos(k j d) linearly in z. The first cosine factor
+is the x interpolation between two Yee faces. Start with u = 0.05, z = 0
+and mu = 0.02/B(0). For step length dt iterate the first three equations
+to the midpoint fixed point, then apply the scalar work correction.
+
+    z_mid = z + dt (u + v)/4
+    g = [B(z_mid + d/2) − B(z_mid − d/2)] / d
+    v = u − dt mu g
+    z_new = z + dt (u + v)/2
+    K_target = u²/2 − mu [B(z_new) − B(z)]
+    u_new = sign(v) sqrt(2 K_target)
+
+At N = 64 and dt = 0.5 the step from t = 87 starts with z = −0.919037765
+and u = −0.001300265. The centered gradient is −10.35773 while the slope
+over the actual displacement is −10.53189. The particle has 8.45345e-7
+of parallel energy and needs 8.59541e-7 to reach the proposed endpoint.
+The target is −1.41961e-8. No real rescaling of the parallel velocity
+can pay this difference. This local work defect is independent of the
+uniform transverse instability. For the successful 32-cell runs this
+scalar calculation reproduces all five periods to the displayed precision.
