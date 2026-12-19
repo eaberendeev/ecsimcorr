@@ -81,5 +81,15 @@ no adaptive switching, subcycling, wall model or collision operator here.
 The orbit loop is serial. No speedup is assumed.
 
 Run `ctest --test-dir _build_cpu -V -R '^corrector_passes$'` for uniform drift,
-grad-B, an axial quadratic mirror, periodic transport and balances. The mirror
+grad-B, an axial quadratic mirror, periodic transport and balances. The first mirror
 check uses analytic fields on axis. It does not validate a 3D coil geometry.
+
+The grid_mirror test adds two divergence-free Fourier modes on a 32 × 2 × 32
+mesh. On x = 4 their axial strength is 100 − 20 cos(k z), k = pi/4. Two
+oppositely charged markers have identical axial motion, so their transport
+currents cancel. Starting at z = 0 with u = 0.05 and v_perp = 0.2 gives
+mu = 0.00025. The continuous turning point follows from mu times the change
+in field strength equaling the initial parallel energy. The first turning time
+is K(sin(k z_turn/2)) / (k sqrt(20 mu)), where K uses the elliptic modulus.
+This tests mirror force, interpolation and the magnetic term in the work
+correction together. It does not test the magnetic response of the plasma.

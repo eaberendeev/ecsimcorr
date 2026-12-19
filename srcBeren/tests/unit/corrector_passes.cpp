@@ -256,6 +256,58 @@ void periodic_drift() {
     }
 }
 
+// The two divergence-free Fourier modes give Bz=100-20 cos(kz)
+// on x=4. Opposite charges on axis cancel the transport current.
+// The continuum bounce obeys the pendulum equation for k z.
+void grid_mirror() {
+    nlohmann::json config = settings(0);
+    config["Dt"] = 1.;
+    config["DriftKinetic"] = true;
+    config["NumCellsX"] = 32;
+    config["NumCellsZ"] = 32;
+    config["Dx"] = 0.25;
+    config["Dz"] = 0.25;
+    config["ExternalFieldB"] = nlohmann::json::parse(R"([
+        {"uniform_field":{"value":[0,0,100]}},
+        {"cosine_field":{"amplitude":[-10,0,10],"mode":[1,0,1]}},
+        {"cosine_field":{"amplitude":[10,0,10],"mode":[1,0,-1]}}])");
+    const nlohmann::json particles = {
+        {"particles", nlohmann::json::array({check::species("Minus", -1), check::species("Plus", 1)})}};
+    char program[] = "grid_mirror";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    for (const Species::value_type& entry : corr.species)
+        entry.second->add_particle(Particle({4, 3, 0}, {0.2, 0, 0.05}));
+    const ParticlesArray& sp = *corr.species.at("Minus");
+    const double k = std::acos(-1.) / 4;
+    const double mu = 0.2 * 0.2 / (2 * 80);
+    const double turn = std::acos(1 - 0.05 * 0.05 / (2 * mu * 20)) / k;
+    const double time = std::comp_ellint_1(std::sin(0.5 * k * turn)) / (k * std::sqrt(mu * 20));
+    double previous = 0.05;
+    for (int step = 1; step <= 36; ++step) {
+        corr.prepare_step(step);
+        corr.make_step(step);
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            for (const Particle& p : sp(cell)) {
+                check::near(p.velocity.squaredNorm(), 0.0425, 1e-12, "mirror energy on the mesh");
+                if (p.velocity.z() <= 0) {
+                    const double crossing = step - 1 + previous / (previous - p.velocity.z());
+                    // Resolve the bounce to one slow step and the turning
+                    // position to the order of linear interpolation in B.
+                    check::near(crossing, time, 1.0, "mirror time");
+                    check::near(p.coord.z(), turn, turn * std::pow(k * 0.25, 2), "mirror position");
+                    std::cout << "DK mirror time " << crossing << " expected " << time << "\n";
+                    return;
+                }
+                previous = p.velocity.z();
+            }
+        }
+    }
+    throw std::runtime_error("no mirror reflection");
+}
+
 void drift_balance() {
     nlohmann::json config = settings(1);
     config["DriftKinetic"] = true;
@@ -296,6 +348,7 @@ void drift_balance() {
 }
 
 void scenarios() {
+    check::scenario("Drift-kinetic mirror on the Yee grid", grid_mirror);
     check::scenario("Drift-kinetic periodic E cross B", periodic_drift);
     check::scenario("Drift-kinetic slow orbits", slow_orbits);
     check::scenario("Drift-kinetic corrected step", drift_balance);
