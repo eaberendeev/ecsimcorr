@@ -33,6 +33,17 @@ lookups in species management, global profiler state, legacy auto declarations a
 the reference helper in coupling/esirkepov.h are existing debt. Do not propagate
 these patterns or refactor them incidentally in a physics change.
 
+## Buffers and file I/O
+
+For reusable heap buffers of trivial types, prefer the aligned SmartPtr from utils/memory.h
+when each element is written before use. Allocate outside hot loops. Keep small fixed arrays
+on the stack. SmartPtr depends on the profiler, so keep it out of core and grid.
+
+In new or modified I/O code, use std::filesystem::path for paths and report bytes transferred
+with timer::MeasureUnit::byte. Process particle records in batches. Validate existing headers
+and expected payload sizes before updating live state. Format changes require owner approval.
+Leave legacy string paths, pointer parameters and single-record reads alone in unrelated work.
+
 ## Checks
 
 From the repository root run `python3 scripts/format.py PATH` then

@@ -64,7 +64,11 @@ All C++ paths below are under srcBeren. Start at app/main.cpp and simulation/sim
   State units where quantities enter. Keep formulas recognizable to a physicist.
 - Spell out C++ variable, parameter and return types, including loops and structured bindings.
   Use auto for local lambdas (never substitute std::function), iterators and long std::chrono types only.
-- Reuse grid, index and vector operations. Keep independent numerical references in tests, outside the API.
+- Share grid, index and vector operations across schemes. Keep independent numerical references in tests.
+- Declare one variable per statement. Avoid shadowing names. Pass small values directly and
+  required nontrivial objects by reference. Use const references for read-only access and
+  pointers when absence or reseating matters. Introduce a struct only when its members form
+  a meaningful unit or share an invariant.
 - Prefer concrete code. Avoid speculative interfaces and mutable globals. Keep allocations, string keys,
   maps and virtual dispatch out of hot loops. Explain any less readable optimization in the code.
 - For particle, current, field or solver changes, compare a simple independent implementation,
