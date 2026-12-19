@@ -95,15 +95,11 @@ void SimulationSymplectic::init() {
         throw std::invalid_argument("symplectic requires divergence-free initial B");
 
     for (const Species::value_type& entry : species) entry.second->currentOnGrid.setZero();
-    // Legacy checkpoints predate the phase marker and assume a pending kick.
     if (system_config.value("StartFromTime", 0.0) > 0) {
-        pending_dt_ = dt_;
-        if (recovery_manifest_.contains("particle_format")) {
-            const nlohmann::json::const_iterator pending = recovery_manifest_.find("pending_dt");
-            if (pending == recovery_manifest_.end() || !pending->is_number() || *pending < 0)
-                throw std::runtime_error("Invalid symplectic pending_dt in recovery checkpoint");
-            pending_dt_ = pending->get<double>();
-        }
+        const nlohmann::json::const_iterator pending = recovery_manifest_.find("pending_dt");
+        if (pending == recovery_manifest_.end() || !pending->is_number() || *pending < 0)
+            throw std::runtime_error("Invalid symplectic pending_dt in recovery checkpoint");
+        pending_dt_ = pending->get<double>();
         if (pending_dt_ != 0)
             restore_kick_field();
     }
@@ -341,9 +337,9 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
     if (std::any_of(outputs_.begin(), outputs_.end(), reads_values))
         diagnostic_values(*diagnostic_);
 
-    write_diagnostics(timestep, *diagnostic_,
-                      {domain, species, electric, magnetic, zero_field_, imposed_B, bc_handler, SHAPE, pending_dt_},
-                      outputs_);
+    DiagnosticSources sources{domain, species, electric, magnetic, zero_field_, imposed_B, bc_handler, SHAPE};
+    sources.pending_dt = pending_dt_;
+    write_diagnostics(timestep, *diagnostic_, sources, outputs_);
 }
 
 void SimulationSymplectic::finalize() {

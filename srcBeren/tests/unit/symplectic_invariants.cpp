@@ -978,23 +978,6 @@ void simulation() {
     reject_restart(restart_cfg, "particle header");
     std::filesystem::remove(saved_beam);
     std::filesystem::rename(backup, saved_beam);
-
-    // Legacy checkpoints without a manifest use per-species directories and 32-bit counts.
-    for (const Species::value_type& entry : repaired->species) {
-        const std::string& name = entry.first;
-        std::filesystem::create_directories(directory / name);
-        std::ofstream legacy(directory / name / (name + ".backup"), std::ios::binary);
-        const std::vector<Particle> records = all_particles(*entry.second);
-        const int32_t count = static_cast<int32_t>(records.size());
-        legacy.write(reinterpret_cast<const char*>(&count), sizeof(count));
-        legacy.write(reinterpret_cast<const char*>(records.data()), count * sizeof(Particle));
-        std::filesystem::remove(directory / (name + ".backup"));
-    }
-    std::filesystem::remove(manifest);
-    const std::unique_ptr<SimulationSymplectic> old = make_simulation(restart_cfg, particles);
-    old->prepare_step(2);
-    old->make_step(2);
-    check::near((old->electric - sim.electric).norm(), 0, restart_tolerance, "legacy pending kick");
     std::filesystem::current_path(original_path);
 
     // Checkpoint after synchronize() must not repeat the last half step.

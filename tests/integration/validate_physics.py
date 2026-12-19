@@ -105,14 +105,13 @@ def read_field(path):
     return shape, finite_values(struct.unpack(f"={count}d", payload[12:]), str(path))
 
 
-def read_particles(path, versioned=False):
+def read_particles(path):
     payload = path.read_bytes()
-    if versioned:
-        header = f"Beren3D particles 1 48 {path.stem}\n".encode()
-        if not payload.startswith(header):
-            raise ValueError(f"{path}: invalid particle header")
-        payload = payload[len(header):]
-    counter = struct.Struct("=q" if versioned else "=i")
+    header = f"Beren3D particles 1 48 {path.stem}\n".encode()
+    if not payload.startswith(header):
+        raise ValueError(f"{path}: invalid particle header")
+    payload = payload[len(header):]
+    counter = struct.Struct("=q")
     if len(payload) < counter.size:
         raise ValueError(f"{path}: missing particle count")
     count, = counter.unpack_from(payload)
@@ -200,15 +199,13 @@ def state_arrays(directory, particles):
         shape, values = read_field(directory / "Recovery/Fields" / (name + ".backup"))
         arrays[name] = {"shape": [*shape, 3], "values": values, "components": 1}
     manifest = directory / "Recovery/checkpoint.json"
-    checkpoint = json.loads(manifest.read_text()) if manifest.exists() else {}
-    versioned = "particle_format" in checkpoint
-    if versioned and checkpoint["particle_format"] != 1:
+    checkpoint = json.loads(manifest.read_text())
+    if checkpoint.get("particle_format") != 1:
         raise ValueError(f"{manifest}: unsupported particle format")
     root = directory / "Recovery/Particles"
     for entry in particles["particles"]:
         name = entry["Name"]
-        path = root / (name + ".backup") if versioned else root / name / (name + ".backup")
-        count, values = read_particles(path, versioned)
+        count, values = read_particles(root / (name + ".backup"))
         arrays[name] = {"shape": [count, 6], "values": values, "components": 6,
                         "columns": ["x", "y", "z", "vx", "vy", "vz"]}
     return arrays

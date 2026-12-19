@@ -136,18 +136,13 @@ to B in the particle patches only and stays out of the Maxwell flows and the
 field energy. The initial vectors
 are ignored on recovery. The recovery manifest in `Recovery/checkpoint.json`
 stores `pending_dt` in simulation time units. Zero means that `synchronize()`
-already completed the particle flows. A positive duration restores the kick
-and remaining flows for that step. Checkpoints without a format version
-assume a pending step of the configured Dt. Old synchronized snapshots cannot
-be distinguished from pending ones and should not be used for continuation.
+already completed the particle flows; a positive duration restores the kick
+and remaining flows for that step.
 
 Particle format 1 stores each species in `Recovery/Particles/<name>.backup`.
 The first line is `Beren3D particles 1 <record size in bytes> <name>` followed
 by LF, a signed 64-bit count and native Particle records. Use a compatible
 build with the same layout and byte order. The field format is unchanged.
-Older readers require the legacy path `Recovery/Particles/<name>/<name>.backup`
-and a signed 32-bit count. The new reader accepts this layout for legacy
-snapshots only. Keep snapshots from different runs in separate directories.
 
 Only restart from this scheme with
 the same grid/species/normalization is valid; ECSIM checkpoints have different

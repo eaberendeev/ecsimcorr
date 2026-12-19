@@ -53,20 +53,14 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
 }
 
 int64_t read_particle_count(std::ifstream& file, std::streamoff size, const std::filesystem::path& filename,
-                            const std::string& name, bool versioned) {
+                            const std::string& name) {
+    const std::string expected = particle_header(name);
+    std::string header(expected.size(), '\0');
+    file.read(header.data(), std::ssize(header));
+    if (!file || header != expected)
+        throw std::runtime_error("Invalid recovery particle header: " + filename.string());
     int64_t count = 0;
-    if (versioned) {
-        const std::string expected = particle_header(name);
-        std::string header(expected.size(), '\0');
-        file.read(header.data(), std::ssize(header));
-        if (!file || header != expected)
-            throw std::runtime_error("Invalid recovery particle header: " + filename.string());
-        file.read(reinterpret_cast<char*>(&count), sizeof(count));
-    } else {
-        int32_t legacy_count = 0;
-        file.read(reinterpret_cast<char*>(&legacy_count), sizeof(legacy_count));
-        count = legacy_count;
-    }
+    file.read(reinterpret_cast<char*>(&count), sizeof(count));
     const std::streamoff payload_start = file.tellg();
     constexpr std::streamoff record_size = sizeof(Particle);
     if (!file || count < 0 || payload_start < 0 || size < payload_start || (size - payload_start) % record_size != 0 ||
@@ -88,10 +82,10 @@ int64_t write_manifest(const std::filesystem::path& filename, const nlohmann::js
 
 nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& particles) {
     const std::filesystem::path filename = source / manifest;
-    if (!std::filesystem::exists(filename))
-        return nlohmann::json::object();   // Legacy snapshot without a manifest.
-
     std::ifstream file(filename);
+    if (!file)
+        throw std::runtime_error("Cannot open recovery checkpoint: " + filename.string());
+
     const nlohmann::json checkpoint =
         nlohmann::json::parse(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>(), nullptr, false);
     if (!checkpoint.is_object())
@@ -104,7 +98,7 @@ nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& partic
     if (checkpoint.at("species").get<std::set<std::string>>() != requested)
         throw std::runtime_error("Recovery checkpoint species do not match particles_config: " + filename.string());
     const nlohmann::json::const_iterator format = checkpoint.find("particle_format");
-    if (format != checkpoint.end() && (!format->is_number_integer() || *format != particle_format))
+    if (format == checkpoint.end() || !format->is_number_integer() || *format != particle_format)
         throw std::runtime_error("Unsupported recovery particle format: " + filename.string());
     return checkpoint;
 }
@@ -114,18 +108,15 @@ void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB) {
     read_field_from_file(source / "Fields/FieldB.backup", fieldB);
 }
 
-void read_particles_from_recovery(ParticlesArray& particles, bool versioned) {
+void read_particles_from_recovery(ParticlesArray& particles) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
-    const std::filesystem::path directory = source / "Particles";
-    const std::filesystem::path filename =
-        versioned ? directory / (particles.name() + ".backup")
-                  : directory / particles.name() / (particles.name() + ".backup");
+    const std::filesystem::path filename = source / "Particles" / (particles.name() + ".backup");
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
     if (!file)
         throw std::runtime_error("Cannot open recovery particles: " + filename.string());
     const std::streamoff size = file.tellg();
     file.seekg(0);
-    const int64_t count = read_particle_count(file, size, filename, particles.name(), versioned);
+    const int64_t count = read_particle_count(file, size, filename, particles.name());
 
     const Domain& domain = particles.get_domain();
     constexpr int64_t batch_size = 4096;

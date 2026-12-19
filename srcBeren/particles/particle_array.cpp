@@ -57,12 +57,12 @@ void ParticlesArray::add_particles(const std::vector<Particle>& particles) {
     }
 }
 
-void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& moves) {
+void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& particles) {
     RECORD_TIMER;
     BucketLocks locks;
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int list = 0; list < std::ssize(moves); ++list)
-        for (const Particle& particle : moves[list]) {
+    for (int list = 0; list < std::ssize(particles); ++list)
+        for (const Particle& particle : particles[list]) {
             const Vector3I target = domain_.storage_cell_index(particle.coord);
             const int cell = domain_.sind(target.x(), target.y(), target.z());
             locks.lock(cell);

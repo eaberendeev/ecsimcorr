@@ -12,6 +12,6 @@
 
 nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& particles);
 void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB);
-void read_particles_from_recovery(ParticlesArray& particles, bool versioned);
+void read_particles_from_recovery(ParticlesArray& particles);
 void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species& species, int timestep,
                     std::optional<double> pending_dt);

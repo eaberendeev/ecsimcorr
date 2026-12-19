@@ -199,7 +199,7 @@ void Simulation::init_particles(const nlohmann::json& j) {
             }
         }
         if (get_checked<double>(system_config, "StartFromTime") > 0) {
-            read_particles_from_recovery(sp, recovery_manifest_.contains("particle_format"));
+            read_particles_from_recovery(sp);
             std::cout << "  Loaded " << sp.name() << " from recovery\n";
         } else {
             double init_energy = distribute_initial_particles(sp, particle_sources.at(sp.name()).initial, domain,
