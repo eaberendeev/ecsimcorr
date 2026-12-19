@@ -58,18 +58,23 @@ std::unique_ptr<SimulationSymplectic> make_beam(const Vector3I& cells, const Vec
 }
 
 void fill_unique_nodes(const Domain& domain, Field3d& field, double amplitude, double frequency) {
-    for (int i = 0; i < field.capacity(); ++i) field[i] = amplitude * std::sin(frequency * i);
+    for (int i = 0; i < field.capacity(); ++i) {
+        field[i] = amplitude * std::sin(frequency * i);
+    }
     symplectic_reference::fill_periodic_ghosts(domain, field);
 }
 
 void clear(ParticlesArray& particles) {
-    for (int cell = 0; cell < particles.size(); ++cell) particles(cell).clear();
+    for (int cell = 0; cell < particles.size(); ++cell) {
+        particles(cell).clear();
+    }
 }
 
 std::vector<Particle> all_particles(const ParticlesArray& particles) {
     std::vector<Particle> result;
-    for (int cell = 0; cell < particles.size(); ++cell)
+    for (int cell = 0; cell < particles.size(); ++cell) {
         result.insert(result.end(), particles(cell).begin(), particles(cell).end());
+    }
     return result;
 }
 
@@ -105,8 +110,9 @@ bool kinetic_pass(SimulationSymplectic& sim, ParticlesArray& particles, const st
 }
 
 std::vector<symplectic::AxisFlow> axis_flows(bool reverse, double dt) {
-    if (reverse)
+    if (reverse) {
         return {{2, dt}, {1, dt}, {0, dt}};
+    }
     return {{0, dt}, {1, dt}, {2, dt}};
 }
 
@@ -117,10 +123,12 @@ void check_same_particles(const Domain& domain, std::vector<Particle> actual, co
     check::require(actual.size() == expected.size(), label + ": population");
     for (const Particle& e : expected) {
         std::vector<Particle>::iterator match = actual.begin();
-        for (; match != actual.end(); ++match)
+        for (; match != actual.end(); ++match) {
             if (periodic_distance(domain, match->coord, e.coord) <= tolerance &&
-                (match->velocity - e.velocity).norm() <= tolerance)
+                (match->velocity - e.velocity).norm() <= tolerance) {
                 break;
+            }
+        }
         check::require(match != actual.end(), label + ": trajectory and magnetic path integral");
         actual.erase(match);
     }
@@ -129,13 +137,14 @@ void check_same_particles(const Domain& domain, std::vector<Particle> actual, co
 void check_rebinned(const SimulationSymplectic& sim, const std::string& label) {
     for (const Species::value_type& entry : sim.species) {
         const ParticlesArray& sp = *entry.second;
-        for (int cell = 0; cell < sp.size(); ++cell)
+        for (int cell = 0; cell < sp.size(); ++cell) {
             for (const Particle& p : sp(cell)) {
                 check::require(sim.domain.contains(p.coord), label + ": particle wrapped into the box");
                 const Vector3I index = sim.domain.storage_cell_index(p.coord);
                 check::require(sim.domain.sind(index[0], index[1], index[2]) == cell,
                                label + ": particle rebinned into its final cell");
             }
+        }
     }
 }
 
@@ -151,10 +160,12 @@ void compare_with_reference(SimulationSymplectic& sim, bool reverse, const std::
     std::vector<Particle> expected = all_particles(beam);
     Field3d reference = Field3d::Zero(domain.size(), 3);
     Field3d unused = reference;
-    for (Particle& particle : expected)
-        for (int step = 0; step < 3; ++step)
+    for (Particle& particle : expected) {
+        for (int step = 0; step < 3; ++step) {
             symplectic_reference::kinetic_flow_reference(domain, particle, reverse ? 2 - step : step, 1., qm, qw,
                                                          unused, sim.magnetic, reference);
+        }
+    }
     symplectic_reference::fill_periodic_ghosts(domain, reference);
 
     Field3d current = Field3d::Zero(domain.size(), 3);
@@ -169,13 +180,14 @@ void compare_with_reference(SimulationSymplectic& sim, bool reverse, const std::
 
 void add_axis_paths(ParticlesArray& beam, const Vector3R& h, int axis, const std::vector<double>& starts,
                     const std::vector<double>& travels) {
-    for (double start : starts)
+    for (double start : starts) {
         for (double travel : travels) {
             Particle particle(Vector3R(0.31 * h[0], 0.57 * h[1], 0.71 * h[2]), Vector3R(0.13, -0.07, 0.09));
             particle.coord[axis] = start;
             particle.velocity[axis] = travel * h[axis];
             beam.add_particle(particle);
         }
+    }
 }
 
 void kinetic_flows() {
@@ -220,17 +232,18 @@ void kinetic_flows() {
 
         Field3d electric = Field3d::Zero(domain.size(), 3);
         fill_unique_nodes(domain, electric, 1, 0.73);
-        for (const Particle& particle : all_particles(beam))
+        for (const Particle& particle : all_particles(beam)) {
             check::vector(sample_whitney_electric(domain, electric, particle.coord),
                           symplectic_reference::gather_reference(domain, electric, particle.coord, false), 2e-15,
                           "edge gather against tensor-product definition");
+        }
     }
 }
 
 // Exercise the dispatch boundary and every scalar remainder against the
 // independent cell-by-cell integrator, including both plane-crossing signs.
 void batch_flows() {
-    for (int count : {1, 4, 15, 16, 17, 18, 19, 20, 63, 64, 65})
+    for (int count : {1, 4, 15, 16, 17, 18, 19, 20, 63, 64, 65}) {
         for (bool reverse : {false, true}) {
             const Vector3R h(0.7, 1.1, 0.9);
             std::unique_ptr<SimulationSymplectic> sim = make_beam({4, 3, 5}, h, 0.003);
@@ -243,35 +256,43 @@ void batch_flows() {
             }
             compare_with_reference(*sim, reverse, "batch population " + std::to_string(count));
         }
+    }
 }
 
 void displacement_limit() {
     std::unique_ptr<SimulationSymplectic> sim = make_beam({3, 3, 3}, {0.7, 1.1, 0.9}, 0.3);
     ParticlesArray& beam = *sim->species.at("Beam");
-    for (int count : {1, 16, 17})
-        for (int axis = 0; axis < 3; ++axis)
+    for (int count : {1, 16, 17}) {
+        for (int axis = 0; axis < 3; ++axis) {
             for (double travel : {-2.1, 2.1, std::numeric_limits<double>::quiet_NaN()}) {
                 clear(beam);
                 Particle particle({0.31, 0.41, 0.29}, {0, 0, 0});
                 particle.velocity[axis] = travel * sim->domain.cell_size(axis);
-                for (int i = 0; i < count; ++i) beam.add_particle(particle);
+                for (int i = 0; i < count; ++i) {
+                    beam.add_particle(particle);
+                }
                 Field3d current = Field3d::Zero(sim->domain.size(), 3);
                 check::require(!kinetic_pass(*sim, beam, axis_flows(false, 1.), current),
                                "a path beyond the neighbor cell must be rejected");
                 check::vector(all_particles(beam).front().coord, particle.coord, 0, "rejected path must not move");
                 check::near(current.norm(), 0, 0, "rejected path must not deposit current");
             }
+        }
+    }
 
     // Two flows along one axis, each within a cell, may not end two cells from the bucket.
-    for (int count : {1, 16})
+    for (int count : {1, 16}) {
         for (double travel : {-0.9, 0.9}) {
             clear(beam);
             const double y = travel > 0 ? 2.15 : 1.15;
-            for (int i = 0; i < count; ++i) beam.add_particle(Particle({0.31, y, 0.29}, {0, travel * 1.1, 0}));
+            for (int i = 0; i < count; ++i) {
+                beam.add_particle(Particle({0.31, y, 0.29}, {0, travel * 1.1, 0}));
+            }
             Field3d current = Field3d::Zero(sim->domain.size(), 3);
             check::require(!kinetic_pass(*sim, beam, {{1, 1.}, {1, 1.}}, current),
                            "a pass may not leave the bucket neighborhood");
         }
+    }
 }
 
 bool lexicographic(const Particle& a, const Particle& b) {
@@ -286,8 +307,9 @@ void periodic_initial_images() {
     check::near(sim->electric(g, g, g, 1), 1, 1e-15, "preserve physical initial E samples");
     check::near(sim->electric(g + 2, g, g, 1), 0, 1e-15, "preserve physical initial wave phase");
     for (int step : {0, 1, 2}) {
-        if (step)
+        if (step) {
             sim->make_step(step);
+        }
         for (const Field3d* field : {&sim->electric, &sim->magnetic}) {
             Field3d expected = *field;
             symplectic_reference::fill_periodic_ghosts(sim->domain, expected);
@@ -322,8 +344,9 @@ void open_wall_paths() {
         check::equal(beam.step_state.boundary.size(), size_t{1}, "record only the first face");
         check::equal(beam.step_state.boundary.at(face).lost_count, 1, "correct face for the split trajectory");
         const int last_axis = reverse ? 0 : 2;
-        for (int edge = last_axis; edge < current.capacity(); edge += 3)
+        for (int edge = last_axis; edge < current.capacity(); edge += 3) {
             check::near(current[edge], 0, 0, "later kinetic subflow must not deposit current");
+        }
     }
 
     // Run complete steps with side and end losses and a surviving particle. The
@@ -332,14 +355,16 @@ void open_wall_paths() {
     clear(beam);
     for (const Particle& p :
          {Particle({5.29, 3.98, 1.17}, {0.4, 0.2, -0.4}), Particle({3.2, 2.9, 0.03}, {0.1, 0.2, -0.4}),
-          Particle({3.22, 2.94, 3.97}, {0.1, 0.2, 0.4}), Particle({3.31, 3.32, 2.0}, {0.1, 0.2, 0.3})})
+          Particle({3.22, 2.94, 3.97}, {0.1, 0.2, 0.4}), Particle({3.31, 3.32, 2.0}, {0.1, 0.2, 0.3})}) {
         beam.add_particle(p);
+    }
     const Field3d gauss = sim->gauss_defect();
     sim->prepare_step(1);
     sim->make_step(1);
     check::equal(beam.get_total_num_of_particles(), int64_t{1}, "three particles absorbed");
-    for (Face face : {Face::CYLINDER, Face::ZMIN, Face::ZMAX})
+    for (Face face : {Face::CYLINDER, Face::ZMIN, Face::ZMAX}) {
         check::equal(beam.step_state.boundary.at(face).lost_count, 1, "one particle per absorbing wall");
+    }
     check::near(max_abs(sim->gauss_defect() - gauss), 0, 2e-14, "loss and deposition agree on interior Gauss nodes");
     sim->prepare_step(2);
     sim->make_step(2);
@@ -375,7 +400,9 @@ void synchronized_wall_energy() {
     std::istringstream columns(header);
     std::string key;
     std::map<std::string, double> values;
-    while (columns >> key) check::require(bool(table >> values[key]), "missing energy column");
+    while (columns >> key) {
+        check::require(bool(table >> values[key]), "missing energy column");
+    }
     const double lost = beam.step_state.boundary.at(Face::ZMAX).lost_energy;
     check::near(values.at("energyError"), values.at("energyTotal") + lost, 1e-11, "count both wall losses once");
 }
@@ -403,10 +430,11 @@ void open_interior_matches_periodic() {
         SimulationSymplectic& sim = *runs[run];
         fill_unique_nodes(sim.domain, sim.magnetic, 0.05, 0.73);
         current[run] = Field3d::Zero(sim.domain.size(), 3);
-        for (int pass = 0; pass < 3; ++pass)
+        for (int pass = 0; pass < 3; ++pass) {
             check::require(kinetic_pass(sim, *sim.species.at("Beam"),
                                         {{2, 0.125}, {1, 0.125}, {0, 0.25}, {1, 0.125}, {2, 0.125}}, current[run]),
                            "interior pass");
+        }
     }
     std::vector<Particle> a = all_particles(*open->species.at("Beam"));
     std::vector<Particle> b = all_particles(*periodic->species.at("Beam"));
@@ -439,7 +467,9 @@ void coils_and_injection() {
         s.prepare_step(1);
         check::require(s.species.at("Beam")->step_state.injection_count > 0, "production injection adds particles");
         s.make_step(1);
-        for (const Particle& p : all_particles(*s.species.at("Beam"))) momentum[run] += p.velocity.y();
+        for (const Particle& p : all_particles(*s.species.at("Beam"))) {
+            momentum[run] += p.velocity.y();
+        }
         population[run] = all_particles(*s.species.at("Beam")).size();
     }
     check::equal(population[0], population[1], "same injected population in both runs");
@@ -456,7 +486,9 @@ void er0_plate_stays_prescribed() {
         make_simulation(cfg, nlohmann::json::array({check::species("Beam", -1, 1, 1, 1)}));
     const std::vector<ElectricDirichletEntry>& plate = sim->bc_handler.electric_dirichlet(sim->domain);
     double peak = 0;
-    for (const ElectricDirichletEntry& entry : plate) peak = std::max(peak, std::abs(entry.value));
+    for (const ElectricDirichletEntry& entry : plate) {
+        peak = std::max(peak, std::abs(entry.value));
+    }
     check::require(peak > 0, "er0 prescribes a nonzero plate field");
     for (int step = 1; step <= 4; ++step) {
         sim->prepare_step(step);
@@ -464,8 +496,9 @@ void er0_plate_stays_prescribed() {
     }
     sim->synchronize();
     double error = 0;
-    for (const ElectricDirichletEntry& entry : plate)
+    for (const ElectricDirichletEntry& entry : plate) {
         error = std::max(error, std::abs(sim->electric[entry.row] - entry.value));
+    }
     check::near(error, 0, 1e-14 * peak, "plate field stays at the prescribed values");
     check::require(max_abs(sim->magnetic) > 0, "the plate field drives B in the volume");
 }
@@ -579,7 +612,9 @@ void fused_steps(double dt) {
         // The kick of one step stays well below a cell per step.
         fill_unique_nodes(domain, sim->electric, 0.08 / dt, 0.71);
         sim->magnetic = -1.0 * (sim->maxwell.curlE * sim->electric);
-        for (int i = 0; i < sim->magnetic.capacity(); ++i) sim->magnetic[i] += 0.3;
+        for (int i = 0; i < sim->magnetic.capacity(); ++i) {
+            sim->magnetic[i] += 0.3;
+        }
         ParticlesArray& beam = *sim->species.at("Beam");
         std::mt19937_64 rng(4242);
         std::uniform_real_distribution<double> unit(0, 1);
@@ -597,8 +632,9 @@ void fused_steps(double dt) {
             const Field3d density = charge_density(*sim);
             sim->prepare_step(step);
             sim->make_step(step);
-            if (synchronous)
+            if (synchronous) {
                 sim->synchronize();
+            }
             check::near(max_abs((charge_density(*sim) - density) * (1 / dt) + divergence(*sim, beam.currentOnGrid)), 0,
                         1e-12, "continuity of every pass");
             check::near(max_abs(sim->gauss_defect() - initial_defect), 0, 1e-12, "Gauss's law between steps");
@@ -653,21 +689,26 @@ void plasma_stability_limit() {
             check::require(std::isfinite(ratio), "non-finite plasma stability experiment");
             maximum = std::max(maximum, ratio);
         }
-        if (dt < 2)
+        if (dt < 2) {
             check::require(maximum < 1.01, "resolved stable plasma map at 1 < omega_p*dt < 2");
-        else
+        } else {
             check::require(maximum > 1e10, "plasma map must expose instability beyond omega_p*dt=2");
+        }
         std::cout << "omega_p*dt=" << dt << ": maximum H/H0=" << maximum << '\n';
     }
 }
 
 double vacuum_error(double dt, int steps) {
     std::unique_ptr<SimulationSymplectic> sim = make_beam({8, 1, 1}, {0.7, 1.1, 0.9}, 1, dt);
-    for (int i = 0; i < 8; ++i) sim->electric(i + g, g, g, 1) = std::cos(2 * std::numbers::pi * i / 8);
+    for (int i = 0; i < 8; ++i) {
+        sim->electric(i + g, g, g, 1) = std::cos(2 * std::numbers::pi * i / 8);
+    }
     symplectic_reference::fill_periodic_ghosts(sim->domain, sim->electric);
     const Field3d initial = sim->electric;
     const Field3d curl = sim->maxwell.curlE * initial;
-    for (int i = 1; i <= steps; ++i) sim->make_step(i);
+    for (int i = 1; i <= steps; ++i) {
+        sim->make_step(i);
+    }
     const double omega = 2 * std::sin(std::numbers::pi / 8) / 0.7;
     const double t = steps * dt;
     return (sim->electric - std::cos(omega * t) * initial).norm() +
@@ -689,18 +730,23 @@ void poisson_map(double dt) {
     State initial = model.save();
     fill_unique_nodes(domain, initial.e, 0.03, 0.71);
     initial.b = -1.0 * (sim.maxwell.curlE * initial.e);
-    for (int i = 0; i < initial.b.capacity(); ++i) initial.b[i] += 0.13;
+    for (int i = 0; i < initial.b.capacity(); ++i) {
+        initial.b[i] += 0.13;
+    }
 
     const auto pack = [&](const State& state) -> Eigen::VectorXd {
         Eigen::VectorXd z(total);
         int r = 0;
-        for (int i = g; i < g + 2; ++i)
-            for (int j = g; j < g + 2; ++j)
-                for (int k = g; k < g + 2; ++k)
+        for (int i = g; i < g + 2; ++i) {
+            for (int j = g; j < g + 2; ++j) {
+                for (int k = g; k < g + 2; ++k) {
                     for (int d = 0; d < 3; ++d, ++r) {
                         z[r] = state.e(i, j, k, d);
                         z[nf + r] = state.b(i, j, k, d);
                     }
+                }
+            }
+        }
         for (int d = 0; d < 3; ++d) {
             z[nx + d] = state.p.coord[d];
             z[nv + d] = state.p.velocity[d];
@@ -710,13 +756,16 @@ void poisson_map(double dt) {
     const auto unpack = [&](const Eigen::VectorXd& z) -> State {
         State state{Field3d::Zero(domain.size(), 3), Field3d::Zero(domain.size(), 3), initial.p};
         int r = 0;
-        for (int i = g; i < g + 2; ++i)
-            for (int j = g; j < g + 2; ++j)
-                for (int k = g; k < g + 2; ++k)
+        for (int i = g; i < g + 2; ++i) {
+            for (int j = g; j < g + 2; ++j) {
+                for (int k = g; k < g + 2; ++k) {
                     for (int d = 0; d < 3; ++d, ++r) {
                         state.e(i, j, k, d) = z[r];
                         state.b(i, j, k, d) = z[nf + r];
                     }
+                }
+            }
+        }
         for (int d = 0; d < 3; ++d) {
             state.p.coord[d] = z[nx + d];
             state.p.velocity[d] = z[nv + d];
@@ -854,8 +903,9 @@ void parallel_deposits() {
             for (size_t i = 0; i < a.size(); ++i) {
                 check::vector(a[i].coord, b[i].coord, 3e-14, "thread-count position");
                 check::vector(a[i].velocity, b[i].velocity, 3e-14, "thread-count velocity");
-                if (sa.is_neutral() && a[i].velocity[0] == 1)
+                if (sa.is_neutral() && a[i].velocity[0] == 1) {
                     check::vector(a[i].coord, {0.29, 1.2, 0.4}, 2e-14, "neutral periodic rebin");
+                }
             }
         }
     }
@@ -871,8 +921,9 @@ void simulation() {
         nlohmann::json::array({check::species("Beam", -1, 1, 1, 1), check::species("Gas", 0, 2, 1, 1)});
     std::unique_ptr<SimulationSymplectic> owner = make_simulation(cfg, particles);
     SimulationSymplectic& sim = *owner;
-    for (const Species::value_type& entry : sim.species)
+    for (const Species::value_type& entry : sim.species) {
         check::near(entry.second->currentOnGrid.norm(), 0, 0, "step-zero current must be initialized");
+    }
 
     // A coordinate just below the box rounds to its excluded upper bound.
     check::require(sim.domain.contains(sim.bc_handler.wrap_periodic({-1e-17, 1.5, 3 - 1e-17}, sim.domain)),
@@ -907,9 +958,11 @@ void simulation() {
     check::require(header.find("gaussDrift") != std::string::npos && header.find("energyError") != std::string::npos,
                    "symplectic energy output missing structural diagnostics");
     int rows = 0;
-    while (std::getline(table, row))
-        if (!row.empty())
+    while (std::getline(table, row)) {
+        if (!row.empty()) {
             ++rows;
+        }
+    }
     check::require(rows == 2, "energy output step zero and step one");
 
     // Compare the pending state continued in memory with an
@@ -1001,22 +1054,30 @@ void simulation() {
 
     for (int variant = 0; variant < 8; ++variant) {
         nlohmann::json bad = cfg;
-        if (variant == 0)
+        if (variant == 0) {
             bad["Dt"] = 1;
-        if (variant == 1)
+        }
+        if (variant == 1) {
             bad["Boundary_conditions"] = nlohmann::json::array();
-        if (variant == 2)
+        }
+        if (variant == 2) {
             bad["Collider"] = "Coulomb";
-        if (variant == 3)
+        }
+        if (variant == 3) {
             bad["DampingType"] = "CircleXY";
-        if (variant == 4)
+        }
+        if (variant == 4) {
             bad["ExternalFieldB"] = {1, 2, 3};
-        if (variant == 5)
+        }
+        if (variant == 5) {
             bad["Symplectic"] = {{"order", 4}};
-        if (variant == 6)
+        }
+        if (variant == 6) {
             bad["Dt"] = std::numeric_limits<double>::quiet_NaN();
-        if (variant == 7)
+        }
+        if (variant == 7) {
             bad["Symplectic"] = {{"initial_magnetic", {0, 0, std::numeric_limits<double>::infinity()}}};
+        }
         bool rejected = false;
         try {
             make_simulation(bad, particles);

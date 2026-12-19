@@ -119,13 +119,14 @@ inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf
     const Vector3I sizes = fieldJ.sizes();
     std::array<std::array<int, SMAX>, 3> nodes;
     bool wraps = false;
-    for (int axis = 0; axis < 3; ++axis)
+    for (int axis = 0; axis < 3; ++axis) {
         for (int offset = 0; offset < SMAX; ++offset) {
             const int node = storage_origin[axis] + offset;
             const bool wrapped = periodic[axis] && (node < 0 || node >= sizes[axis]);
             nodes[axis][offset] = grid.node_owner(node, axis, wrapped);
             wraps = wraps || wrapped;
         }
+    }
     if (!wraps) {
         flush_current_buffer(fieldJ, buf, storage_origin);
         return;
@@ -174,20 +175,23 @@ inline void decompose_esirkepov_current_reference(const Stencil3D<ShapeSize>& st
                 double w_jy = (end(n, X) * (2 * end(k, Z) + start(k, Z)) + start(n, X) * (2 * start(k, Z) + end(k, Z)));
                 double w_jz = (end(m, Y) * (2 * end(n, X) + start(n, X)) + start(m, Y) * (2 * start(n, X) + end(n, X)));
 
-                if (n == 0)
+                if (n == 0) {
                     curBuf(n, m, k, X) = -qx * dsx * w_jx;
+                }
 
                 if (n > 0 && n < ShapeSize - 1) {
                     curBuf(n, m, k, X) = curBuf(n - 1, m, k, X) - qx * dsx * w_jx;
                 }
 
-                if (m == 0)
+                if (m == 0) {
                     curBuf(n, m, k, Y) = -qy * dsy * w_jy;
+                }
                 if (m > 0 && m < ShapeSize - 1) {
                     curBuf(n, m, k, Y) = curBuf(n, m - 1, k, Y) - qy * dsy * w_jy;
                 }
-                if (k == 0)
+                if (k == 0) {
                     curBuf(n, m, k, Z) = -qz * dsz * w_jz;
+                }
                 if (k > 0 && k < ShapeSize - 1) {
                     curBuf(n, m, k, Z) = curBuf(n, m, k - 1, Z) - qz * dsz * w_jz;
                 }
@@ -311,10 +315,12 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
                                const Domain& domain, const PathPolicy& policy, const Deposit& deposit) {
     static_assert(Size == 4, "trajectory deposition uses a common four-node envelope");
     ParticleCurrentPath path{trial.coord, trial.coord, {}, false, false};
-    if (policy.active())
+    if (policy.active()) {
         path = current_particle_path(start, trial, domain, policy, shape_support_radius<ShapeFn>());
-    if (policy.events && path.crossing.clipped)
+    }
+    if (policy.events && path.crossing.clipped) {
         policy.events->record(trial, {path.crossing.fate, path.crossing.face});
+    }
     const Vector3R turn = domain.to_cell_coordinates(path.turn);
     const bool turn_fits = stencil_support_fits<ShapeFn>(start_shape, turn);
     Stencil3D<Size> turn_shape;
@@ -373,11 +379,12 @@ inline void move_and_calc_current_impl_reference(Array3D<std::vector<Particle>>&
             visit_current_path<ShapeFn>(start_shape, start, particle, domain, policy,
                                         [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
                                             decompose_esirkepov_current_reference(a, b, qx, qy, qz, curBuf);
-                                            if (cell_local)
+                                            if (cell_local) {
                                                 cellBuf += curBuf;
-                                            else
+                                            } else {
                                                 flush_current_buffer(fieldJ, curBuf, to_storage_index(a.origin),
                                                                      domain.grid, policy.periodic);
+                                            }
                                         });
         }
         flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
@@ -412,8 +419,9 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
             for (int j = 0; j < sizeY; ++j) {
                 for (int k = 0; k < sizeZ; ++k) {
                     std::vector<Particle>& particles = particlesData(i, j, k);
-                    if (particles.empty())
+                    if (particles.empty()) {
                         continue;
+                    }
 
                     const Vector3I cell_origin = deposition_origin(domain.to_cell_coordinates(particles.front().coord));
                     CurrentBuffer<SMAX> cellBuf;

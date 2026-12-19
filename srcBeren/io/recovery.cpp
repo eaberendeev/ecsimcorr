@@ -39,15 +39,17 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
     const std::string header = particle_header(particles.name());
 
     std::ofstream file(filename, std::ios::binary);
-    if (!file)
+    if (!file) {
         throw std::runtime_error("Cannot open " + filename.string());
+    }
 
     file << header;
     file.write(reinterpret_cast<const char*>(&count), sizeof(count));
     for (int cell = 0; cell < particles.size(); ++cell) {
         const std::vector<Particle>& bucket = particles(cell);
-        if (!bucket.empty())
+        if (!bucket.empty()) {
             file.write(reinterpret_cast<const char*>(bucket.data()), bucket.size() * sizeof(Particle));
+        }
     }
     close_output(file, filename);
 
@@ -62,27 +64,31 @@ int64_t read_particle_count(std::ifstream& file, int64_t size, const std::filesy
     const std::string expected = particle_header(name);
     std::string header(expected.size(), '\0');
     file.read(header.data(), std::ssize(header));
-    if (!file || header != expected)
+    if (!file || header != expected) {
         throw std::runtime_error("Invalid recovery particle header: " + filename.string());
+    }
 
     int64_t count = 0;
     file.read(reinterpret_cast<char*>(&count), sizeof(count));
     const int64_t payload_start = file.tellg();
-    if (!file || payload_start < 0 || size < payload_start)
+    if (!file || payload_start < 0 || size < payload_start) {
         throw std::runtime_error("Invalid recovery particle count or payload size: " + filename.string());
+    }
 
     const int64_t payload_size = size - payload_start;
     constexpr int64_t particle_size = sizeof(Particle);
-    if (count < 0 || count > INT64_MAX / particle_size || count * particle_size != payload_size)
+    if (count < 0 || count > INT64_MAX / particle_size || count * particle_size != payload_size) {
         throw std::runtime_error("Invalid recovery particle count or payload size: " + filename.string());
+    }
 
     return count;
 }
 
 int64_t write_manifest(const std::filesystem::path& filename, const nlohmann::json& state) {
     std::ofstream file(filename);
-    if (!file)
+    if (!file) {
         throw std::runtime_error("Cannot open " + filename.string());
+    }
 
     const std::string text = state.dump() + "\n";
     file << text;
@@ -95,24 +101,31 @@ int64_t write_manifest(const std::filesystem::path& filename, const nlohmann::js
 nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& particles) {
     const std::filesystem::path filename = source / manifest;
     std::ifstream file(filename);
-    if (!file)
+    if (!file) {
         throw std::runtime_error("Cannot open recovery checkpoint: " + filename.string());
+    }
 
     const nlohmann::json checkpoint =
         nlohmann::json::parse(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>(), nullptr, false);
-    if (!checkpoint.is_object())
+    if (!checkpoint.is_object()) {
         throw std::runtime_error("Invalid recovery checkpoint: " + filename.string());
-    if (checkpoint.at("step").get<int>() != timestep)
+    }
+    if (checkpoint.at("step").get<int>() != timestep) {
         throw std::runtime_error("Recovery checkpoint step does not match StartTimeStep: " + filename.string());
+    }
 
     std::set<std::string> requested;
-    for (const nlohmann::json& sp : particles.at("particles")) requested.insert(sp.at("Name").get<std::string>());
-    if (checkpoint.at("species").get<std::set<std::string>>() != requested)
+    for (const nlohmann::json& sp : particles.at("particles")) {
+        requested.insert(sp.at("Name").get<std::string>());
+    }
+    if (checkpoint.at("species").get<std::set<std::string>>() != requested) {
         throw std::runtime_error("Recovery checkpoint species do not match particles_config: " + filename.string());
+    }
 
     const nlohmann::json::const_iterator format = checkpoint.find("particle_format");
-    if (format == checkpoint.end() || !format->is_number_integer() || *format != particle_format)
+    if (format == checkpoint.end() || !format->is_number_integer() || *format != particle_format) {
         throw std::runtime_error("Unsupported recovery particle format: " + filename.string());
+    }
 
     return checkpoint;
 }
@@ -127,8 +140,9 @@ void read_particles_from_recovery(ParticlesArray& particles) {
 
     const std::filesystem::path filename = source / "Particles" / (particles.name() + ".backup");
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
-    if (!file)
+    if (!file) {
         throw std::runtime_error("Cannot open recovery particles: " + filename.string());
+    }
 
     const int64_t size = file.tellg();
     file.seekg(0);
@@ -141,22 +155,27 @@ void read_particles_from_recovery(ParticlesArray& particles) {
     for (int64_t remaining = count; remaining > 0;) {
         const int64_t batch = std::min(remaining, batch_size);
         file.read(reinterpret_cast<char*>(buffer.data()), batch * sizeof(Particle));
-        if (!file)
+        if (!file) {
             throw std::runtime_error("Truncated recovery particles: " + filename.string());
+        }
         for (int64_t i = 0; i < batch; ++i) {
             const Particle& particle = buffer[i];
-            for (int d = 0; d < 3; ++d)
-                if (!std::isfinite(particle.coord[d]) || !std::isfinite(particle.velocity[d]))
+            for (int d = 0; d < 3; ++d) {
+                if (!std::isfinite(particle.coord[d]) || !std::isfinite(particle.velocity[d])) {
                     throw std::runtime_error("Non-finite recovery particle: " + filename.string());
-            if (!domain.contains(particle.coord))
+                }
+            }
+            if (!domain.contains(particle.coord)) {
                 throw std::runtime_error("Recovery particle outside the domain: " + filename.string());
+            }
             particles.add_particle(particle);
         }
         remaining -= batch;
     }
 
-    if (file.peek() != std::ifstream::traits_type::eof())
+    if (file.peek() != std::ifstream::traits_type::eof()) {
         throw std::runtime_error("Trailing data in recovery particles: " + filename.string());
+    }
 
     timer.flat.m = size;
 }
@@ -183,8 +202,9 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
         write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
 
         nlohmann::json checkpoint = {{"step", timestep}, {"species", names}, {"particle_format", particle_format}};
-        if (pending_dt)
+        if (pending_dt) {
             checkpoint["pending_dt"] = *pending_dt;
+        }
         bytes += write_manifest(staging / manifest, checkpoint);
     } catch (...) {
         std::error_code ec;
@@ -194,8 +214,9 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
 
     // Replace the previous checkpoint only after every new file is closed, then drop the old data.
     std::filesystem::remove_all(previous);
-    if (std::filesystem::exists(destination))
+    if (std::filesystem::exists(destination)) {
         std::filesystem::rename(destination, previous);
+    }
     std::filesystem::rename(staging, destination);
     std::filesystem::remove_all(previous);
 

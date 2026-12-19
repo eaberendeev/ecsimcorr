@@ -49,9 +49,9 @@ void Simulation::init() {
     domain = domain_from_config(system_config);
     bc_handler = boundary_conditions_from_config(system_config, domain);
 
-    if (get_checked<double>(system_config, "StartFromTime") > 0)
-        recovery_manifest_ =
-            read_recovery_manifest(get_checked<int>(system_config, "StartTimeStep"), particles_config);
+    if (get_checked<double>(system_config, "StartFromTime") > 0) {
+        recovery_manifest_ = read_recovery_manifest(get_checked<int>(system_config, "StartTimeStep"), particles_config);
+    }
     init_fields();
     init_particles(particles_config);
     // Проверка сортов-продуктов secondary_emission после того, как созданы все
@@ -64,8 +64,9 @@ void Simulation::init() {
 
     logger::init();
     g_verbose_step = system_config.value("VerboseStep", false);
-    if (g_verbose_step)
+    if (g_verbose_step) {
         logger::info("VerboseStep enabled");
+    }
 
     std::cout << "Simulation initialized\n";
 }
@@ -74,8 +75,9 @@ namespace {
 // Step belongs to the inclusive profiling window and, when sampling is periodic,
 // to the first TIMER_PERIOD_LENGTH steps of its period.
 bool in_profiling_window(int timestep) {
-    if (timestep < envOptions::timerStartStep() || timestep > envOptions::timerEndStep())
+    if (timestep < envOptions::timerStartStep() || timestep > envOptions::timerEndStep()) {
         return false;
+    }
     const int period = envOptions::timerPeriodSteps();
     return period <= 0 || (timestep - 1) % period < envOptions::timerPeriodLength();
 }
@@ -92,8 +94,9 @@ void Simulation::calculate() {
               << "  dx=" << get_checked<double>(system_config, "Dx") << "  dt=" << dt_ << "\n";
     std::cout << "Steps: " << startTimeStep + 1 << ".." << lastTimestep << "\n";
 
-    if (collision_manager.enabled())
+    if (collision_manager.enabled()) {
         std::cout << "Collisions: enabled\n";
+    }
     std::cout << "\n";
 
     const int timeredSimSteps = envOptions::timeredSimSteps();
@@ -101,8 +104,9 @@ void Simulation::calculate() {
     const int timerEndStep = envOptions::timerEndStep();
     const bool periodicProfile = envOptions::timerPeriodSteps() > 0;
     timer::profiling_enabled = timerStartStep <= 0 && timerEndStep >= 0;
-    if (!timer::profiling_enabled)
+    if (!timer::profiling_enabled) {
         timer::clearFullProfile();
+    }
     make_diagnostic(0);
     // The timer tree collects one profiled group: it restarts at the first step of the
     // group and is printed at its last step, together with the trace of the group.
@@ -213,8 +217,9 @@ void Simulation::init_particles(const nlohmann::json& j) {
 void Simulation::advance_neutral_particles(double dt) {
     for (auto& entry : species) {
         auto& sp = *entry.second;
-        if (!sp.is_neutral())
+        if (!sp.is_neutral()) {
             continue;
+        }
         sp.move(dt);
         bc_handler.apply_to_particles(sp, species, domain);
         sp.update_cells(domain);
@@ -226,8 +231,9 @@ void Simulation::collect_current(Field3d& J) {
     J.setZero();
     for (const auto& kv : species) {
         const auto& sp = *kv.second;
-        if (!sp.is_neutral())
+        if (!sp.is_neutral()) {
             J.data() += sp.currentOnGrid.data();
+        }
     }
 }
 

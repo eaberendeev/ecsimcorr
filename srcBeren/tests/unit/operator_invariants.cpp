@@ -22,24 +22,31 @@ void sparse_sum_and_products_match_eigen() {
         const int rows = scenario == 0 ? 0 : 19, cols = 23;
         Operator a(rows, cols), b(rows, cols);
         std::vector<Eigen::Triplet<double>> ta, tb;
-        if (scenario > 1)
-            for (int r = 0; r < rows; ++r)
+        if (scenario > 1) {
+            for (int r = 0; r < rows; ++r) {
                 for (int c = 0; c < cols; ++c) {
-                    if ((r * 7 + c * 3 + scenario) % 11 == 0)
+                    if ((r * 7 + c * 3 + scenario) % 11 == 0) {
                         ta.emplace_back(r, c, 0.25 * (r - c));
-                    if ((r + c + scenario) % 7 == 0)
+                    }
+                    if ((r + c + scenario) % 7 == 0) {
                         tb.emplace_back(r, c, -0.25 * (r - c));
+                    }
                 }
+            }
+        }
         a.setFromTriplets(ta.begin(), ta.end());
         b.setFromTriplets(tb.begin(), tb.end());
         const Operator expected = a + b, actual = parallelSparseSum(a, b);
-        if (rows > 0)
+        if (rows > 0) {
             check::near((expected - actual).norm(), 0, 1e-13, "sparse union: empty rows, overlap, cancellation");
-        else
+        } else {
             check::require(actual.rows() == 0 && actual.cols() == cols && actual.nonZeros() == 0,
                            "empty sparse matrix shape/portrait changed");
+        }
         Field3d x(cols), result(rows);
-        for (int i = 0; i < cols; ++i) x[i] = std::cos(i * 0.7);
+        for (int i = 0; i < cols; ++i) {
+            x[i] = std::cos(i * 0.7);
+        }
         spmv(actual, x, result);
         check::near((result.data() - expected * x.data()).norm(), 0, 1e-12, "CSR multiply vs independent Eigen path");
         if (rows > 0) {
@@ -91,29 +98,40 @@ void yee_curl_and_divergence_match_known_fields() {
         curl_b = stencils.curlB;
         div = stencils.divE;
         Field3d e(domain.size(), 3), b(domain.size(), 3);
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
-                for (int k = 0; k < domain.size().z(); ++k)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
+                for (int k = 0; k < domain.size().z(); ++k) {
                     for (int d = 0; d < 3; ++d) {
                         e(i, j, k, d) = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d)[(d + 1) % 3];
                         b(i, j, k, d) = domain.storage_node_position(i, j, k, FieldType::MAGNETIC, d)[(d + 1) % 3];
                     }
+                }
+            }
+        }
         const Eigen::VectorXd ce = curl_e * e.data(), cb = curl_b * b.data();
-        for (int i = first; i < end; ++i)
-            for (int j = first; j < end; ++j)
-                for (int k = first; k < end; ++k)
+        for (int i = first; i < end; ++i) {
+            for (int j = first; j < end; ++j) {
+                for (int k = first; k < end; ++k) {
                     for (int d = 0; d < 3; ++d) {
                         check::near(ce[domain.vind(i, j, k, d)], -1, 1e-13, "curl E on an affine field");
                         check::near(cb[domain.vind(i, j, k, d)], -1, 1e-13, "curl B on an affine field");
                     }
+                }
+            }
+        }
         std::mt19937 engine(17);
         std::uniform_real_distribution<double> uniform(-1, 1);
-        for (int i = 0; i < e.capacity(); ++i) e[i] = uniform(engine);
+        for (int i = 0; i < e.capacity(); ++i) {
+            e[i] = uniform(engine);
+        }
         const Eigen::VectorXd identity = div * (curl_b * e.data());
-        for (int i = first; i < end; ++i)
-            for (int j = first; j < end; ++j)
-                for (int k = first; k < end; ++k)
+        for (int i = first; i < end; ++i) {
+            for (int j = first; j < end; ++j) {
+                for (int k = first; k < end; ++k) {
                     check::near(identity[domain.sind(i, j, k)], 0, 1e-12, "discrete div(curl B) must vanish");
+                }
+            }
+        }
     }
 }
 
@@ -123,7 +141,7 @@ void yee_curl_and_divergence_match_known_fields() {
 void periodic_overlap_counts_each_deposit_once() {
     const std::array<Face, 3> faces{Face::XMIN, Face::YMIN, Face::ZMIN};
     constexpr int ghost = GHOST_CELLS;
-    for (int period : {1, 2, 3, 7})
+    for (int period : {1, 2, 3, 7}) {
         for (int axis = 0; axis < 3; ++axis) {
             Domain domain;
             Vector3I cells(4, 5, 6);
@@ -133,12 +151,14 @@ void periodic_overlap_counts_each_deposit_once() {
             PeriodicBoundaryCondition boundary(faces[axis]);
             for (int components : {1, 3}) {
                 Field3d field(sizes, components);
-                for (int i = 0; i < field.capacity(); ++i) field[i] = 0.2 + std::sin(0.37 * i);
+                for (int i = 0; i < field.capacity(); ++i) {
+                    field[i] = 0.2 + std::sin(0.37 * i);
+                }
                 const Field3d before = field;
                 boundary.apply_to_fields(field, components == 1 ? FieldType::DENSITY : FieldType::CURRENT, domain);
                 double owner_sum = 0, original_sum = before.data().sum();
-                for (int i = 0; i < sizes.x(); ++i)
-                    for (int j = 0; j < sizes.y(); ++j)
+                for (int i = 0; i < sizes.x(); ++i) {
+                    for (int j = 0; j < sizes.y(); ++j) {
                         for (int k = 0; k < sizes.z(); ++k) {
                             Vector3I node(i, j, k);
                             const int alias = node[axis];
@@ -150,13 +170,17 @@ void periodic_overlap_counts_each_deposit_once() {
                                 }
                                 check::near(field(i, j, k, d), double(expected), 1e-13,
                                             "periodic density/current aliases sum original deposits once");
-                                if (alias >= ghost && alias < ghost + period)
+                                if (alias >= ghost && alias < ghost + period) {
                                     owner_sum += field(i, j, k, d);
+                                }
                             }
                         }
+                    }
+                }
                 check::near(owner_sum, original_sum, 2e-11, "one periodic copy preserves total deposited quantity");
             }
         }
+    }
 }
 
 // Three short periodic axes meet at halo corners: each deposited contribution
@@ -165,27 +189,37 @@ void periodic_corner_overlap_preserves_total() {
     Domain domain;
     domain.init(Vector3I(1, 2, 3), Vector3R(0.7, 1.1, 0.9));
     std::vector<std::unique_ptr<FieldBoundaryCondition>> conditions;
-    for (Face face : {Face::XMIN, Face::YMIN, Face::ZMIN})
+    for (Face face : {Face::XMIN, Face::YMIN, Face::ZMIN}) {
         conditions.push_back(std::make_unique<PeriodicBoundaryCondition>(face));
+    }
     FieldBoundaryConditions boundaries(std::move(conditions), {true, true, true});
     Field3d density(domain.size(), 1);
-    for (int i = 0; i < density.capacity(); ++i) density[i] = 0.2 + std::sin(0.37 * i);
+    for (int i = 0; i < density.capacity(); ++i) {
+        density[i] = 0.2 + std::sin(0.37 * i);
+    }
     const Field3d original = density;
     boundaries.apply_to_fields(density, FieldType::DENSITY, domain);
     const auto active = boundaries.active_range(domain.grid);
     double total = 0;
-    for (int i = 0; i < domain.size().x(); ++i)
-        for (int j = 0; j < domain.size().y(); ++j)
+    for (int i = 0; i < domain.size().x(); ++i) {
+        for (int j = 0; j < domain.size().y(); ++j) {
             for (int k = 0; k < domain.size().z(); ++k) {
                 long double expected = 0;
-                for (int x = i % 1; x < domain.size().x(); x += 1)
-                    for (int y = j % 2; y < domain.size().y(); y += 2)
-                        for (int z = k % 3; z < domain.size().z(); z += 3) expected += original(x, y, z, 0);
+                for (int x = i % 1; x < domain.size().x(); x += 1) {
+                    for (int y = j % 2; y < domain.size().y(); y += 2) {
+                        for (int z = k % 3; z < domain.size().z(); z += 3) {
+                            expected += original(x, y, z, 0);
+                        }
+                    }
+                }
                 check::near(density(i, j, k, 0), double(expected), 1e-13, "periodic corner alias sum");
                 if (i >= active.start.x() && i < active.end.x() && j >= active.start.y() && j < active.end.y() &&
-                    k >= active.start.z() && k < active.end.z())
+                    k >= active.start.z() && k < active.end.z()) {
                     total += density(i, j, k, 0);
+                }
             }
+        }
+    }
     check::near(total, original.data().sum(), 1e-12, "three-axis periodic overlap conserves one-copy charge");
 }
 
@@ -209,11 +243,14 @@ void periodic_response_on_unknowns_sums_images() {
                  .first->second;
         std::mt19937 gen(17 + period);
         std::uniform_real_distribution<double> unit(0.0, 1.0);
-        for (int p = 0; p < 40; ++p)
+        for (int p = 0; p < 40; ++p) {
             sp.add_particle(Particle(Vector3R(unit(gen) * 0.7 * period, unit(gen) * 3.3, unit(gen) * 1.8),
                                      Vector3R::Constant(0.0)));
+        }
         Field3d b(domain.size(), 3);
-        for (int i = 0; i < b.capacity(); ++i) b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+        for (int i = 0; i < b.capacity(); ++i) {
+            b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+        }
 
         const int n = 3 * domain.total_size();
         std::vector<int> storage(n);
@@ -231,10 +268,13 @@ void periodic_response_on_unknowns_sums_images() {
 
         Eigen::MatrixXd expected = Eigen::MatrixXd::Zero(system.unknowns(), system.unknowns());
         // Fixed components (outside the field domain along z) carry no response.
-        for (int row = 0; row < n; ++row)
-            for (Operator::InnerIterator it(raw, row); it; ++it)
-                if (system.unknown_index[row] >= 0 && system.unknown_index[it.col()] >= 0)
+        for (int row = 0; row < n; ++row) {
+            for (Operator::InnerIterator it(raw, row); it; ++it) {
+                if (system.unknown_index[row] >= 0 && system.unknown_index[it.col()] >= 0) {
                     expected(system.unknown_index[row], system.unknown_index[it.col()]) += it.value();
+                }
+            }
+        }
         check::require(expected.norm() > 0, "nontrivial periodic response");
         check::near((Eigen::MatrixXd(system.L) - expected).norm(), 0, 1e-14 * expected.norm(),
                     "response on unknowns equals the image sum of the storage response");
@@ -258,10 +298,13 @@ void predictor_matrix_matches_pruned_sum() {
              .first->second;
     std::mt19937 gen(5);
     std::uniform_real_distribution<double> unit(0.0, 1.0);
-    for (int p = 0; p < 30; ++p)
+    for (int p = 0; p < 30; ++p) {
         sp.add_particle(Particle(Vector3R(1.0 + unit(gen), 1.5 + unit(gen), 1.0 + unit(gen)), Vector3R::Zero()));
+    }
     Field3d b(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+    for (int i = 0; i < b.capacity(); ++i) {
+        b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+    }
     Array3D<int8_t> occupied(domain.size());
     ecsim_response::mark_occupied_cells(sp, occupied);
     system.cover_cells(occupied);
@@ -271,10 +314,14 @@ void predictor_matrix_matches_pruned_sum() {
 
     const Operator sum = system.IM + system.L;
     std::vector<Trip> trips;
-    for (int row = 0; row < sum.rows(); ++row)
-        for (Operator::InnerIterator it(sum, row); it; ++it)
-            if (system.IM.coeff(row, it.col()) != 0.0 || std::abs(system.L.coeff(row, it.col())) > LMAT_VALUE_TOLERANCE)
+    for (int row = 0; row < sum.rows(); ++row) {
+        for (Operator::InnerIterator it(sum, row); it; ++it) {
+            if (system.IM.coeff(row, it.col()) != 0.0 ||
+                std::abs(system.L.coeff(row, it.col())) > LMAT_VALUE_TOLERANCE) {
                 trips.emplace_back(row, it.col(), it.value());
+            }
+        }
+    }
     Operator expected(sum.rows(), sum.cols());
     expected.setFromTriplets(trips.begin(), trips.end());
     expected.makeCompressed();
@@ -282,8 +329,9 @@ void predictor_matrix_matches_pruned_sum() {
     const Operator& actual = system.predictor_matrix();
     check::require(std::ssize(trips) < sum.nonZeros(), "some pattern entries are dropped");
     check::equal(actual.nonZeros(), expected.nonZeros(), "kept entries");
-    for (int row = 0; row <= actual.rows(); ++row)
+    for (int row = 0; row <= actual.rows(); ++row) {
         check::equal(actual.outerIndexPtr()[row], expected.outerIndexPtr()[row], "row starts");
+    }
     for (int p = 0; p < actual.nonZeros(); ++p) {
         check::equal(actual.innerIndexPtr()[p], expected.innerIndexPtr()[p], "columns");
         check::near(actual.valuePtr()[p], expected.valuePtr()[p], 0, "values");
@@ -300,13 +348,16 @@ static bool covered_response_matches_full(EcsimFieldSystem& system, const Domain
              .first->second;
     std::mt19937 gen(seed);
     std::uniform_real_distribution<double> unit(0.0, 1.0);
-    for (int p = 0; p < 60; ++p)
+    for (int p = 0; p < 60; ++p) {
         sp.add_particle(
             Particle(Vector3R(lo.x() + (hi.x() - lo.x()) * unit(gen), lo.y() + (hi.y() - lo.y()) * unit(gen),
                               lo.z() + (hi.z() - lo.z()) * unit(gen)),
                      Vector3R::Constant(0.1)));
+    }
     Field3d b(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+    for (int i = 0; i < b.capacity(); ++i) {
+        b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+    }
 
     Array3D<int8_t> occupied(domain.size());
     ecsim_response::mark_occupied_cells(sp, occupied);
@@ -389,20 +440,27 @@ void faraday_uses_both_electric_endpoints() {
     maxwell.init(assemble_maxwell_stencils(domain, boundaries));
     Field3d E(domain.size(), 3), En(domain.size(), 3), B(domain.size(), 3), Bn(domain.size(), 3);
     B.data().setConstant(0.3);
-    for (int i = 0; i < domain.size().x(); ++i)
-        for (int j = 0; j < domain.size().y(); ++j)
-            for (int k = 0; k < domain.size().z(); ++k)
+    for (int i = 0; i < domain.size().x(); ++i) {
+        for (int j = 0; j < domain.size().y(); ++j) {
+            for (int k = 0; k < domain.size().z(); ++k) {
                 for (int d = 0; d < 3; ++d) {
                     E(i, j, k, d) = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d)[(d + 1) % 3];
                 }
+            }
+        }
+    }
     // Distinct endpoints detect using E or En alone in place of their average.
     En = 3.0 * E;
     maxwell.advance_magnetic_field(Bn, B, E, En, 0.2);
-    for (int i = GHOST_CELLS + 1; i < domain.size().x() - GHOST_CELLS - 1; ++i)
-        for (int j = GHOST_CELLS + 1; j < domain.size().y() - GHOST_CELLS - 1; ++j)
-            for (int k = GHOST_CELLS + 1; k < domain.size().z() - GHOST_CELLS - 1; ++k)
-                for (int d = 0; d < 3; ++d)
+    for (int i = GHOST_CELLS + 1; i < domain.size().x() - GHOST_CELLS - 1; ++i) {
+        for (int j = GHOST_CELLS + 1; j < domain.size().y() - GHOST_CELLS - 1; ++j) {
+            for (int k = GHOST_CELLS + 1; k < domain.size().z() - GHOST_CELLS - 1; ++k) {
+                for (int d = 0; d < 3; ++d) {
                     check::near(Bn(i, j, k, d), 0.7, 1e-13, "Faraday sign, dt and endpoint average");
+                }
+            }
+        }
+    }
     E.data().setConstant(0.6);
     En = E;
     maxwell.advance_magnetic_field(Bn, B, E, En, 0.2);

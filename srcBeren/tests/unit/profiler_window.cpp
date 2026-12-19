@@ -33,8 +33,9 @@ void disabled_and_nested_timers() {
         timer::profiling_enabled = true;
     }
     timer::profiling_enabled = false;
-    for (int thread = 0; thread < timer::maxThreads; ++thread)
+    for (int thread = 0; thread < timer::maxThreads; ++thread) {
         check::equal(timer::currEvents[thread].val, int64_t{0}, "disabled timers must not reserve events");
+    }
     check::equal(timer::globalTimer.fieldCalls("disabled"), 0, "disabled timer must not enter the tree");
     timer::profiling_enabled = true;
     timer::clearTree();
@@ -72,8 +73,9 @@ int tree_calls(const std::string& filename, const std::string& scope) {
     while (std::getline(tree, line)) {
         const std::string marker = "> " + scope + ": ";
         const std::size_t position = line.find(marker);
-        if (position != std::string::npos)
+        if (position != std::string::npos) {
             calls += std::stoi(line.substr(position + marker.size()));
+        }
     }
     return calls;
 }
@@ -157,8 +159,9 @@ void inclusive_window_and_step_output(bool include_zero) {
                 found_startup = found_startup || event.value("name", "") == "startup before calculate";
             }
             check::require(found_worker, "window profile contains parallel worker events");
-            if (step == 2)
+            if (step == 2) {
                 check::equal(found_startup, include_zero, "step-zero window controls initialization events");
+            }
         }
     }
     std::ifstream timing("beren3d.log");
@@ -166,8 +169,9 @@ void inclusive_window_and_step_output(bool include_zero) {
     int expected_step = 1;
     while (std::getline(timing, line)) {
         const auto marker = line.find("Step wall time: ");
-        if (marker == std::string::npos)
+        if (marker == std::string::npos) {
             continue;
+        }
         std::istringstream record(line);
         char open_bracket = 0, close_bracket = 0;
         int step = -1;
@@ -190,9 +194,10 @@ void inclusive_window_and_step_output(bool include_zero) {
     quiet_simulation.calculate();
     quiet_simulation.finalize();
     std::ifstream quiet_log("beren3d.log");
-    while (std::getline(quiet_log, line))
+    while (std::getline(quiet_log, line)) {
         check::require(line.find("Step wall time:") == std::string::npos,
                        "VerboseStep=false suppresses step timing through LOG_STEP");
+    }
 }
 
 class PeriodicSteps : public Simulation {

@@ -34,27 +34,32 @@ void generation_preserves_sampling_energy_and_rng(int count, bool bound, bool ne
         const double z = center.z() + extent.z() * (1 - 2 * uniform(stream));
         const Vector3R position = Vector3R(x, y, z) + (bound ? dt * velocity : Vector3R(0, 0, 0));
         if (position.x() >= 0 && position.x() <= 4 && position.y() >= 0 && position.y() <= 4 && position.z() >= 0 &&
-            position.z() <= 4)
+            position.z() <= 4) {
             expected.push_back(position);
+        }
     }
-    for (int cell = 0; cell < species.size(); ++cell)
+    for (int cell = 0; cell < species.size(); ++cell) {
         for (const Particle& particle : species(cell)) {
             actual.push_back(particle.coord);
             check::vector(particle.velocity, velocity, 0, "prescribed injection velocity");
         }
+    }
     const auto less = [](const Vector3R& a, const Vector3R& b) {
-        if (a.x() != b.x())
+        if (a.x() != b.x()) {
             return a.x() < b.x();
-        if (a.y() != b.y())
+        }
+        if (a.y() != b.y()) {
             return a.y() < b.y();
+        }
         return a.z() < b.z();
     };
     std::sort(actual.begin(), actual.end(), less);
     std::sort(expected.begin(), expected.end(), less);
     check::equal(actual.size(), expected.size(), "clipping preserves exactly the accepted samples");
     check::require(!actual.empty() && actual.size() < static_cast<size_t>(count), "exercise acceptance and rejection");
-    for (size_t i = 0; i < actual.size(); ++i)
+    for (size_t i = 0; i < actual.size(); ++i) {
         check::vector(actual[i], expected[i], 0, "coordinate stream and bound-injection drift");
+    }
     check::equal(injected.count, static_cast<int>(actual.size()), "generation result counts accepted particles");
     check::near(injected.energy, actual.size() * 0.5 * 2 * 0.5 * velocity.squaredNorm(), 1e-12,
                 "injection energy includes only accepted particles");
@@ -94,9 +99,10 @@ void fractional_injection_matches_rate_and_accepted_particles() {
                 check::equal(species.step_state.injection_count, accepted, "step count includes only accepted samples");
                 check::equal(species.get_total_num_of_particles(), total_accepted, "fractional injection population");
                 check::near(energy, accepted * 0.125, 0, "accepted injection energy");
-                if (!clipped)
+                if (!clipped) {
                     check::equal(total_accepted, static_cast<int>(std::floor(step * rate)),
                                  "integrated fractional rate");
+                }
             }
         }
     }
@@ -142,11 +148,11 @@ void redistribution_preserves_particles_and_cell_membership() {
     int id = 0;
     // All 27 offsets, including stationary particles; both directions of each
     // axis and all coloring classes are populated. Every displacement is < dx.
-    for (int x = 2; x < 6; ++x)
-        for (int y = 2; y < 6; ++y)
-            for (int z = 2; z < 6; ++z)
-                for (int dx = -1; dx <= 1; ++dx)
-                    for (int dy = -1; dy <= 1; ++dy)
+    for (int x = 2; x < 6; ++x) {
+        for (int y = 2; y < 6; ++y) {
+            for (int z = 2; z < 6; ++z) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    for (int dy = -1; dy <= 1; ++dy) {
                         for (int dz = -1; dz <= 1; ++dz) {
                             const Vector3R position((x + 0.5) * 0.7, (y + 0.5) * 1.1, (z + 0.5) * 0.9);
                             // Velocity identifies the particle without modifying Particle's layout.
@@ -157,14 +163,21 @@ void redistribution_preserves_particles_and_cell_membership() {
                                 id, Particle(position + Vector3R(dx * 0.6 * 0.7, dy * 0.6 * 1.1, dz * 0.6 * 0.9),
                                              velocity));
                         }
+                    }
+                }
+            }
+        }
+    }
     const double energy_before = species.get_kinetic_energy();
-    for (int cell = 0; cell < species.size(); ++cell)
-        for (Particle& particle : species(cell))
+    for (int cell = 0; cell < species.size(); ++cell) {
+        for (Particle& particle : species(cell)) {
             particle.coord = expected.at(static_cast<int>(particle.velocity.x())).coord;
+        }
+    }
     species.update_cells(domain);
     check::equal(species.get_total_num_of_particles(), id, "redistribution preserves particle count");
     std::map<int, int> occurrences;
-    for (int cell = 0; cell < species.size(); ++cell)
+    for (int cell = 0; cell < species.size(); ++cell) {
         for (const Particle& particle : species(cell)) {
             const int particle_id = static_cast<int>(particle.velocity.x());
             const Particle& reference = expected.at(particle_id);
@@ -175,16 +188,19 @@ void redistribution_preserves_particles_and_cell_membership() {
             check::equal(cell, domain.sind(index.x(), index.y(), index.z()),
                          "particle belongs to its destination cell");
         }
-    for (const auto& [particle_id, particle] : expected)
+    }
+    for (const auto& [particle_id, particle] : expected) {
         check::equal(occurrences[particle_id], 1, "each particle occurs exactly once");
+    }
     check::near(species.get_kinetic_energy(), energy_before, 1e-6, "redistribution conserves kinetic energy");
     // A second pass must leave the order within every cell unchanged.
     const Array3D<std::vector<Particle>> settled = species.cells();
     species.update_cells(domain);
     for (int cell = 0; cell < species.size(); ++cell) {
         check::equal(species(cell).size(), settled(cell).size(), "settled cell size");
-        for (size_t i = 0; i < settled(cell).size(); ++i)
+        for (size_t i = 0; i < settled(cell).size(); ++i) {
             check::vector(species(cell)[i].velocity, settled(cell)[i].velocity, 0, "settled order");
+        }
     }
 }
 
@@ -203,7 +219,7 @@ void species_parameters_preserve_normalization_and_validation() {
     check::require(neutral.is_neutral() && named_neutral.is_neutral(), "neutral classification contract");
     ParticlesArray empty_density(check::species("empty", -1, 1, 0), domain);
     check::near(empty_density.mpw(), 0, 0, "zero density remains supported");
-    for (const std::string key : {"Charge", "Mass", "Density"})
+    for (const std::string key : {"Charge", "Mass", "Density"}) {
         for (double value : {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
             nlohmann::json invalid = config;
             invalid[key] = value;
@@ -215,6 +231,7 @@ void species_parameters_preserve_normalization_and_validation() {
             }
             check::require(rejected, "nonfinite " + key + " must be rejected");
         }
+    }
     for (const auto& [key, value] :
          std::map<std::string, double>{{"Mass", 0}, {"Density", -1}, {"NumPartPerCell", 0}}) {
         nlohmann::json invalid = config;
@@ -232,13 +249,16 @@ void species_parameters_preserve_normalization_and_validation() {
 
 int main() {
     return check::run([] {
-        for (int count : {31, 15017})
-            for (bool bound : {false, true})
-                for (bool neutral : {false, true})
+        for (int count : {31, 15017}) {
+            for (bool bound : {false, true}) {
+                for (bool neutral : {false, true}) {
                     check::scenario(
                         "Generation: RNG streams, clipping and accepted energy; count=" + std::to_string(count) +
                             (bound ? " bound" : " initial") + (neutral ? " neutral" : " charged"),
                         [&] { generation_preserves_sampling_energy_and_rng(count, bound, neutral); });
+                }
+            }
+        }
         check::scenario("Fractional injection: one rate sample per step, accepted count and energy",
                         fractional_injection_matches_rate_and_accepted_particles);
         check::scenario("Species parameters: normalized weight, neutral identity and invalid inputs",

@@ -60,8 +60,9 @@ struct Entry {
 };
 
 static bool operator<(const Entry& a, const Entry& b) {
-    if (a.row != b.row)
+    if (a.row != b.row) {
         return a.row < b.row;
+    }
     return a.col < b.col;
 }
 
@@ -71,8 +72,9 @@ static std::vector<Entry> extractEntries(const Operator& mat, double tol) {
     std::vector<Entry> res;
     for (int row = 0; row < mat.outerSize(); ++row) {
         for (Operator::InnerIterator it(mat, row); it; ++it) {
-            if (!std::isfinite(it.value()))
+            if (!std::isfinite(it.value())) {
                 throw std::runtime_error("nonfinite matrix entry before structure filtering");
+            }
             if (std::abs(it.value()) > tol) {
                 res.push_back({row, static_cast<int>(it.col()), it.value()});
             }
@@ -185,8 +187,9 @@ static Operator dictToCSR(const Dict& dict, int n) {
     trips.reserve(dictSize(dict));
     for (const auto& [row, cols] : dict) {
         for (const auto& [col, val] : cols) {
-            if (!std::isfinite(val))
+            if (!std::isfinite(val)) {
                 throw std::runtime_error("nonfinite particle oracle entry");
+            }
             if (std::abs(val) > ZERO_TOL) {
                 trips.emplace_back(row, col, val);
             }
@@ -354,8 +357,9 @@ static Dict assemble_response_directly_from_particles(const ParticlesArray& sp, 
                                     for (int j1 = 0; j1 < SMAX; ++j1) {
                                         for (int k1 = 0; k1 < SMAX; ++k1) {
                                             const double val = core * s1 * shape(c2, i1, j1, k1);
-                                            if (!std::isfinite(val))
+                                            if (!std::isfinite(val)) {
                                                 throw std::runtime_error("nonfinite particle contribution");
+                                            }
                                             if (std::abs(val) > DICT_TOL) {
                                                 dict[row][nodeVind(c2, i1, j1, k1)] += val;
                                             }
@@ -400,13 +404,16 @@ static Vector3R affine_magnetic_field(const Vector3R& position) {
 
 static void fillAffineFieldB(Field3d& fieldB, const Domain& domain) {
     const Vector3I size = fieldB.sizes();
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
-            for (int k = 0; k < size.z(); ++k)
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
+            for (int k = 0; k < size.z(); ++k) {
                 for (int component = 0; component < 3; ++component) {
                     const auto position = domain.storage_node_position(i, j, k, FieldType::MAGNETIC, component);
                     fieldB(i, j, k, component) = affine_magnetic_field(position)[component];
                 }
+            }
+        }
+    }
 }
 
 // Partition of unity gives sum_{g,g'} L_{g,c;g',d} = sum_p betaL_p matB_p[c,d].
@@ -416,7 +423,7 @@ static void check_integrated_response(const Operator& matrix, const ParticlesArr
                                       const std::string& label) {
     double expected[3][3] = {};
     double actual[3][3] = {};
-    for (int cell = 0; cell < species.size(); ++cell)
+    for (int cell = 0; cell < species.size(); ++cell) {
         for (const auto& particle : species(cell)) {
             const Vector3R b = (0.5 * dt * species.charge() / species.mass()) * affine_magnetic_field(particle.coord);
             const double betaL = 0.25 * dt * dt * (species.charge() / species.mass()) *
@@ -424,12 +431,19 @@ static void check_integrated_response(const Operator& matrix, const ParticlesArr
             const double rotation[3][3] = {{1 + b.x() * b.x(), b.z() + b.x() * b.y(), -b.y() + b.x() * b.z()},
                                            {-b.z() + b.y() * b.x(), 1 + b.y() * b.y(), b.x() + b.y() * b.z()},
                                            {b.y() + b.z() * b.x(), -b.x() + b.z() * b.y(), 1 + b.z() * b.z()}};
-            for (int c = 0; c < 3; ++c)
-                for (int d = 0; d < 3; ++d) expected[c][d] += betaL * rotation[c][d];
+            for (int c = 0; c < 3; ++c) {
+                for (int d = 0; d < 3; ++d) {
+                    expected[c][d] += betaL * rotation[c][d];
+                }
+            }
         }
-    for (int row = 0; row < matrix.outerSize(); ++row)
-        for (Operator::InnerIterator it(matrix, row); it; ++it) actual[it.row() % 3][it.col() % 3] += it.value();
-    for (int c = 0; c < 3; ++c)
+    }
+    for (int row = 0; row < matrix.outerSize(); ++row) {
+        for (Operator::InnerIterator it(matrix, row); it; ++it) {
+            actual[it.row() % 3][it.col() % 3] += it.value();
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
         for (int d = 0; d < 3; ++d) {
             check::require(std::isfinite(actual[c][d]) && std::isfinite(expected[c][d]), label + " finite response");
             check::require(valuesClose(actual[c][d], expected[c][d]),
@@ -437,6 +451,7 @@ static void check_integrated_response(const Operator& matrix, const ParticlesArr
                                "): actual=" + std::to_string(actual[c][d]) +
                                ", expected=" + std::to_string(expected[c][d]));
         }
+    }
 }
 
 // Runs both assembly paths on the same particle state and compares them.
@@ -477,18 +492,25 @@ static void compare_production_and_particle_response(const std::string& scenario
     check::require(sp.mass() != 0.0, scenario + " [" + stage + "] sanity: mass != 0");
     check::require(sp.mpw() > 0.0, scenario + " [" + stage + "] sanity: mpw > 0");
     double maxFieldB = 0.0;
-    for (int i = 0; i < fieldB.sizes().x(); ++i)
-        for (int j = 0; j < fieldB.sizes().y(); ++j)
-            for (int k = 0; k < fieldB.sizes().z(); ++k)
-                for (int d = 0; d < 3; ++d) maxFieldB = std::max(maxFieldB, std::fabs(fieldB(i, j, k, d)));
+    for (int i = 0; i < fieldB.sizes().x(); ++i) {
+        for (int j = 0; j < fieldB.sizes().y(); ++j) {
+            for (int k = 0; k < fieldB.sizes().z(); ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    maxFieldB = std::max(maxFieldB, std::fabs(fieldB(i, j, k, d)));
+                }
+            }
+        }
+    }
     check::require(maxFieldB > 0.0, scenario + " [" + stage + "] sanity: fieldB != 0");
     // non-empty scenarios must produce a non-empty matrix with non-trivial values
     if (sp.get_total_num_of_particles() > 0) {
         check::require(out.production_nnz > 0, scenario + " [" + stage + "] sanity: nnz(production) > 0");
         double maxAbs = 0.0;
-        for (int row = 0; row < out.production_matrix.outerSize(); ++row)
-            for (Operator::InnerIterator it(out.production_matrix, row); it; ++it)
+        for (int row = 0; row < out.production_matrix.outerSize(); ++row) {
+            for (Operator::InnerIterator it(out.production_matrix, row); it; ++it) {
                 maxAbs = std::max(maxAbs, std::fabs(it.value()));
+            }
+        }
         check::require(maxAbs > SANITY_MIN_ABS_VALUE, scenario + " [" + stage + "] sanity: max|Lmat2| > " +
                                                           std::to_string(SANITY_MIN_ABS_VALUE) + " (got " +
                                                           std::to_string(maxAbs) + ")");
@@ -566,7 +588,9 @@ static void run_particle_configuration(const std::string& scenario, void (*popul
         }
         omp_set_num_threads(original_threads);
         // A formerly populated species must not leave stale response entries.
-        for (int i = 0; i < sp.size(); ++i) sp(i).clear();
+        for (int i = 0; i < sp.size(); ++i) {
+            sp(i).clear();
+        }
         compare_production_and_particle_response(scenario, "assemble-empty", unknowns, response, species, fieldB,
                                                  domain, out);
     }
@@ -630,42 +654,51 @@ static void populate_dense_shape_subcell(ParticlesArray& sp, std::mt19937& gen) 
 static void populate_all_shape_subcells(ParticlesArray& sp, std::mt19937& gen) {
     // All eight combinations of shifted Yee support in one physical cell.
     // Each bucket exercises batches of 16 and the 8+4+2+1 tail.
-    for (int x = 0; x < 2; ++x)
-        for (int y = 0; y < 2; ++y)
-            for (int z = 0; z < 2; ++z)
+    for (int x = 0; x < 2; ++x) {
+        for (int y = 0; y < 2; ++y) {
+            for (int z = 0; z < 2; ++z) {
                 for (int n = 0; n < 95; ++n) {
                     const Vector3R coord(0.23 + 0.04 * x + uniform(gen, -0.005, 0.005),
                                          0.23 + 0.04 * y + uniform(gen, -0.005, 0.005),
                                          0.23 + 0.04 * z + uniform(gen, -0.005, 0.005));
                     sp.add_particle(Particle(coord, Vector3R::Zero()));
                 }
+            }
+        }
+    }
     // Also exercise exact and adjacent shifted-support boundaries.
-    for (double offset : {-1e-12, 0.0, 1e-12})
+    for (double offset : {-1e-12, 0.0, 1e-12}) {
         sp.add_particle(Particle(Vector3R(0.25 + offset, 0.25 - offset, 0.25), Vector3R::Zero()));
+    }
 }
 
 // Large local population stresses repeated vector batches and every support bucket.
 static void populate_large_cloud(ParticlesArray& sp, std::mt19937& gen) {
-    for (int n = 0; n < 32771; ++n)
+    for (int n = 0; n < 32771; ++n) {
         sp.add_particle(
             Particle(Vector3R(uniform(gen, 0.201, 0.299), uniform(gen, 0.201, 0.299), uniform(gen, 0.201, 0.299)),
                      Vector3R::Zero()));
+    }
 }
 
 static void populate_negative_halo(ParticlesArray& sp, std::mt19937& gen) {
     // With two ghost layers, both Linear Yee supports of logical cell -1
     // remain allocated. Fill all eight support buckets, including batch tails.
-    for (int x = 0; x < 2; ++x)
-        for (int y = 0; y < 2; ++y)
-            for (int z = 0; z < 2; ++z)
+    for (int x = 0; x < 2; ++x) {
+        for (int y = 0; y < 2; ++y) {
+            for (int z = 0; z < 2; ++z) {
                 for (int n = 0; n < 95; ++n) {
                     const Vector3R coord(-0.075 + 0.05 * x + uniform(gen, -0.005, 0.005),
                                          -0.075 + 0.05 * y + uniform(gen, -0.005, 0.005),
                                          -0.075 + 0.05 * z + uniform(gen, -0.005, 0.005));
                     sp.add_particle(Particle(coord, Vector3R::Zero()));
                 }
-    for (double x : {std::nextafter(-0.05, -1.0), -0.05, std::nextafter(-0.05, 0.0), -1e-16, 0.0})
+            }
+        }
+    }
+    for (double x : {std::nextafter(-0.05, -1.0), -0.05, std::nextafter(-0.05, 0.0), -1e-16, 0.0}) {
         sp.add_particle(Particle(Vector3R(x, -0.05, -0.025), Vector3R::Zero()));
+    }
 }
 
 static void populate_every_cell(ParticlesArray& sp, std::mt19937& gen) {
@@ -754,8 +787,9 @@ int main() {
         run_particle_configuration("all_shape_subcells", populate_all_shape_subcells);
         run_particle_configuration("large_cloud", populate_large_cloud);
         // Particles in the first halo bin reach one node below it: two layers are needed.
-        if constexpr (GHOST_CELLS >= 2)
+        if constexpr (GHOST_CELLS >= 2) {
             run_particle_configuration("negative_halo", populate_negative_halo);
+        }
         run_particle_configuration("full_fill", populate_every_cell);
         run_particle_configuration("random_scatter", populate_random_cloud);
         run_particle_configuration("boundaries", populate_domain_faces_and_corners);

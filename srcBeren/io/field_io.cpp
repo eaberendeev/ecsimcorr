@@ -15,15 +15,17 @@
 
 void flush_output(std::ofstream& file, const std::filesystem::path& filename) {
     file.flush();
-    if (!file)
+    if (!file) {
         throw std::runtime_error("Cannot write " + filename.string());
+    }
 }
 
 void close_output(std::ofstream& file, const std::filesystem::path& filename) {
     flush_output(file, filename);
     file.close();
-    if (!file)
+    if (!file) {
         throw std::runtime_error("Cannot close " + filename.string());
+    }
 }
 
 void write_field_to_file(const std::filesystem::path& dataName, const Field3d& field) {
@@ -59,25 +61,31 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
     file_bin.read(reinterpret_cast<char*>(&size_x), sizeof(size_x));
     file_bin.read(reinterpret_cast<char*>(&size_y), sizeof(size_y));
     file_bin.read(reinterpret_cast<char*>(&size_z), sizeof(size_z));
-    if (!file_bin)
+    if (!file_bin) {
         throw std::runtime_error("Truncated recovery field header: " + dataName.string());
+    }
 
     const Vector3I sizes = field.sizes();
-    if (field.nd() <= 0 || size_x != sizes.x() || size_y != sizes.y() || size_z != sizes.z())
+    if (field.nd() <= 0 || size_x != sizes.x() || size_y != sizes.y() || size_z != sizes.z()) {
         throw std::runtime_error("Recovery field dimensions do not match: " + dataName.string());
+    }
 
     // Validate the complete payload before replacing any live field values.
     SmartPtr<double> data3d(field.capacity());
     const int64_t bytes = field.capacity() * sizeof(double);
     file_bin.read(reinterpret_cast<char*>(data3d.get()), bytes);
     timer.flat.m = 3 * sizeof(int) + bytes;
-    if (!file_bin)
+    if (!file_bin) {
         throw std::runtime_error("Truncated recovery field payload: " + dataName.string());
-    if (file_bin.peek() != std::ifstream::traits_type::eof())
+    }
+    if (file_bin.peek() != std::ifstream::traits_type::eof()) {
         throw std::runtime_error("Trailing data in recovery field: " + dataName.string());
-    for (int64_t i = 0; i < data3d.size; ++i)
-        if (!std::isfinite(data3d[i]))
+    }
+    for (int64_t i = 0; i < data3d.size; ++i) {
+        if (!std::isfinite(data3d[i])) {
             throw std::runtime_error("Non-finite recovery field value: " + dataName.string());
+        }
+    }
 
     std::copy_n(data3d.get(), data3d.size, field.data().data());
     file_bin.close();

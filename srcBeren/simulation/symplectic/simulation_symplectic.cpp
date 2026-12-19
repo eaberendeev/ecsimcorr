@@ -19,20 +19,24 @@ void validate_boundaries(const Domain& domain, const BoundaryConditionHandler& b
     if (domain.geom.use_cylinder) {
         const double radius = domain.geom.cyl_radius;
         const Vector3R center = domain.geom.cyl_center;
-        if (!open.clips(Face::CYLINDER))
+        if (!open.clips(Face::CYLINDER)) {
             throw std::invalid_argument("symplectic requires an open CYLINDER boundary");
-        for (int axis = 0; axis < 2; ++axis)
+        }
+        for (int axis = 0; axis < 2; ++axis) {
             if (boundaries.is_periodic(axis) || center[axis] - radius < domain.geom.box_min[axis] ||
-                center[axis] + radius > domain.geom.box_max[axis])
+                center[axis] + radius > domain.geom.box_max[axis]) {
                 throw std::invalid_argument("symplectic requires the open cylinder to fit inside nonperiodic X and Y");
+            }
+        }
     }
 
     constexpr Face low[] = {Face::XMIN, Face::YMIN, Face::ZMIN};
     constexpr Face high[] = {Face::XMAX, Face::YMAX, Face::ZMAX};
     for (int axis = 0; axis < 3; ++axis) {
         if (!boundaries.is_periodic(axis) && !(domain.geom.use_cylinder && axis < 2) &&
-            !(open.clips(low[axis]) && open.clips(high[axis])))
+            !(open.clips(low[axis]) && open.clips(high[axis]))) {
             throw std::invalid_argument("symplectic requires each box axis to be periodic or open at both ends");
+        }
     }
 }
 
@@ -45,8 +49,8 @@ SmartPtr<char> gauss_nodes(const Domain& domain, const BoundaryConditionHandler&
     SmartPtr<char> interior(domain.total_size());
     std::fill_n(interior.get(), interior.size, 0);
 #pragma omp parallel for collapse(3)
-    for (int i = 1; i < size.x(); ++i)
-        for (int j = 1; j < size.y(); ++j)
+    for (int i = 1; i < size.x(); ++i) {
+        for (int j = 1; j < size.y(); ++j) {
             for (int k = 1; k < size.z(); ++k) {
                 const Vector3I node(i, j, k);
                 bool active = domain.is_inside_node_periodic(i, j, k, FieldType::DENSITY, 0, periodic);
@@ -59,6 +63,8 @@ SmartPtr<char> gauss_nodes(const Domain& domain, const BoundaryConditionHandler&
                 }
                 interior[domain.sind(i, j, k)] = active;
             }
+        }
+    }
     return interior;
 }
 
@@ -66,19 +72,24 @@ SmartPtr<char> gauss_nodes(const Domain& domain, const BoundaryConditionHandler&
 void validate_initial_state(const Domain& domain, const Species& species, const Field3d& electric,
                             const Field3d& magnetic) {
     RECORD_TIMER;
-    if (!electric.data().allFinite() || !magnetic.data().allFinite())
+    if (!electric.data().allFinite() || !magnetic.data().allFinite()) {
         throw std::runtime_error("non-finite symplectic fields");
+    }
 
     for (const Species::value_type& entry : species) {
         const ParticlesArray& sp = *entry.second;
-        for (int cell = 0; cell < sp.size(); ++cell)
+        for (int cell = 0; cell < sp.size(); ++cell) {
             for (const Particle& p : sp(cell)) {
-                for (int d = 0; d < 3; ++d)
-                    if (!std::isfinite(p.coord[d]) || !std::isfinite(p.velocity[d]))
+                for (int d = 0; d < 3; ++d) {
+                    if (!std::isfinite(p.coord[d]) || !std::isfinite(p.velocity[d])) {
                         throw std::runtime_error("non-finite symplectic particle");
-                if (!domain.contains(p.coord))
+                    }
+                }
+                if (!domain.contains(p.coord)) {
                     throw std::runtime_error("symplectic particle outside the box");
+                }
             }
+        }
     }
 }
 }   // namespace
@@ -89,29 +100,37 @@ void SimulationSymplectic::init() {
     Simulation::init();
     validate_initial_state(domain, species, electric, magnetic);
 
-    if (symplectic::max_magnetic_divergence(domain, magnetic, &bc_handler) > 1e-12)
+    if (symplectic::max_magnetic_divergence(domain, magnetic, &bc_handler) > 1e-12) {
         throw std::invalid_argument("symplectic requires divergence-free initial B");
+    }
 
-    for (const Species::value_type& entry : species) entry.second->currentOnGrid.setZero();
+    for (const Species::value_type& entry : species) {
+        entry.second->currentOnGrid.setZero();
+    }
     if (system_config.value("StartFromTime", 0.0) > 0) {
         const nlohmann::json::const_iterator pending = recovery_manifest_.find("pending_dt");
-        if (pending == recovery_manifest_.end() || !pending->is_number() || *pending < 0)
+        if (pending == recovery_manifest_.end() || !pending->is_number() || *pending < 0) {
             throw std::runtime_error("Invalid symplectic pending_dt in recovery checkpoint");
+        }
         pending_dt_ = pending->get<double>();
-        if (pending_dt_ != 0)
+        if (pending_dt_ != 0) {
             restore_kick_field();
+        }
     }
     gauss_initial_ = gauss_defect();
     energy_initial_ = field_energy(electric) + field_energy(magnetic);
-    for (const Species::value_type& entry : species) energy_initial_ += entry.second->get_kinetic_energy();
+    for (const Species::value_type& entry : species) {
+        energy_initial_ += entry.second->get_kinetic_energy();
+    }
 }
 
 void SimulationSymplectic::init_fields() {
     RECORD_TIMER;
     validate_boundaries(domain, bc_handler);
     open_ = bc_handler.path_policy().active();
-    if (open_)
+    if (open_) {
         gauss_nodes_ = gauss_nodes(domain, bc_handler);
+    }
 
     // The periodic Yee operators update every stored image of a node alike,
     // so the fields never need a separate ghost exchange.
@@ -136,11 +155,13 @@ void SimulationSymplectic::init_fields() {
         }
         // Self-consistent perturbation of a fresh run on top of the uniform fields, e.g. a wave.
         if (std::unique_ptr<ElectricFieldConfig> perturbation =
-                create_electric_field_config(system_config, "InitialFieldE"))
+                create_electric_field_config(system_config, "InitialFieldE")) {
             perturbation->apply(electric, domain);
+        }
         if (std::unique_ptr<MagneticFieldConfig> perturbation =
-                create_magnetic_field_config(system_config, "InitialFieldB"))
+                create_magnetic_field_config(system_config, "InitialFieldB")) {
             perturbation->apply(magnetic, domain);
+        }
     }
     // The physical owners define the ghost images, also of a checkpoint.
     bc_handler.copy_periodic_nodes(electric, domain);
@@ -155,11 +176,13 @@ void SimulationSymplectic::init_fields() {
     if (std::unique_ptr<MagneticFieldConfig> external = create_magnetic_field_config(system_config, "ExternalFieldB")) {
         external_magnetic_ = Field3d::Zero(domain.size(), 3);
         external->apply(external_magnetic_, domain);
-        if (!external_magnetic_.data().allFinite())
+        if (!external_magnetic_.data().allFinite()) {
             throw std::invalid_argument("non-finite symplectic ExternalFieldB");
+        }
         bc_handler.copy_periodic_nodes(external_magnetic_, domain);
-        if (!open_ && symplectic::max_magnetic_divergence(domain, external_magnetic_) > 1e-12)
+        if (!open_ && symplectic::max_magnetic_divergence(domain, external_magnetic_) > 1e-12) {
             throw std::invalid_argument("periodic symplectic runs require discretely divergence-free ExternalFieldB");
+        }
     } else if (system_config.contains("ExternalFieldB") && !system_config.at("ExternalFieldB").empty()) {
         throw std::invalid_argument("invalid symplectic ExternalFieldB");
     }
@@ -177,9 +200,11 @@ Field3d SimulationSymplectic::gauss_defect() const {
     defect -= measure_charge_density(species, domain, bc_handler, ShapeType::Linear);
     if (open_) {
 #pragma omp parallel for
-        for (int i = 0; i < defect.capacity(); ++i)
-            if (!gauss_nodes_[i])
+        for (int i = 0; i < defect.capacity(); ++i) {
+            if (!gauss_nodes_[i]) {
                 defect[i] = 0;
+            }
+        }
     }
     return defect;
 }
@@ -205,8 +230,9 @@ void SimulationSymplectic::particle_pass(std::initializer_list<symplectic::AxisF
     const Field3d* external = external_magnetic_.capacity() > 0 ? &external_magnetic_ : nullptr;
     for (const Species::value_type& entry : species) {
         ParticlesArray& sp = *entry.second;
-        if (sp.is_neutral())
+        if (sp.is_neutral()) {
             continue;
+        }
         const double previous_loss = sp.step_state.total_lost_energy();
         Field3d& current = scratch_;
         current.setZero();
@@ -227,8 +253,9 @@ void SimulationSymplectic::particle_pass(std::initializer_list<symplectic::AxisF
 void SimulationSymplectic::apply_curl(const ThreadPartitionedSparseMatrix<double>& curl, const Field3d& field,
                                       FieldType result) {
     spmv(curl, field, scratch_);
-    if (open_)
+    if (open_) {
         bc_handler.apply_to_fields(scratch_, result, domain);
+    }
 }
 
 // The wall conditions apply to E itself, not to its increment: er0 writes the
@@ -237,8 +264,9 @@ void SimulationSymplectic::magnetic_flow(double dt) {
     RECORD_TIMER;
     spmv(maxwell.curlB, magnetic, scratch_);
     blas::axpby(dt, scratch_, 1.0, electric);
-    if (open_)
+    if (open_) {
         bc_handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
+    }
 }
 
 void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
@@ -250,18 +278,20 @@ void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
     // is Hx(dt). One pass then does the pending flows and the first flows of this step.
     const double half = 0.5 * dt_;
     const double pending = 0.5 * pending_dt_;
-    if (pending_dt_ == 0)
+    if (pending_dt_ == 0) {
         particle_pass({{0, half}, {1, half}, {2, half}});
-    else
+    } else {
         particle_pass({{2, pending}, {1, pending}, {0, pending + half}, {1, half}, {2, half}});
+    }
     advance_neutral_particles(dt_);
     field_flow();
     pending_dt_ = dt_;
     for (const Species::value_type& entry : species) {
         const SpeciesStepState& state = entry.second->step_state;
         boundary_energy_ += state.injection_energy;
-        if (entry.second->is_neutral())
+        if (entry.second->is_neutral()) {
             boundary_energy_ -= state.total_lost_energy();
+        }
     }
 }
 
@@ -280,15 +310,17 @@ void SimulationSymplectic::restore_kick_field() {
     // From the end state, E - dt/2 curlB B is the E between the two HB.
     spmv(maxwell.curlB, magnetic, scratch_);
     blas::axpby(1.0, electric, -0.5 * pending_dt_, scratch_);
-    if (open_)
+    if (open_) {
         bc_handler.apply_to_fields(scratch_, FieldType::ELECTRIC, domain);
+    }
     kick_field_ = scratch_;
 }
 
 void SimulationSymplectic::synchronize() {
     RECORD_TIMER;
-    if (pending_dt_ == 0)
+    if (pending_dt_ == 0) {
         return;
+    }
     const double pending = 0.5 * pending_dt_;
     particle_pass({{2, pending}, {1, pending}, {0, pending}});
     pending_dt_ = 0;
@@ -318,8 +350,9 @@ void SimulationSymplectic::diagnostic_values(Diagnostics& values) const {
 
 void SimulationSymplectic::make_diagnostic(int timestep) {
     RECORD_TIMER;
-    if (timestep == 0)
+    if (timestep == 0) {
         timestep = system_config.value("StartTimeStep", 0);
+    }
     const Field3d& imposed_B = external_magnetic_.capacity() > 0 ? external_magnetic_ : zero_field_;
     if (!diagnostic_) {
         diagnostic_ = std::make_unique<Diagnostics>(species);
@@ -332,8 +365,9 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
     const auto reads_values = [timestep](const std::unique_ptr<IDiagnosticOutput>& output) -> bool {
         return output->reads_values(timestep);
     };
-    if (std::any_of(outputs_.begin(), outputs_.end(), reads_values))
+    if (std::any_of(outputs_.begin(), outputs_.end(), reads_values)) {
         diagnostic_values(*diagnostic_);
+    }
 
     DiagnosticSources sources{domain, species, electric, magnetic, zero_field_, imposed_B, bc_handler, SHAPE};
     sources.pending_dt = pending_dt_;
@@ -342,6 +376,8 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
 
 void SimulationSymplectic::finalize() {
     RECORD_TIMER;
-    for (std::unique_ptr<IDiagnosticOutput>& out : outputs_) out->finalize();
+    for (std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
+        out->finalize();
+    }
     Simulation::finalize();
 }

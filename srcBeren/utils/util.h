@@ -101,8 +101,9 @@ inline int hash(const std::string& key, int tableSize) {
 
     hashVal %= tableSize;
 
-    if (hashVal < 0)
+    if (hashVal < 0) {
         hashVal += tableSize;
+    }
 
     return hashVal;
 }

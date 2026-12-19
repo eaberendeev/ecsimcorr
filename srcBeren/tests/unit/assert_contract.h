@@ -17,8 +17,9 @@ void assertion_fails(const Operation& operation) {
     if (child == 0) {
         // Avoid invoking the host core-dump collector for expected failures.
         std::signal(SIGABRT, [](int) { std::_Exit(128 + SIGABRT); });
-        if (std::freopen("/dev/null", "w", stderr) == nullptr)
+        if (std::freopen("/dev/null", "w", stderr) == nullptr) {
             std::_Exit(1);
+        }
         operation();
         std::_Exit(0);
     }
