@@ -36,8 +36,7 @@ void failed_writes_are_reported(const fs::path& root, const Domain& domain, cons
              {"energy_balance", "energy.txt"},
              {"boundary_stats", "boundary.txt"},
              {"probes", "Probes/probes.txt"},
-             {"energy_spectrum", "Particles/Electrons/energy_spectrum_000000.txt"},
-             {"recovery", "Recovery/Particles/Electrons/Electrons.backup"}}) {
+             {"energy_spectrum", "Particles/Electrons/energy_spectrum_000000.txt"}}) {
         if (!filename.parent_path().empty())
             fs::create_directories(filename.parent_path());
         fs::create_symlink("/dev/full", filename);
@@ -53,6 +52,54 @@ void failed_writes_are_reported(const fs::path& root, const Domain& domain, cons
     }
     expect_failure([&] { output_array2d({1, 2, 3}, 1, 1, "/dev/full"); }, "/dev/full");
     expect_failure([&] { write_field_to_file("/dev/full", field); }, "/dev/full");
+}
+
+void recovery_replaces_checkpoint_and_preserves_previous_on_failure(const fs::path& root, const Domain& domain,
+                                                                    const Species& species, const Field3d& field) {
+    const fs::path work = root / "recovery_swap";
+    fs::create_directory(work);
+    fs::current_path(work);
+
+    Species initial_species;
+    initial_species.emplace("Electrons", std::make_unique<ParticlesArray>(check::species("Electrons"), domain));
+    initial_species.emplace("Stale", std::make_unique<ParticlesArray>(check::species("Stale"), domain));
+    Field3d first_field(field.sizes(), field.nd());
+    first_field.data().setConstant(1.0);
+    write_recovery(first_field, first_field, initial_species, 1, std::nullopt);
+    check::require(fs::exists("Recovery/Particles/Stale.backup"), "initial checkpoint wrote stale species");
+    check::require(!fs::exists("Recovery.tmp") && !fs::exists("Recovery.old"), "swap leaves no temporary directories");
+
+    Field3d second_field(field.sizes(), field.nd());
+    second_field.data().setConstant(2.0);
+    fs::create_directories("Recovery.tmp");
+    std::ofstream("Recovery.tmp/abandoned.txt") << "interrupted";
+    write_recovery(second_field, second_field, species, 2, std::nullopt);
+    check::require(!fs::exists("Recovery/Particles/Stale.backup"), "old checkpoint files must be removed after swap");
+    check::require(!fs::exists("Recovery.tmp") && !fs::exists("Recovery.old"),
+                   "second swap cleans both staging and previous directories");
+    const nlohmann::json second_manifest = nlohmann::json::parse(std::ifstream("Recovery/checkpoint.json"));
+    check::equal(second_manifest.at("step").get<int>(), 2, "replaced checkpoint step");
+
+    // A write failure during staging must leave the previous Recovery intact.
+    Species broken_species;
+    broken_species.emplace("missing/Electrons",
+                           std::make_unique<ParticlesArray>(check::species("missing/Electrons"), domain));
+    Field3d third_field(field.sizes(), field.nd());
+    third_field.data().setConstant(3.0);
+    bool failed = false;
+    try {
+        write_recovery(third_field, third_field, broken_species, 3, std::nullopt);
+    } catch (const std::runtime_error& error) {
+        failed = std::string(error.what()).find("Electrons.backup") != std::string::npos;
+    }
+    check::require(failed, "failed recovery write must identify the failing file");
+    check::require(!fs::exists("Recovery.tmp") && !fs::exists("Recovery.old"),
+                   "failed recovery cleans up staging directory");
+    const nlohmann::json preserved_manifest = nlohmann::json::parse(std::ifstream("Recovery/checkpoint.json"));
+    check::equal(preserved_manifest.at("step").get<int>(), 2, "failed write must preserve previous checkpoint step");
+    Field3d loaded_field(field.sizes(), field.nd());
+    read_field_from_file("Recovery/Fields/FieldE.backup", loaded_field);
+    check::near((loaded_field - second_field).norm(), 0, 0, "failed write must preserve previous field data");
 }
 
 void plane_axes_preserve_coordinates(const fs::path& root) {
@@ -168,7 +215,7 @@ void invalid_settings_create_no_output(const fs::path& root, const Domain& domai
 
 void blocked_directories_fail_before_writing(const fs::path& root, const Domain& domain, const Species& species,
                                              const Field3d& field) {
-    const std::vector<std::pair<std::string, fs::path>> cases{{"recovery", "Recovery/Particles/Electrons"},
+    const std::vector<std::pair<std::string, fs::path>> cases{{"recovery", "Recovery/Particles"},
                                                               {"full3d_all", "Full3D/Particles/Electrons"},
                                                               {"fields_3d", "Fields/Diag3D"},
                                                               {"fields_2d", "Fields/Diag2D"},
@@ -338,6 +385,9 @@ void verify_diagnostic_output_failures(const fs::path& root) {
                     [&] { plane_axes_preserve_coordinates(root); });
     check::scenario("Buffered output failures are reported with filenames",
                     [&] { failed_writes_are_reported(root, domain, species, field); });
+    check::scenario("Recovery replaces checkpoints cleanly and preserves the previous one on write failure", [&] {
+        recovery_replaces_checkpoint_and_preserves_previous_on_failure(root, domain, species, field);
+    });
     invalid_settings_create_no_output(root, domain, species, field);
     blocked_directories_fail_before_writing(root, domain, species, field);
     check::scenario("Disabled recovery, wall probes and out-of-range planes retain their contracts",
