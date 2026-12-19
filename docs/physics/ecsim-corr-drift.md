@@ -151,3 +151,27 @@ python3 tests/integration/hybrid_mirror.py --binary _build_cpu/beren3d --threads
 This creates a fresh directory with inputs and diagnostics. The box has
 16 × 4 × 16 cells, eight particles per cell per species and dt = 1.
 The prescribed field varies between 80 and 120 in normalized units.
+
+### Comparing short trajectories across threads and revisions
+
+```bash
+python3 tests/integration/check_mirror_state.py --binary _build_cpu/beren3d --threads 4
+```
+
+This runs six steps on one and four threads, checks energy and continuity
+at each step, then reads the final recovery files. Both runs must preserve
+particle counts. For the prescribed guide (ion mass 2), compare fields,
+positions, parallel speeds and magnetic moments. The two modes give
+Bx = 20 sin(kx) sin(kz) and Bz = 100 + 20 cos(kx) cos(kz), k = pi/4.
+Interpolate their samples on x and z faces before projecting velocities.
+The transverse direction can change between implementations.
+
+Add `--fixed-reference /path/to/old/beren3d` to use an earlier build
+(e.g. 8bb72a57) for the serial prescribed-guide run. The hybrid runs
+(ion mass 1836) always use the current build and compare every stored
+field and particle component, including the transverse encoding.
+The absolute tolerance of 1e-10 in normalized units allows for repeated
+orbit solves (stopping scale 1e-13) and different reduction orders.
+This short comparison assumes distinct sorted positions and no changes
+in periodic image between runs. It checks reproducibility, not convergence
+in time or accuracy over a full bounce.
