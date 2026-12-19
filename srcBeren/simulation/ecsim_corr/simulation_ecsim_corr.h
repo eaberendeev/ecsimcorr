@@ -59,6 +59,9 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     int corrector_passes_ = 0;
     bool quadratic_point_predictor_ = false;
 
+    bool drift_kinetic_ = false;
+    void advance_guiding_centers();
+    void advance_full_orbits();
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
     Field3d quadratic_point_residual();

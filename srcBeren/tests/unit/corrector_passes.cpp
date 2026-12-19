@@ -11,6 +11,7 @@
 
 #include "diagnostics/Diagnostic.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
+#include "simulation/ecsim_corr/guiding_center.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
 #include "test_support.h"
 
@@ -195,7 +196,109 @@ void negative_pass_count_is_rejected() {
     check::require(rejected, "CorrectorPasses = -1 must be rejected");
 }
 
+void slow_orbits() {
+    for (double strength : {10., 50., 100.}) {
+        const auto uniform = [strength](const Vector3R&) {
+            return corr_drift::Fields{{0.2, 0, 0.01}, {0, 0, strength}, {}, {}};
+        };
+        const corr_drift::Orbit orbit = corr_drift::push({}, 0.1, 0.01, -1, 1, 1, uniform);
+        check::vector(orbit.displacement, {0, -0.2 / strength, 0.095}, 1e-14, "electric drift and midpoint motion");
+        check::near(orbit.parallel, 0.09, 1e-14, "parallel acceleration");
+        const auto gradient = [strength](const Vector3R& x) {
+            return corr_drift::Fields{{}, {0, 0, strength + x.x()}, {1, 0, 0}, {}};
+        };
+        const corr_drift::Orbit grad = corr_drift::push({}, 0, 0.01, -1, 1, 1, gradient);
+        check::near(grad.displacement.y(), -0.01 / strength, 1e-14, "electron grad-B sign");
+    }
+    // On the mirror axis B=100+z^2, mu=0.005, omega_bounce=0.1.
+    // Implicit midpoint rotates by 2 atan(omega_bounce dt / 2) per step.
+    const auto mirror = [](const Vector3R& x) {
+        return corr_drift::Fields{{}, {0, 0, 100 + x.z() * x.z()}, {0, 0, 2 * x.z()}, {}};
+    };
+    Vector3R point{};
+    double speed = 0.1;
+    for (int step = 1; step <= 64; ++step) {
+        const corr_drift::Orbit orbit = corr_drift::push(point, speed, 0.005, -1, 1, 1, mirror);
+        point += orbit.displacement;
+        speed = orbit.parallel;
+        check::near(point.z(), std::sin(2 * step * std::atan(0.05)), 1e-11, "mirror bounce phase");
+        check::near(speed * speed + 0.01 * point.z() * point.z(), 0.01, 1e-12, "mirror energy");
+    }
+}
+
+void periodic_drift() {
+    nlohmann::json config = settings(0);
+    config["DriftKinetic"] = true;
+    config["ExternalFieldB"][0]["uniform_field"]["value"] = {0, 0, 50};
+    config["ExternalFieldE"] = nlohmann::json::parse(R"([{"uniform_field":{"value":[0,1,0]}}])");
+    const nlohmann::json particles = {
+        {"particles", nlohmann::json::array({check::species("Minus", -1), check::species("Plus", 1)})}};
+    char program[] = "periodic_drift";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    // Equal opposite charges cancel the grid source. The guiding centers
+    // cross the long periodic axis without sampling their Larmor orbits.
+    for (const Species::value_type& entry : corr.species)
+        entry.second->add_particle(Particle({79.99, 3, 19.99}, {0.1, 0.2, 0.1}));
+    for (int step = 1; step <= 64; ++step) {
+        corr.prepare_step(step);
+        corr.make_step(step);
+        const Vector3R expected{std::fmod(79.99 + 0.04 * step, 80.), 3, std::fmod(19.99 + 0.2 * step, 20.)};
+        for (const Species::value_type& entry : corr.species) {
+            const ParticlesArray& sp = *entry.second;
+            check::equal(sp.get_total_num_of_particles(), int64_t(1), "periodic marker count");
+            for (int cell = 0; cell < sp.size(); ++cell)
+                for (const Particle& p : sp(cell))
+                    check::vector(p.coord, expected, 1e-11, "periodic E cross B displacement");
+        }
+    }
+}
+
+void drift_balance() {
+    nlohmann::json config = settings(1);
+    config["DriftKinetic"] = true;
+    config["ExternalFieldB"][0]["uniform_field"]["value"] = {0, 0, 50};
+    const nlohmann::json particles = {
+        {"particles", nlohmann::json::array({thermal_species("Electrons", -1, 1), thermal_species("Ions", 1, 2)})}};
+    char program[] = "drift_balance";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    ParticlesArray& electrons = *corr.species.at("Electrons");
+    electrons.add_particle(Particle({2, 3, 19.99}, {0.1, 0.2, 0.1}));
+    const int64_t count = electrons.get_total_num_of_particles();
+    const auto perpendicular = [&]() {
+        double sum = 0;
+        for (int cell = 0; cell < electrons.size(); ++cell)
+            for (const Particle& p : electrons(cell))
+                sum += p.velocity.x() * p.velocity.x() + p.velocity.y() * p.velocity.y();
+        return sum;
+    };
+    const double initial = perpendicular();
+    for (int step = 1; step <= STEPS; ++step) {
+        corr.prepare_step(step);
+        corr.make_step(step);
+        Diagnostics values(corr.species);
+        corr.diagnostic_values(values);
+        const double kinetic = values.values.at("Electrons") + values.values.at("Ions");
+        const double error = values.values.at("energyConserve") / kinetic;
+        check::require(values.charge_continuity.has_value(), "missing drift continuity");
+        std::cout << "DK energy " << error << " continuity " << values.charge_continuity->linf << " mu relative "
+                  << perpendicular() / initial - 1 << "\n";
+        check::near(error, 0, 1e-12, "drift energy balance");
+        check::near(values.charge_continuity->linf, 0, 1e-12, "drift charge continuity");
+        check::near(perpendicular() / initial, 1, 1e-12, "parallel correction preserves magnetic moment");
+        check::require(electrons.get_total_num_of_particles() == count, "periodic crossing preserves markers");
+    }
+}
+
 void scenarios() {
+    check::scenario("Drift-kinetic periodic E cross B", periodic_drift);
+    check::scenario("Drift-kinetic slow orbits", slow_orbits);
+    check::scenario("Drift-kinetic corrected step", drift_balance);
     check::scenario("ECSIM-Corr: corrector passes shrink the predicted-field mismatch", passes_shrink_field_mismatch);
     check::scenario("ECSIM-Corr: the quadratic point predictor shrinks the predicted-field mismatch",
                     quadratic_predictor_shrinks_field_mismatch);
