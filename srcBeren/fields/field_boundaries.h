@@ -136,6 +136,8 @@ class FieldBoundaryConditions {
     // Copy from physical owners only. Never write an owner while another thread reads it.
     void copy_periodic_nodes(Field3d& field, const Domain& domain) const {
         RECORD_TIMER;
+        if (!is_periodic(0) && !is_periodic(1) && !is_periodic(2))
+            return;
         const Vector3I size = domain.size();
 #pragma omp parallel for collapse(3)
         for (int i = 0; i < size.x(); ++i)

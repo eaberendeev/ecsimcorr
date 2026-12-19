@@ -4,12 +4,7 @@
 
 #include "io/recovery.h"
 
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -25,23 +20,9 @@
 namespace {
 const std::filesystem::path source = "../Recovery";
 const std::filesystem::path destination = "Recovery";
+const std::filesystem::path staging = "Recovery.tmp";
+const std::filesystem::path previous = "Recovery.old";
 const std::filesystem::path manifest = "checkpoint.json";
-
-int lock_directory(const std::filesystem::path& dir, int operation) {
-    const int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
-        throw std::system_error(errno, std::generic_category(), "Cannot open " + dir.string());
-    int status;
-    do {
-        status = flock(fd, operation);
-    } while (status < 0 && errno == EINTR);
-    if (status < 0) {
-        const int error = errno;
-        close(fd);
-        throw std::system_error(error, std::generic_category(), "Cannot lock " + dir.string());
-    }
-    return fd;
-}
 
 constexpr int particle_format = 1;
 
@@ -56,6 +37,8 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
     const std::string header = particle_header(particles.name());
 
     std::ofstream file(filename, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("Cannot open " + filename.string());
     file << header;
     file.write(reinterpret_cast<const char*>(&count), sizeof(count));
     for (int cell = 0; cell < particles.size(); ++cell) {
@@ -92,9 +75,10 @@ int64_t read_particle_count(std::ifstream& file, std::streamoff size, const std:
     return count;
 }
 
-int64_t write_manifest(const nlohmann::json& state) {
-    const std::filesystem::path filename = destination / manifest;
+int64_t write_manifest(const std::filesystem::path& filename, const nlohmann::json& state) {
     std::ofstream file(filename);
+    if (!file)
+        throw std::runtime_error("Cannot open " + filename.string());
     const std::string text = state.dump() + "\n";
     file << text;
     close_output(file, filename);
@@ -123,17 +107,6 @@ nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& partic
     if (format != checkpoint.end() && (!format->is_number_integer() || *format != particle_format))
         throw std::runtime_error("Unsupported recovery particle format: " + filename.string());
     return checkpoint;
-}
-
-RecoveryLock::RecoveryLock(Mode mode)
-    : fd_(mode == Mode::Read ? lock_directory(source, LOCK_SH) : lock_directory(destination, LOCK_EX)) {
-}
-
-RecoveryLock::~RecoveryLock() {
-    // All payload streams have closed before the next reader or writer enters.
-    while (flock(fd_, LOCK_UN) < 0 && errno == EINTR) {
-    }
-    close(fd_);
 }
 
 void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB) {
@@ -180,22 +153,37 @@ void read_particles_from_recovery(ParticlesArray& particles, bool versioned) {
 void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species& species, int timestep,
                     std::optional<double> pending_dt) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
-    const RecoveryLock lock(RecoveryLock::Mode::Write);
-    // Reject partial snapshots if writing stops before all payloads close.
-    int64_t bytes = write_manifest({{"complete", false}});
-    std::set<std::string> names;
-    for (const Species::value_type& entry : species) {
-        const ParticlesArray& particles = *entry.second;
-        bytes += write_particles(particles, destination / "Particles" / (particles.name() + ".backup"));
-        names.insert(particles.name());
+    std::filesystem::remove_all(staging);
+    int64_t bytes = 0;
+    try {
+        std::filesystem::create_directories(staging / "Fields");
+        std::filesystem::create_directories(staging / "Particles");
+
+        std::set<std::string> names;
+        for (const Species::value_type& entry : species) {
+            const ParticlesArray& particles = *entry.second;
+            bytes += write_particles(particles, staging / "Particles" / (particles.name() + ".backup"));
+            names.insert(particles.name());
+        }
+
+        write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
+        write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
+        nlohmann::json checkpoint = {
+            {"complete", true}, {"step", timestep}, {"species", names}, {"particle_format", particle_format}};
+        if (pending_dt)
+            checkpoint["pending_dt"] = *pending_dt;
+        bytes += write_manifest(staging / manifest, checkpoint);
+    } catch (...) {
+        std::error_code ec;
+        std::filesystem::remove_all(staging, ec);
+        throw;
     }
 
-    write_field_to_file(destination / "Fields/FieldE.backup", fieldE);
-    write_field_to_file(destination / "Fields/FieldB.backup", fieldB);
-    nlohmann::json checkpoint = {
-        {"complete", true}, {"step", timestep}, {"species", names}, {"particle_format", particle_format}};
-    if (pending_dt)
-        checkpoint["pending_dt"] = *pending_dt;
-    bytes += write_manifest(checkpoint);
+    // Replace the previous checkpoint only after every new file is closed, then drop the old data.
+    std::filesystem::remove_all(previous);
+    if (std::filesystem::exists(destination))
+        std::filesystem::rename(destination, previous);
+    std::filesystem::rename(staging, destination);
+    std::filesystem::remove_all(previous);
     timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (int64_t(fieldE.capacity()) + fieldB.capacity());
 }

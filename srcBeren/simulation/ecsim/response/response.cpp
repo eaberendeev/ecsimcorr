@@ -164,7 +164,7 @@ void pattern_row(int row, const Domain& domain, const std::array<bool, 3>& perio
             Vector3I neighbor(node[0] + coupling[0], node[1] + coupling[1], node[2] + coupling[2]);
             bool stored = true;
             for (int a = 0; a < 3; ++a) {
-                neighbor[a] = domain.node_owner(neighbor[a], a, periodic[a]);
+                neighbor[a] = grid.node_owner(neighbor[a], a, periodic[a]);
                 stored = stored && neighbor[a] >= 0 && neighbor[a] < grid.size(a);
             }
             const int column =
