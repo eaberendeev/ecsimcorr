@@ -1,5 +1,11 @@
 # Experimental guiding centers in ECSIM-Corr
 
+**Experimental configuration only.** A single corrector pass can amplify
+even a spatially uniform transverse perturbation. See the [large-step
+checks](#large-steps-and-the-single-corrector-pass) before using this input.
+A cold parallel population or a single reflected particle can exhaust
+the energy available for correction. Extra passes do not guarantee stability.
+
 Set these entries in system_config.json for a collisionless periodic box without damping.
 
 ```json
@@ -76,6 +82,12 @@ the field passes. The accepted Maxwell solve advances the perturbation.
 The final guiding-center energy and velocity use B_external + B^{n+1}.
 This is a time-lagged approximation for slowly varying magnetic fields.
 It omits polarization and terms involving the time derivative of b.
+Restrict this approximation to frequencies well below the electron gyrofrequency,
+weak perturbations and negligible electron polarization relative to the ion
+response. The lagged magnetic direction retains only the linear part of
+the change in field strength. At fixed position the missing term starts at
+|delta B_perp|²/(2|B|), which can affect the parallel work correction.
+Use a curl-free imposed electric field with a static imposed magnetic field.
 
 ### Magnetization and work
 
