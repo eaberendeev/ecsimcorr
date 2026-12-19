@@ -13,7 +13,8 @@ class RecoveryOutput : public IDiagnosticOutput {
     const Field3d& fieldEn_;
     const Field3d& fieldBn_;
     const Species& species_;
-    int interval_, initial_step_;
+    int interval_;
+    int initial_step_;
 
    public:
     RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval,

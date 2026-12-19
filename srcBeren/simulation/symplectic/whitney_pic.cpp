@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
 #include <iterator>
 #include <source_location>
 
@@ -28,9 +27,8 @@ struct BucketFlow {
     Patch electric;   // loaded only for a kick
     Patch current;
     Vector3I origin;   // logical node of patch node (0, 0, 0)
-    const Grid* grid;
-    Vector3R cell_size;
-    double qm, qw;
+    double qm;
+    double qw;
 };
 
 // Distances between neighboring patch nodes in the flat patch storage.
@@ -39,7 +37,8 @@ constexpr int PATCH_STRIDE[3] = {Patch::idx(1, 0, 0, 0), Patch::idx(0, 1, 0, 0),
 // The part of a patch that lies in storage. Only a particle lying exactly on the
 // last stored plane addresses the nodes beyond it, and then with zero weight.
 struct PatchRange {
-    Vector3I begin, end;
+    Vector3I begin;
+    Vector3I end;
 
     PatchRange(const Field3d& field, const Vector3I& storage_origin) {
         for (int d = 0; d < 3; ++d) {
@@ -56,7 +55,9 @@ void load_patch(const Field3d& field, const Vector3I& storage_origin, Patch& pat
         for (int y = range.begin.y(); y < range.end.y(); ++y)
             for (int z = range.begin.z(); z < range.end.z(); ++z)
                 for (int d = 0; d < 3; ++d) {
-                    const int i = storage_origin.x() + x, j = storage_origin.y() + y, k = storage_origin.z() + z;
+                    const int i = storage_origin.x() + x;
+                    const int j = storage_origin.y() + y;
+                    const int k = storage_origin.z() + z;
                     patch(x, y, z, d) = field(i, j, k, d) + (imposed ? (*imposed)(i, j, k, d) : 0.0);
                 }
 }
@@ -91,8 +92,10 @@ struct ParticleBatch {
 // Rotation of the transverse velocity and current of one path segment starting at patch node `node`.
 template <int axis, int width>
 void add_segment(BucketFlow& flow, ParticleBatch<width>& batch, int lane, int node, double rotation, double charge) {
-    constexpr int a = (axis + 1) % 3, b = (axis + 2) % 3;
-    const double fa = batch.fraction[a][lane], fb = batch.fraction[b][lane];
+    constexpr int a = (axis + 1) % 3;
+    constexpr int b = (axis + 2) % 3;
+    const double fa = batch.fraction[a][lane];
+    const double fb = batch.fraction[b][lane];
     const VectorView<const double> magnetic(flow.magnetic.data_.data(), 3 * PATCH_SIZE * PATCH_SIZE * PATCH_SIZE);
     VectorView<double> current(flow.current.data_.data(), 3 * PATCH_SIZE * PATCH_SIZE * PATCH_SIZE);
 
@@ -114,11 +117,12 @@ void add_segment(BucketFlow& flow, ParticleBatch<width>& batch, int lane, int no
 // path is cut only at the plane it crosses: one segment in the starting cell and, for
 // the lanes that cross, one in the neighbor.
 template <int axis, int width>
-bool advance_axis(BucketFlow& flow, ParticleBatch<width>& batch, const double (&coordinate)[width]) {
+bool advance_axis(const Grid& grid, BucketFlow& flow, ParticleBatch<width>& batch, const double (&coordinate)[width]) {
     // Locals: the batch stores must not look as if they could change the flow.
-    const double h = flow.cell_size[axis];
+    const double h = grid.cell_size(axis);
     const int origin = flow.origin[axis];
-    double end[width], end_fraction[width];
+    double end[width];
+    double end_fraction[width];
     int step[width];
     bool valid = true;
 
@@ -127,7 +131,7 @@ bool advance_axis(BucketFlow& flow, ParticleBatch<width>& batch, const double (&
     // tested before the starting cell is subtracted, so rounding cannot cross one.
     // The comparisons also reject NaN.
     for (int lane = 0; lane < width; ++lane) {
-        end[lane] = flow.grid->to_cell_coordinate(coordinate[lane], axis);
+        end[lane] = grid.to_cell_coordinate(coordinate[lane], axis);
         const int cell = origin + batch.node[axis][lane];
         valid &= (end[lane] >= cell - 1) & (end[lane] < cell + 2);
     }
@@ -163,7 +167,8 @@ bool advance_axis(BucketFlow& flow, ParticleBatch<width>& batch, const double (&
         crossing[crossings] = lane;
         crossings += step[lane] != 0;
     }
-    const double qm = flow.qm, qw = flow.qw;
+    const double qm = flow.qm;
+    const double qw = flow.qw;
 
     // The segment in the starting cell, for every lane.
     for (int lane = 0; lane < width; ++lane)
@@ -178,10 +183,11 @@ bool advance_axis(BucketFlow& flow, ParticleBatch<width>& batch, const double (&
 }
 
 template <int axis, int width>
-bool advance_axis(BucketFlow& flow, ParticleBatch<width>& batch, double dt) {
+bool advance_axis(const Grid& grid, BucketFlow& flow, ParticleBatch<width>& batch, double dt) {
     double coordinate[width];
-    for (int lane = 0; lane < width; ++lane) coordinate[lane] = batch.coord[axis][lane] + dt * batch.velocity[axis][lane];
-    return advance_axis<axis>(flow, batch, coordinate);
+    for (int lane = 0; lane < width; ++lane)
+        coordinate[lane] = batch.coord[axis][lane] + dt * batch.velocity[axis][lane];
+    return advance_axis<axis>(grid, flow, batch, coordinate);
 }
 
 // v += impulse * E(x) for every lane, before any flow: every lane is in the bucket cell.
@@ -190,16 +196,19 @@ template <int width>
 void kick(const BucketFlow& flow, ParticleBatch<width>& batch, double impulse) {
     const VectorView<const double> electric(flow.electric.data_.data(), 3 * PATCH_SIZE * PATCH_SIZE * PATCH_SIZE);
     constexpr int node = Patch::idx(1, 1, 1, 0);
-    for (int lane = 0; lane < width; ++lane)
-        for (int d = 0; d < 3; ++d) {
-            const int a = (d + 1) % 3, b = (d + 2) % 3;
-            const double fa = batch.fraction[a][lane], fb = batch.fraction[b][lane];
-            const int edge = node + d;
+    for (int d = 0; d < 3; ++d) {
+        const int a = (d + 1) % 3;
+        const int b = (d + 2) % 3;
+        const int edge = node + d;
+        for (int lane = 0; lane < width; ++lane) {
+            const double fa = batch.fraction[a][lane];
+            const double fb = batch.fraction[b][lane];
             batch.velocity[d][lane] +=
                 impulse * ((1 - fa) * ((1 - fb) * electric[edge] + fb * electric[edge + PATCH_STRIDE[b]]) +
                            fa * ((1 - fb) * electric[edge + PATCH_STRIDE[a]] +
                                  fb * electric[edge + PATCH_STRIDE[a] + PATCH_STRIDE[b]]));
         }
+    }
 }
 
 template <int width>
@@ -240,8 +249,9 @@ bool advance_batch(BucketFlow& flow, const Domain& domain, std::vector<Particle>
     for (size_t f = 0; f < flows.size() && valid; ++f) {
         const int axis = flows[f].axis;
         const double dt = flows[f].dt;
-        valid = axis == 0 ? advance_axis<0>(flow, batch, dt)
-                          : (axis == 1 ? advance_axis<1>(flow, batch, dt) : advance_axis<2>(flow, batch, dt));
+        valid = axis == 0 ? advance_axis<0>(domain.grid, flow, batch, dt)
+                          : (axis == 1 ? advance_axis<1>(domain.grid, flow, batch, dt)
+                                       : advance_axis<2>(domain.grid, flow, batch, dt));
     }
     store_batch(batch, first, bucket);
     return valid;
@@ -255,7 +265,8 @@ bool reaches_wall(const Domain& domain, const FieldBoundaryConditions& boundarie
                   const Vector3I& bucket_cell) {
     if (!walls.active())
         return false;
-    Vector3R low, high;
+    Vector3R low;
+    Vector3R high;
     for (int d = 0; d < 3; ++d) {
         low[d] = (bucket_cell[d] - 1) * domain.cell_size(d);
         high[d] = (bucket_cell[d] + 2) * domain.cell_size(d);
@@ -279,13 +290,13 @@ void deposit_wall_tail(const Domain& domain, const Vector3R& hit, const Vector3R
     if (charge == 0.0 || hit == end)
         return;
     const Vector3R scale = (charge / 6) * domain.cell_size();
-    const std::function<void(const Stencil3D<PATCH_SIZE>&, const Stencil3D<PATCH_SIZE>&, bool)> deposit =
-        [&current, &scale](const Stencil3D<PATCH_SIZE>& start, const Stencil3D<PATCH_SIZE>& finish, bool) {
-            Patch tail;
-            tail.zero();
-            decompose_esirkepov_current(start, finish, scale.x(), scale.y(), scale.z(), tail);
-            flush_patch(tail, to_storage_index(start.origin), current);
-        };
+    const auto deposit = [&current, &scale](const Stencil3D<PATCH_SIZE>& start, const Stencil3D<PATCH_SIZE>& finish,
+                                            bool) -> void {
+        Patch tail;
+        tail.zero();
+        decompose_esirkepov_current(start, finish, scale.x(), scale.y(), scale.z(), tail);
+        flush_patch(tail, to_storage_index(start.origin), current);
+    };
     deposit_absorption_tail<Shape, PATCH_SIZE>(hit, end, domain, deposit);
 }
 
@@ -305,7 +316,7 @@ bool advance_open_axis(BucketFlow& flow, ParticleBatch<1>& batch, double dt, con
     Vector3R hit;
     const BoundaryCrossing crossing = shape_particle_path(start, trial, domain, walls, hit);
     const double coordinate[1] = {hit[axis]};
-    if (!advance_axis<axis>(flow, batch, coordinate))
+    if (!advance_axis<axis>(domain.grid, flow, batch, coordinate))
         return false;
     if (crossing.clipped)
         absorbed = crossing.face;
@@ -355,7 +366,7 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
     const double qm = particles.charge() / particles.mass();
     const double qw = particles.charge() * particles.mpw();
     const double impulse = E ? kick_dt * qm : 0;
-    std::vector<std::vector<ParticlesArray::Move>> moves(omp_get_max_threads());
+    std::vector<std::vector<Particle>> moves(omp_get_max_threads());
     std::vector<SpeciesStepState> losses(walls.active() ? omp_get_max_threads() : 0);
     int64_t count = 0;
     bool valid = true;
@@ -374,8 +385,6 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                 const Vector3I storage_origin(i - 1, j - 1, k - 1);
                 BucketFlow flow;
                 flow.origin = to_node_index(storage_origin);
-                flow.grid = &domain.grid;
-                flow.cell_size = domain.cell_size();
                 flow.qm = qm;
                 flow.qw = qw;
                 load_patch(B, storage_origin, flow.magnetic, external_B);
@@ -400,8 +409,8 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                     int first = 0;
                     if (std::ssize(bucket) >= BATCH_THRESHOLD)
                         for (; first + BATCH_WIDTH <= std::ssize(bucket) && valid; first += BATCH_WIDTH)
-                            valid = advance_batch<BATCH_WIDTH>(flow, domain, bucket, first, bucket_cell, impulse,
-                                                               flows);
+                            valid =
+                                advance_batch<BATCH_WIDTH>(flow, domain, bucket, first, bucket_cell, impulse, flows);
                     for (; first < std::ssize(bucket) && valid; ++first)
                         valid = advance_batch<1>(flow, domain, bucket, first, bucket_cell, impulse, flows);
                 }
@@ -409,7 +418,7 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
 
                 // Particles that left the bucket cell, possibly through a periodic seam.
                 const int cell = domain.sind(i, j, k);
-                std::vector<ParticlesArray::Move>& outbox = moves[omp_get_thread_num()];
+                std::vector<Particle>& outbox = moves[omp_get_thread_num()];
                 for (int n = std::ssize(bucket) - 1; n >= 0; --n) {
                     Particle& p = bucket[n];
                     if (!domain.contains(p.coord))
@@ -417,13 +426,13 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                     const Vector3I target = domain.storage_cell_index(p.coord);
                     const int target_cell = domain.sind(target.x(), target.y(), target.z());
                     if (target_cell != cell) {
-                        outbox.push_back({p, target_cell});
+                        outbox.push_back(p);
                         std::swap(p, bucket.back());
                         bucket.pop_back();
                     }
                 }
             }
-    particles.insert_moves(moves);
+    particles.insert_particles(moves);
     for (const SpeciesStepState& loss : losses) particles.step_state.merge_from(loss);
     timer.flat.m = sizeof(Particle) * count;
     return valid;

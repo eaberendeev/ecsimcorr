@@ -8,22 +8,24 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <limits>
 #include <set>
+#include <source_location>
 #include <stdexcept>
 #include <system_error>
 
 #include "io/field_io.h"
+#include "runtime/profiler.h"
 
 namespace {
 const std::filesystem::path source = "../Recovery";
 const std::filesystem::path destination = "Recovery";
-constexpr char manifest[] = "checkpoint.json";
+const std::filesystem::path manifest = "checkpoint.json";
 
 int lock_directory(const std::filesystem::path& dir, int operation) {
     const int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -45,6 +47,37 @@ std::filesystem::path species_file(const std::filesystem::path& root, const std:
     return root / "Particles" / name / (name + ".backup");
 }
 
+int64_t write_particles(const ParticlesArray& particles, const std::filesystem::path& filename) {
+    timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
+
+    const int64_t total = particles.get_total_num_of_particles();
+    if (total > std::numeric_limits<int>::max())
+        throw std::runtime_error("Too many particles for recovery format: " + filename.string());
+    const int count = static_cast<int>(total);
+
+    std::ofstream file(filename, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    for (int cell = 0; cell < particles.size(); ++cell) {
+        const std::vector<Particle>& bucket = particles(cell);
+        if (!bucket.empty())
+            file.write(reinterpret_cast<const char*>(bucket.data()), bucket.size() * sizeof(Particle));
+    }
+    close_output(file, filename);
+    const int64_t bytes = sizeof(count) + total * sizeof(Particle);
+    timer.flat.m = bytes;
+    return bytes;
+}
+
+int64_t write_manifest(const nlohmann::json& state) {
+    const std::filesystem::path filename = destination / manifest;
+    std::ofstream file(filename);
+    const std::string text = state.dump() + "\n";
+    file << text;
+    close_output(file, filename);
+    return std::ssize(text);
+}
+}   // namespace
+
 void validate_manifest(int timestep, const nlohmann::json& particles) {
     const std::filesystem::path filename = source / manifest;
     if (!std::filesystem::exists(filename))
@@ -64,97 +97,72 @@ void validate_manifest(int timestep, const nlohmann::json& particles) {
         throw std::runtime_error("Recovery checkpoint species do not match particles_config: " + filename.string());
 }
 
-void write_particles(const ParticlesArray& particles, const std::string& filename) {
-    const int64_t total = particles.get_total_num_of_particles();
-    if (total > std::numeric_limits<int>::max())
-        throw std::runtime_error("Too many particles for recovery format: " + filename);
-    const int count = static_cast<int>(total);
-    std::ofstream file(filename, std::ios::binary);
-    file.write(reinterpret_cast<const char*>(&count), sizeof(count));
-    for (int cell = 0; cell < particles.size(); ++cell) {
-        const std::vector<Particle>& bucket = particles(cell);
-        if (!bucket.empty())
-            file.write(reinterpret_cast<const char*>(bucket.data()), bucket.size() * sizeof(Particle));
+RecoveryLock::RecoveryLock(Mode mode)
+    : fd_(mode == Mode::Read ? lock_directory(source, LOCK_SH) : lock_directory(destination, LOCK_EX)) {
+}
+
+RecoveryLock::~RecoveryLock() {
+    // All payload streams have closed before the next reader or writer enters.
+    while (flock(fd_, LOCK_UN) < 0 && errno == EINTR) {
     }
-    close_output(file, filename);
-}
-
-void write_manifest(const nlohmann::json& state) {
-    const std::string filename = (destination / manifest).string();
-    std::ofstream file(filename);
-    file << state << '\n';
-    close_output(file, filename);
-}
-}   // namespace
-
-RecoveryReadLock::RecoveryReadLock(int timestep, const nlohmann::json& particles)
-    : fd_(lock_directory(source, LOCK_SH)) {
-    try {
-        validate_manifest(timestep, particles);
-    } catch (...) {
-        close(fd_);
-        throw;
-    }
-}
-
-RecoveryReadLock::~RecoveryReadLock() {
     close(fd_);
 }
 
 void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB) {
-    read_field_from_file((source / "Fields/FieldE.backup").string(), fieldE);
-    read_field_from_file((source / "Fields/FieldB.backup").string(), fieldB);
+    read_field_from_file(source / "Fields/FieldE.backup", fieldE);
+    read_field_from_file(source / "Fields/FieldB.backup", fieldB);
 }
 
-void read_particles_from_recovery(ParticlesArray* particles) {
-    const std::string filename = species_file(source, particles->name()).string();
+void read_particles_from_recovery(ParticlesArray& particles) {
+    timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
+    const std::filesystem::path filename = species_file(source, particles.name());
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
     if (!file)
-        throw std::runtime_error("Cannot open recovery particles: " + filename);
+        throw std::runtime_error("Cannot open recovery particles: " + filename.string());
     const std::streamoff size = file.tellg();
     file.seekg(0);
     int count = 0;
     file.read(reinterpret_cast<char*>(&count), sizeof(count));
     if (!file || count < 0 ||
         size != std::streamoff(sizeof(count)) + std::streamoff(count) * std::streamoff(sizeof(Particle)))
-        throw std::runtime_error("Invalid recovery particle count or payload size: " + filename);
+        throw std::runtime_error("Invalid recovery particle count or payload size: " + filename.string());
 
-    const Domain& domain = particles->get_domain();
-    for (int i = 0; i < count; ++i) {
-        Particle particle;
-        file.read(reinterpret_cast<char*>(&particle), sizeof(Particle));
+    const Domain& domain = particles.get_domain();
+    constexpr int64_t batch_size = 4096;
+    std::vector<Particle> buffer(std::min<int64_t>(batch_size, count));
+    for (int64_t remaining = count; remaining > 0;) {
+        const int64_t batch = std::min(remaining, batch_size);
+        file.read(reinterpret_cast<char*>(buffer.data()), batch * sizeof(Particle));
         if (!file)
-            throw std::runtime_error("Truncated recovery particles: " + filename);
-        for (int d = 0; d < 3; ++d)
-            if (!std::isfinite(particle.coord[d]) || !std::isfinite(particle.velocity[d]))
-                throw std::runtime_error("Non-finite recovery particle: " + filename);
-        if (!domain.contains(particle.coord))
-            throw std::runtime_error("Recovery particle outside the domain: " + filename);
-        particles->add_particle(particle);
+            throw std::runtime_error("Truncated recovery particles: " + filename.string());
+        for (int64_t i = 0; i < batch; ++i) {
+            const Particle& particle = buffer[i];
+            for (int d = 0; d < 3; ++d)
+                if (!std::isfinite(particle.coord[d]) || !std::isfinite(particle.velocity[d]))
+                    throw std::runtime_error("Non-finite recovery particle: " + filename.string());
+            if (!domain.contains(particle.coord))
+                throw std::runtime_error("Recovery particle outside the domain: " + filename.string());
+            particles.add_particle(particle);
+        }
+        remaining -= batch;
     }
-    std::cout << "Recovery " << particles->name() << " from file " << filename << '\n';
+    timer.flat.m = size;
 }
 
 void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species& species, int timestep) {
-    const int fd = lock_directory(destination, LOCK_EX);
-    try {
-        // If writing stops before all payloads close, a reader must fail
-        // instead of accepting a combination of old and new files.
-        write_manifest({{"complete", false}});
-        std::set<std::string> names;
-        for (const Species::value_type& entry : species) {
-            const ParticlesArray& particles = *entry.second;
-            const std::string& name = particles.name();
-            write_particles(particles, species_file(destination, name).string());
-            names.insert(name);
-        }
-        write_field_to_file((destination / "Fields/FieldE.backup").string(), fieldE);
-        write_field_to_file((destination / "Fields/FieldB.backup").string(), fieldB);
-        write_manifest({{"complete", true}, {"step", timestep}, {"species", names}});
-    } catch (...) {
-        close(fd);
-        throw;
+    timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
+    const RecoveryLock lock(RecoveryLock::Mode::Write);
+    // Reject partial snapshots if writing stops before all payloads close.
+    int64_t bytes = write_manifest({{"complete", false}});
+    std::set<std::string> names;
+    for (const Species::value_type& entry : species) {
+        const ParticlesArray& particles = *entry.second;
+        bytes += write_particles(particles, species_file(destination, particles.name()));
+        names.insert(particles.name());
     }
-    close(fd);
-    std::cout << "Backup mesh and particles at step " << timestep << '\n';
+
+    write_field_to_file(destination / "Fields/FieldE.backup", fieldE);
+    write_field_to_file(destination / "Fields/FieldB.backup", fieldB);
+    bytes += write_manifest({{"complete", true}, {"step", timestep}, {"species", names}});
+    timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (int64_t(fieldE.capacity()) + fieldB.capacity());
 }

@@ -18,14 +18,23 @@ bool has_planes(const SliceIndices& planes) {
 double sample_density(const Field3d& field, const Vector3R& point, const Domain& domain) {
     const Stencil3D<2> stencil = make_point_stencil<ShapeType::Linear>(domain.to_cell_coordinates(point));
     const Vector3I origin = to_storage_index(stencil.origin);
-    const int i = origin.x(), j = origin.y(), k = origin.z();
-    const double x0 = stencil(0, Axis::X), x1 = stencil(1, Axis::X);
-    const double y0 = stencil(0, Axis::Y), y1 = stencil(1, Axis::Y);
-    const double z0 = stencil(0, Axis::Z), z1 = stencil(1, Axis::Z);
-    const double w000 = x0 * y0 * z0, w001 = x0 * y0 * z1;
-    const double w010 = x0 * y1 * z0, w011 = x0 * y1 * z1;
-    const double w100 = x1 * y0 * z0, w101 = x1 * y0 * z1;
-    const double w110 = x1 * y1 * z0, w111 = x1 * y1 * z1;
+    const int i = origin.x();
+    const int j = origin.y();
+    const int k = origin.z();
+    const double x0 = stencil(0, Axis::X);
+    const double x1 = stencil(1, Axis::X);
+    const double y0 = stencil(0, Axis::Y);
+    const double y1 = stencil(1, Axis::Y);
+    const double z0 = stencil(0, Axis::Z);
+    const double z1 = stencil(1, Axis::Z);
+    const double w000 = x0 * y0 * z0;
+    const double w001 = x0 * y0 * z1;
+    const double w010 = x0 * y1 * z0;
+    const double w011 = x0 * y1 * z1;
+    const double w100 = x1 * y0 * z0;
+    const double w101 = x1 * y0 * z1;
+    const double w110 = x1 * y1 * z0;
+    const double w111 = x1 * y1 * z1;
     return w000 * field(i, j, k, 0) + w001 * field(i, j, k + 1, 0) + w010 * field(i, j + 1, k, 0) +
            w011 * field(i, j + 1, k + 1, 0) + w100 * field(i + 1, j, k, 0) + w101 * field(i + 1, j, k + 1, 0) +
            w110 * field(i + 1, j + 1, k, 0) + w111 * field(i + 1, j + 1, k + 1, 0);
@@ -50,7 +59,7 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
         const bool normal_periodic = boundaries.is_periodic(axis);
         const bool periodic1 = boundaries.is_periodic(across1);
         const bool periodic2 = boundaries.is_periodic(across2);
-        const int owner = normal_periodic ? domain.grid.periodic_node_owner(position, axis) : position;
+        const int owner = domain.node_owner(position, axis, normal_periodic);
         const int period = normal_periodic ? domain.num_cells(axis) : layers[axis];
         for (int raw_node = owner % period; raw_node < layers[axis]; raw_node += period) {
             for (int layer = std::max(0, raw_node - 1); layer <= raw_node; ++layer) {
@@ -81,12 +90,8 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
                                         continue;
                                     Vector3I node;
                                     node[axis] = 0;
-                                    node[across1] = start[across1] + n1;
-                                    node[across2] = start[across2] + n2;
-                                    if (periodic1)
-                                        node[across1] = domain.grid.periodic_node_owner(node[across1], across1);
-                                    if (periodic2)
-                                        node[across2] = domain.grid.periodic_node_owner(node[across2], across2);
+                                    node[across1] = domain.node_owner(start[across1] + n1, across1, periodic1);
+                                    node[across2] = domain.node_owner(start[across2] + n2, across2, periodic2);
                                     for (int c = 0; c < 6; ++c) {
 #pragma omp atomic update
                                         result[c][plane].values(node.x(), node.y(), node.z(), 0) += w * moment[c];
@@ -99,11 +104,12 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
         // Copy folded transverse owners to their stored images within the slice.
         for (int a = 0; a < layers[across1]; ++a)
             for (int b = 0; b < layers[across2]; ++b) {
-                const int x = periodic1 ? domain.grid.periodic_node_owner(a, across1) : a;
-                const int y = periodic2 ? domain.grid.periodic_node_owner(b, across2) : b;
+                const int x = domain.node_owner(a, across1, periodic1);
+                const int y = domain.node_owner(b, across2, periodic2);
                 if (a == x && b == y)
                     continue;
-                Vector3I node(0, 0, 0), source(0, 0, 0);
+                Vector3I node(0, 0, 0);
+                Vector3I source(0, 0, 0);
                 node[across1] = a;
                 node[across2] = b;
                 source[across1] = x;

@@ -118,6 +118,10 @@ class Grid {
         return size_.x() * size_.y() * size_.z();
     }
 
+    int node_owner(int index, int axis, bool periodic) const {
+        return periodic ? periodic_node_owner(index, axis) : index;
+    }
+
     // Unique physical owner of a periodic storage index (including ghost nodes).
     int periodic_node_owner(int index, int axis) const {
         const int node = index - GHOST_CELLS;

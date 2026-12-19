@@ -133,6 +133,22 @@ class FieldBoundaryConditions {
         return periodic_[axis];
     }
 
+    // Copy from physical owners only. Never write an owner while another thread reads it.
+    void copy_periodic_nodes(Field3d& field, const Domain& domain) const {
+        RECORD_TIMER;
+        const Vector3I size = domain.size();
+#pragma omp parallel for collapse(3)
+        for (int i = 0; i < size.x(); ++i)
+            for (int j = 0; j < size.y(); ++j)
+                for (int k = 0; k < size.z(); ++k) {
+                    const int x = domain.node_owner(i, 0, is_periodic(0));
+                    const int y = domain.node_owner(j, 1, is_periodic(1));
+                    const int z = domain.node_owner(k, 2, is_periodic(2));
+                    if (i != x || j != y || k != z)
+                        for (int d = 0; d < field.nd(); ++d) field(i, j, k, d) = field(x, y, z, d);
+                }
+    }
+
     // One physical periodic copy: raw [g,g+N), excluding halos and the
     // duplicate endpoint at logical N. Nonperiodic axes retain stored nodes.
     IndexRange active_range(const Grid& grid) const {

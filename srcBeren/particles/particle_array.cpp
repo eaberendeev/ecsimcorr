@@ -1,6 +1,5 @@
 #include "particle_array.h"
 
-#include <atomic>
 #include <iterator>
 #include <source_location>
 #include <vector>
@@ -9,31 +8,7 @@
 #include "grid/domain.h"
 #include "runtime/profiler.h"
 #include "utils/containers.h"
-
-// Spin locks striped over the buckets: threads that append to one bucket take turns.
-class BucketLocks {
-    static constexpr int64_t COUNT = 1 << 16;
-    std::vector<std::atomic<int64_t>> locks_;
-
-   public:
-    BucketLocks() : locks_(COUNT) {
-#pragma omp parallel for
-        for (int64_t i = 0; i < COUNT; ++i) locks_[i].store(0, std::memory_order_relaxed);
-    }
-
-    void lock(int64_t bucket) {
-        std::atomic<int64_t>& lock = locks_[bucket & (COUNT - 1)];
-        int64_t expected = 0;
-        while (!lock.compare_exchange_strong(expected, 1)) {
-            expected = 0;
-            asm volatile("pause");
-        }
-    }
-
-    void unlock(int64_t bucket) {
-        locks_[bucket & (COUNT - 1)].store(0);
-    }
-};
+#include "utils/util.h"
 
 ParticlesArray::ParticlesArray(const nlohmann::json& config, const Domain& domain)
     : parameters_(species_parameters_from_config(config)),
@@ -82,15 +57,17 @@ void ParticlesArray::add_particles(const std::vector<Particle>& particles) {
     }
 }
 
-void ParticlesArray::insert_moves(const std::vector<std::vector<Move>>& moves) {
+void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& moves) {
     RECORD_TIMER;
     BucketLocks locks;
 #pragma omp parallel for schedule(dynamic, 1)
     for (int list = 0; list < std::ssize(moves); ++list)
-        for (const Move& move : moves[list]) {
-            locks.lock(move.cell);
-            cells_(move.cell).push_back(move.particle);
-            locks.unlock(move.cell);
+        for (const Particle& particle : moves[list]) {
+            const Vector3I target = domain_.storage_cell_index(particle.coord);
+            const int cell = domain_.sind(target.x(), target.y(), target.z());
+            locks.lock(cell);
+            cells_(cell).push_back(particle);
+            locks.unlock(cell);
         }
 }
 

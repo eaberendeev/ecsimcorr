@@ -123,7 +123,7 @@ inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf
         for (int offset = 0; offset < SMAX; ++offset) {
             const int node = storage_origin[axis] + offset;
             const bool wrapped = periodic[axis] && (node < 0 || node >= sizes[axis]);
-            nodes[axis][offset] = wrapped ? grid.periodic_node_owner(node, axis) : node;
+            nodes[axis][offset] = grid.node_owner(node, axis, wrapped);
             wraps = wraps || wrapped;
         }
     if (!wraps) {

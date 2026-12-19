@@ -89,11 +89,11 @@ half a step, and `energyError` shows this lag as an O(dt) oscillation.
 A flow must end in its starting cell or a neighbor, and a pass must keep the
 particle within one cell of its bucket, hence `abs(dt/2 * v_a) <= cell_size(a)`
 for each flow and in practice `abs(dt * v_a) <= cell_size(a)`; a violation stops
-the run with a request to reduce Dt. One bucket thus works on a 4x4x4 node patch:
+the run. Discard the partially advanced state and restart with a smaller Dt. One bucket thus works on a 4x4x4 node patch:
 B and E are copied into it once, current is accumulated in it and flushed once.
 At the end of the pass the kernel wraps the particles that crossed the periodic
 seam and moves those that left their cell into thread-local lists, which
-`ParticlesArray::insert_moves` appends to their buckets; no separate wrap or
+`ParticlesArray::insert_particles` appends to their buckets; no separate wrap or
 rebin pass is needed.
 
 `currentOnGrid` accumulates `integral J dt / Dt` over both halves and is the
@@ -340,7 +340,7 @@ steps 2-12, milliseconds per step:
 | Kinetic flows | 140 | 128, with kick and rebin |
 | Electric kick | 47 | in the pass |
 | Periodic wrap (`apply_to_particles`) | 45 | in the pass |
-| `update_cells` | 57 | 1.6 (`insert_moves`) |
+| `update_cells` | 57 | 1.6 (`insert_particles`) |
 | Fields | 5 | 8 |
 | `make_step` | 298 | 136 |
 

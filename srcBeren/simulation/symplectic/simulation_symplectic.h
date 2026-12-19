@@ -3,6 +3,7 @@
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "simulation/simulation.h"
+#include "utils/memory.h"
 #include "whitney_pic.h"
 
 class SimulationSymplectic : public Simulation {
@@ -30,7 +31,8 @@ class SimulationSymplectic : public Simulation {
     // synchronize(); recovery stores this state. Self-consistent B includes the initial
     // uniform magnetic flux; ExternalFieldB is kept apart. Ghost nodes always hold the
     // periodic images of the physical nodes.
-    Field3d electric, magnetic;
+    Field3d electric;
+    Field3d magnetic;
 
    private:
     // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`.
@@ -51,11 +53,12 @@ class SimulationSymplectic : public Simulation {
     Field3d scratch_;
     // E of the pending kick: between the two HB.
     Field3d kick_field_;
-    Field3d zero_field_, external_magnetic_;
+    Field3d zero_field_;
+    Field3d external_magnetic_;
     bool open_ = false;
     Field3d gauss_initial_;
     // Nodes with a complete divergence stencil, for the Gauss defect with open walls.
-    std::vector<char> gauss_nodes_;
+    SmartPtr<char> gauss_nodes_;
     double energy_initial_ = 0;
     // Energy injected minus energy lost at the walls since the start.
     double boundary_energy_ = 0;
