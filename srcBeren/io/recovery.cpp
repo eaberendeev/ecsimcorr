@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -67,12 +68,12 @@ int64_t read_particle_count(std::ifstream& file, int64_t size, const std::filesy
     int64_t count = 0;
     file.read(reinterpret_cast<char*>(&count), sizeof(count));
     const int64_t payload_start = file.tellg();
-    if (!file || count < 0 || payload_start < 0 || size < payload_start)
+    if (!file || payload_start < 0 || size < payload_start)
         throw std::runtime_error("Invalid recovery particle count or payload size: " + filename.string());
 
     const int64_t payload_size = size - payload_start;
     constexpr int64_t particle_size = sizeof(Particle);
-    if (count > payload_size / particle_size || count * particle_size != payload_size)
+    if (count < 0 || count > INT64_MAX / particle_size || count * particle_size != payload_size)
         throw std::runtime_error("Invalid recovery particle count or payload size: " + filename.string());
 
     return count;
