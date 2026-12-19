@@ -175,3 +175,125 @@ orbit solves (stopping scale 1e-13) and different reduction orders.
 This short comparison assumes distinct sorted positions and no changes
 in periodic image between runs. It checks reproducibility, not convergence
 in time or accuracy over a full bounce.
+
+## Large steps and the single corrector pass
+
+The hybrid path at 7b68f03d is unstable in the FMS cases below with
+`CorrectorPasses=1`. Reproduce the failure on the standard Beren wave grid
+with the first command. The second isolates the linear response. It checks
+agreement with the current algorithm, including its unstable modes.
+
+```bash
+python3 tests/integration/hybrid_fms.py --binary _build_cpu/beren3d --field 0.2 --dt 50 --passes 1
+python3 tests/integration/check_hybrid_response.py --binary _build_cpu/beren3d
+```
+
+### Uniform transverse mode
+
+Use one periodic cell with B along z, unit densities, electron and ion
+charges −1 and +1, masses 1 and 100. Start with zero perpendicular
+velocities, finite parallel temperatures and a uniform Ex of 1e-6.
+Gradients, the curl of magnetization and magnetic induction vanish.
+Rescaling changes the parallel energy at second order in the perturbation.
+The ion velocity scale also differs from unity only at second order.
+
+Write each transverse vector as x − i y, so crossing with z acts as i.
+Let h = dt/2, a = h B and V be the ion velocity at n. For trial field P
+the mean ion velocity from Boris is U = R (V + h P/100). The linear
+coefficients below include h from Ampere's law.
+
+    R = 1/(1 − i a/100)
+    L_i = h² R/100
+    L_e = h²/(1 + i a)
+    D_e = −i h/B
+
+Here L_e comes from the full-orbit response in assembleLmat2, whereas
+D_e comes from electron charge times the E cross B drift in deposit_paths.
+The resulting fixed point P* and error factor G for refine_predicted_field are
+
+    P* = (E − h R V)/(1 + D_e + L_i)
+    G = (L_e − D_e)/(1 + L_e + L_i).
+
+Starting at E, the pass numbered −1 supplies the predictor, followed by
+N = CorrectorPasses field refinements. The committed orbit and Maxwell
+solve give the linear map on (E, V)
+
+    P = P* + G^(N+1) (E − P*)
+    E_new = E − 2 (D_e P + h U)
+    V_new = 2 U − V.
+
+| B | dt | abs(G) | Spectral radius of full step, N=1 |
+|---:|---:|---:|---:|
+| 0.2 | 2 | 2.4751 | 60.082 |
+| 0.2 | 5 | 1.7049 | 72.506 |
+| 0.2 | 10 | 0.9514 | 45.275 |
+| 0.2 | 50 | 0.1979 | 9.884 |
+| 1 | 10 | 0.1857 | 1.124 |
+
+The inner iteration can contract while repeated time steps amplify the
+field. At B = 0.2, dt = 50 and N = 1 the measured amplitude after three
+steps is 965.12 times the seed. The relative complex field error against
+the linear map stays below 4.1e-8. Replacing L_e by D_e in this algebra
+makes G zero. This argument covers only the uniform mode and does not
+establish stability for a spatially varying plasma.
+
+### Fast magnetosonic wave
+
+The setup follows xPIC 3ce0663 hybrid_drift_kinetic_ex2_fms and the
+Beren wave_cases kinetic root. Use 32 × 1 × 1 cells of side 10, 64 markers
+per cell per species, Te = Ti = 1 keV, ion mass 100, dBz/B = 0.05 cos(kx).
+The full-orbit control uses `--full-orbit`. The xPIC transverse size is available with `--transverse 4`. Its adaptive
+electron substeps and field iteration differ from this method.
+The checker requires two periods, frequency error below 2%, relative
+energy balance below 1e-8 and continuity below 1e-10. As a guard against
+unphysical growth in this small standing wave, peak electric energy must
+stay below the initial magnetic perturbation energy.
+
+| B | dt | N | Last completed step / target | Outcome |
+|---:|---:|---:|---:|---|
+| 0.2 | 50 | 1 | 3 / 614 | Displacement reaches one cell |
+| 0.2 | 50 | 16 | 574 / 614 | Same stop after ion energy fell 23% |
+| 0.2 | 50 | 20 | 273 / 614 | Linear solver failure |
+| 1 | 5 | 1 | 19 / 1340 | Invalid parallel energy correction |
+| 1 | 10 | 1 | 33 / 670 | Same stop |
+| 1 | 20 | 1 | 27 / 335 | Same stop |
+| 2 | 5 | 1 | 137 / 680 | Same stop |
+| 1 | 5 | 8 | 1340 / 1340 | Frequency error 0.513% |
+| 1 | 10 | 4 | 670 / 670 | Frequency error 0.514% |
+| 1 | 20 | 4 | 335 / 335 | Frequency error 0.517% |
+| 2 | 5 | 4 | 680 / 680 | Frequency error 0.486% |
+
+Extra passes were diagnostic. At B = 1 and dt = 5 even N = 4 stops after
+1243 steps. With N = 1 and no initial wave the hybrid still fails at
+B = 1, dt = 10 and B = 0.2, dt = 50. Full-orbit Corr at N = 1 completes
+the B = 1, dt = 10 wave with 0.095% frequency error but fails the
+B = 0.2, dt = 50 wave after 159 steps. On the 32 × 4 × 4 hybrid grid
+at B = 0.2, dt = 50, N = 1 the field solve reaches 300 iterations on the
+first step. The uniform mode analysis above cannot explain every failure.
+
+### Mirror and other orbit checks
+
+```bash
+ctest --test-dir _build_cpu -V -R '^corrector_passes$'
+OMP_NUM_THREADS=2 _build_cpu/tests/unit/corrector_passes --bounce-scan
+OMP_NUM_THREADS=2 _build_cpu/tests/unit/corrector_passes --bounce 64 0.5
+```
+
+The last command reproduces a failure. The dilute hybrid pair from the
+loss-cone test starts at z = 0 with electron u = 0.05. Measure the next
+upward crossing by linear interpolation across the periodic seam.
+The continuum period is 116.945. Runs to t = 128 on 32 × 2 × 32 cells
+with N = 1 give periods 118.115, 117.738, 117.605, 117.510 and 117.508
+at dt = 4, 2, 1, 0.5 and 0.25. At dt = 0.5 the 16-cell period is 122.776.
+On 64 cells the parallel correction fails at t = 87.5 near the second
+reflection (3T/4 = 87.709). At dt = 1 and 2 the periods are 116.635 and
+116.872. These data do not establish an order for the coupled scheme.
+
+The smooth quadratic mirror isolates the orbit solver and checks the
+midpoint phase at every step. Halving dt from 4 to 0.25 reduces the
+relative frequency error from 1.30% to 0.00521%. The aligned nonlinear
+grad-B test uses xPIC ex9 geometry with an analytic guiding-center
+reference. Relative drift errors at 16, 32, 64 and 128 cells are 2.21%,
+0.567%, 0.141% and 0.0353%. The parallel acceleration check follows xPIC
+ex11 through reversal at t = 100 and verifies work up to t = 300.
+These prescribed-field tests exclude self-consistent field errors.

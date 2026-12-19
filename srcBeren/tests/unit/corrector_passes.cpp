@@ -12,7 +12,7 @@
 #include "diagnostics/Diagnostic.h"
 #include "raw_gather_reference.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
-#include "simulation/ecsim_corr/guiding_center.h"
+#include "simulation/ecsim_corr/drift_coupling.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
 #include "test_support.h"
 
@@ -221,14 +221,32 @@ void slow_orbits() {
     const auto mirror = [](const Vector3R& x) {
         return corr_drift::Fields{{}, {0, 0, 100 + x.z() * x.z()}, {0, 0, 2 * x.z()}, {}};
     };
+    for (double dt : {4., 2., 1., 0.5, 0.25}) {
+        Vector3R point{};
+        double speed = 0.1;
+        const double frequency = 2 * std::atan(0.05 * dt) / dt;
+        for (int step = 1; step * dt <= 128; ++step) {
+            const corr_drift::Orbit orbit = corr_drift::push(point, speed, 0.005, -1, 1, dt, mirror);
+            point += orbit.displacement;
+            speed = orbit.parallel;
+            check::near(point.z(), std::sin(step * dt * frequency), 1e-11, "mirror bounce phase");
+            check::near(speed * speed + 0.01 * point.z() * point.z(), 0.01, 1e-12, "mirror energy");
+        }
+        std::cout << "quadratic mirror dt " << dt << " relative frequency error " << 1 - frequency / 0.1 << "\n";
+    }
+
+    // xPIC ex11. A constant parallel force reverses the electron at t=100.
+    const auto parallel_field = [](const Vector3R&) { return corr_drift::Fields{{0, 0, 4e-4}, {0, 0, 1}, {}, {}}; };
+    double speed = 0.04;
     Vector3R point{};
-    double speed = 0.1;
-    for (int step = 1; step <= 64; ++step) {
-        const corr_drift::Orbit orbit = corr_drift::push(point, speed, 0.005, -1, 1, 1, mirror);
+    for (int step = 1; step <= 30; ++step) {
+        const corr_drift::Orbit orbit = corr_drift::push(point, speed, 0.02, -1, 1, 10, parallel_field);
         point += orbit.displacement;
         speed = orbit.parallel;
-        check::near(point.z(), std::sin(2 * step * std::atan(0.05)), 1e-11, "mirror bounce phase");
-        check::near(speed * speed + 0.01 * point.z() * point.z(), 0.01, 1e-12, "mirror energy");
+        const double time = 10. * step;
+        check::near(speed, 0.04 - 4e-4 * time, 1e-14, "parallel reversal");
+        check::near(point.z(), time * (0.04 - 2e-4 * time), 1e-13, "parallel trajectory");
+        check::near(0.5 * (speed * speed - 0.04 * 0.04), -4e-4 * point.z(), 1e-15, "parallel work");
     }
 }
 
@@ -420,6 +438,93 @@ void hybrid_loss_cone() {
     }
 }
 
+// xPIC ex9 aligned geometry. A transverse guiding center stays at fixed x,
+// so its drift in the continuous cosine field is constant for all 30 steps.
+void nonlinear_gradient() {
+    const double k = 2 * std::acos(-1.) / 20;
+    const double x = 20. / 6;
+    const double strength = 1 + 0.2 * std::cos(k * x);
+    const double mu = 0.5 * 0.5 * 0.5 / strength;
+    const double expected = 300 * mu * 0.2 * k * std::sin(k * x) / strength;
+    for (int cells : {16, 32, 64, 128}) {
+        nlohmann::json config = settings(1);
+        config["NumCellsX"] = cells;
+        config["Dx"] = 20. / cells;
+        config["ExternalFieldB"] = nlohmann::json::parse(R"([
+            {"uniform_field":{"value":[0,0,1]}},
+            {"cosine_field":{"amplitude":[0,0,0.2],"mode":[1,0,0]}}])");
+        char program[] = "gradient";
+        char* argv[] = {program};
+        std::unique_ptr<Simulation> simulation =
+            build_simulation(config, {{"particles", nlohmann::json::array()}}, 1, argv);
+        SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+        corr.init();
+        const corr_drift::Guide guide(corr.domain, corr.bc_handler, corr.fieldBInit);
+        const auto sample = [&](const Vector3R& position) { return guide.sample(corr.fieldE, position); };
+        Vector3R point{x, 1, 0.75};
+        for (int step = 1; step <= 30; ++step) {
+            const corr_drift::Orbit orbit = corr_drift::push(point, 0, mu, -1, 1, 10, sample);
+            point += orbit.displacement;
+        }
+        const double relative = (point.y() - 1) / expected - 1;
+        std::cout << "grad B cells " << cells << " relative error " << relative << "\n";
+        // Centered cell difference and linear interpolation both have O((k dx)^2) error.
+        check::near(relative, 0, std::pow(k * 20 / cells, 2), "nonlinear magnetic drift");
+    }
+}
+
+void measure_bounce(int cells, double dt) {
+    const double k = std::acos(-1.) / 4;
+    const double mu = 0.2 * 0.2 / (2 * 80);
+    const double modulus = 0.05 / (2 * std::sqrt(mu * 20));
+    const double period = 4 * std::comp_ellint_1(modulus) / (k * std::sqrt(mu * 20));
+    const double spacing = 8. / cells;
+    nlohmann::json config = mirror_settings();
+    config["CorrectorPasses"] = 1;
+    config["NumCellsX"] = cells;
+    config["NumCellsZ"] = cells;
+    config["Dx"] = spacing;
+    config["Dz"] = spacing;
+    config["Dt"] = dt;
+    config["DriftKinetic"] = {"Electrons"};
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1e-8, 1),
+                                                                           check::species("Ions", 1, 1836, 1e-8, 1)})}};
+    char program[] = "hybrid_bounce";
+    char* argv[] = {program};
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
+    SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
+    corr.init();
+    ParticlesArray& electrons = *corr.species.at("Electrons");
+    electrons.add_particle(Particle({4, 3, 0}, {0.2, 0, 0.05}));
+    corr.species.at("Ions")->add_particle(Particle({4, 3, 0}, {0, 0, 0.001}));
+    double previous = 0;
+    double crossing = 0;
+    for (int step = 1; step * dt <= 128; ++step) {
+        corr.prepare_step(step);
+        try {
+            corr.make_step(step);
+        } catch (const std::runtime_error&) {
+            std::cerr << "bounce failure at t=" << step * dt << " dt=" << dt << " cells=" << cells << "\n";
+            throw;
+        }
+        const Particle& p = single_marker(electrons);
+        const double z = std::remainder(p.coord.z(), 8.);
+        if (previous < 0 && z >= 0) {
+            check::require(crossing == 0 && p.velocity.z() > 0, "one upward crossing");
+            crossing = dt * (step - 1 - previous / (z - previous));
+        }
+        previous = z;
+    }
+    std::cout << "hybrid bounce cells " << cells << " dt " << dt << " period " << crossing << " expected " << period
+              << "\n";
+    // Same spatial truncation scale as the first-turn test.
+    check::near(crossing, period, period * std::pow(k * spacing, 2), "full hybrid bounce");
+}
+
+void hybrid_bounce() {
+    for (double dt : {4., 2., 1., 0.5, 0.25}) measure_bounce(32, dt);
+}
+
 void hybrid_step() {
     nlohmann::json config = settings(1);
     config["DriftKinetic"] = {"Electrons"};
@@ -520,6 +625,7 @@ void invalid_drift_species() {
 }
 
 void scenarios() {
+    check::scenario("Nonlinear grad B on Yee faces", nonlinear_gradient);
     check::scenario("Hybrid mirror loss cone", hybrid_loss_cone);
     check::scenario("Hybrid Boris and guiding centers with magnetization", hybrid_step);
     check::scenario("Hybrid species selection rejects invalid names", invalid_drift_species);
@@ -539,6 +645,20 @@ void scenarios() {
 }
 }   // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--bounce-scan")
+        return check::run(hybrid_bounce);
+    if (argc == 4 && std::string(argv[1]) == "--bounce")
+        return check::run([&]() {
+            const int cells = std::stoi(argv[2]);
+            const double dt = std::stod(argv[3]);
+            check::require(cells >= 4 && cells % 2 == 0 && dt > 0 && dt <= 4 && dt >= 0.01,
+                           "use an even grid and a resolved bounce step");
+            measure_bounce(cells, dt);
+        });
+    if (argc != 1) {
+        std::cerr << "usage: corrector_passes [--bounce-scan | --bounce CELLS DT]\n";
+        return 2;
+    }
     return check::run(scenarios);
 }
