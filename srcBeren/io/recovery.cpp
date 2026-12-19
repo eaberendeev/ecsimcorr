@@ -94,8 +94,8 @@ nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& partic
     std::ifstream file(filename);
     const nlohmann::json checkpoint =
         nlohmann::json::parse(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>(), nullptr, false);
-    if (!checkpoint.is_object() || !checkpoint.value("complete", false))
-        throw std::runtime_error("Incomplete recovery checkpoint: " + filename.string());
+    if (!checkpoint.is_object())
+        throw std::runtime_error("Invalid recovery checkpoint: " + filename.string());
     if (checkpoint.at("step").get<int>() != timestep)
         throw std::runtime_error("Recovery checkpoint step does not match StartTimeStep: " + filename.string());
 
@@ -117,10 +117,9 @@ void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB) {
 void read_particles_from_recovery(ParticlesArray& particles, bool versioned) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
     const std::filesystem::path directory = source / "Particles";
-    const std::filesystem::path flat = directory / (particles.name() + ".backup");
-    if (!versioned && std::filesystem::exists(flat))
-        throw std::runtime_error("Missing particle_format for " + flat.string());
-    const std::filesystem::path filename = versioned ? flat : directory / particles.name() / flat.filename();
+    const std::filesystem::path filename =
+        versioned ? directory / (particles.name() + ".backup")
+                  : directory / particles.name() / (particles.name() + ".backup");
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
     if (!file)
         throw std::runtime_error("Cannot open recovery particles: " + filename.string());
@@ -168,8 +167,7 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
 
         write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
         write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
-        nlohmann::json checkpoint = {
-            {"complete", true}, {"step", timestep}, {"species", names}, {"particle_format", particle_format}};
+        nlohmann::json checkpoint = {{"step", timestep}, {"species", names}, {"particle_format", particle_format}};
         if (pending_dt)
             checkpoint["pending_dt"] = *pending_dt;
         bytes += write_manifest(staging / manifest, checkpoint);

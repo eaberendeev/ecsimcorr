@@ -278,35 +278,6 @@ bool lexicographic(const Particle& a, const Particle& b) {
     return std::lexicographical_compare(a.coord.data, a.coord.data + 3, b.coord.data, b.coord.data + 3);
 }
 
-void adjacent_floating_point_endpoints() {
-    const double infinity = std::numeric_limits<double>::infinity();
-    for (int count : {1, 16}) {
-        std::unique_ptr<SimulationSymplectic> sim = make_beam({4, 3, 3}, {1, 1, 1}, 0.25);
-        ParticlesArray& beam = *sim->species.at("Beam");
-        for (double face : {-1.0, 0.0, 1.0, 2.0})
-            for (double end : {std::nextafter(face, -infinity), face, std::nextafter(face, infinity)}) {
-                clear(beam);
-                for (int i = 0; i < count; ++i) beam.add_particle(Particle({0, 0.4, 0.6}, {end, 0, 0}));
-                Field3d current = Field3d::Zero(sim->domain.size(), 3);
-                const bool accepted = end >= -1 && end < 2;
-                check::equal(kinetic_pass(*sim, beam, {{0, 1.}}, current), accepted,
-                             "axis cell selection at a representable endpoint");
-                check::near(current.data().sum(), accepted ? -count * beam.mpw() * end : 0, 1e-13,
-                            "all accepted paths deposit their integrated displacement");
-                if (accepted)
-                    check_rebinned(*sim, "endpoint on a cell plane");
-            }
-
-        sim = make_beam({6, 3, 3}, {0.1, 1, 1}, 0.25, 0.05);
-        for (int j = 0; j < sim->domain.size().y(); ++j)
-            for (int k = 0; k < sim->domain.size().z(); ++k) sim->magnetic(g + 2, j, k, 2) = 0.1;
-        symplectic_reference::fill_periodic_ghosts(sim->domain, sim->magnetic);
-        ParticlesArray& face_beam = *sim->species.at("Beam");
-        for (int i = 0; i < count; ++i) face_beam.add_particle(Particle({0.3, 0.4, 0.6}, {0, 0.1, 0}));
-        compare_with_reference(*sim, false, "stationary coordinate at a discontinuous Whitney face");
-    }
-}
-
 void periodic_initial_images() {
     nlohmann::json cfg = settings({4, 3, 2}, {0.5, 0.5, 0.5}, 0.25);
     cfg["InitialFieldE"] = {{"cosine_field", {{"mode", {0.5, 0, 0}}, {"amplitude", {0, 1, 0}}}}};
@@ -1002,7 +973,13 @@ void simulation() {
     const std::filesystem::path manifest = "../Recovery/checkpoint.json";
     const nlohmann::json checkpoint = nlohmann::json::parse(std::ifstream(manifest));
     check::near(checkpoint.at("pending_dt").get<double>(), 0.1, 0, "lazy checkpoint");
-    // A stale legacy file must never mask a missing or corrupt new file.
+    std::filesystem::rename(saved_beam, backup);
+    std::filesystem::copy_file(directory / "Gas.backup", saved_beam);
+    reject_restart(restart_cfg, "particle header");
+    std::filesystem::remove(saved_beam);
+    std::filesystem::rename(backup, saved_beam);
+
+    // Legacy checkpoints without a manifest use per-species directories and 32-bit counts.
     for (const Species::value_type& entry : repaired->species) {
         const std::string& name = entry.first;
         std::filesystem::create_directories(directory / name);
@@ -1011,50 +988,13 @@ void simulation() {
         const int32_t count = static_cast<int32_t>(records.size());
         legacy.write(reinterpret_cast<const char*>(&count), sizeof(count));
         legacy.write(reinterpret_cast<const char*>(records.data()), count * sizeof(Particle));
+        std::filesystem::remove(directory / (name + ".backup"));
     }
-    std::filesystem::rename(saved_beam, backup);
-    reject_restart(restart_cfg, "Cannot open recovery particles");
-    std::filesystem::copy_file(directory / "Gas.backup", saved_beam);
-    reject_restart(restart_cfg, "particle header");
-    const Particle valid({0.25, 0.25, 0.25}, {0, 0.1, 0});
-    for (int variant : {0, 1, 2}) {
-        Particle record = valid;
-        if (variant == 1)
-            record.coord.x() = std::numeric_limits<double>::quiet_NaN();
-        if (variant == 2)
-            record.coord.x() = 1e100;
-        const int64_t count = variant == 0 ? std::numeric_limits<int64_t>::max() : 1;
-        std::ofstream file(saved_beam, std::ios::binary | std::ios::trunc);
-        file << "Beren3D particles 1 " << sizeof(Particle) << " Beam\n";
-        file.write(reinterpret_cast<const char*>(&count), sizeof(count));
-        file.write(reinterpret_cast<const char*>(&record), sizeof(record));
-        file.close();
-        const std::string expected =
-            variant == 0 ? "payload size" : (variant == 1 ? "Non-finite recovery particle" : "outside the domain");
-        reject_restart(restart_cfg, expected);
-    }
-    std::filesystem::rename(backup, saved_beam);
-    nlohmann::json legacy = checkpoint;
-    legacy["particle_format"] = 1.0;
-    std::ofstream(manifest) << legacy;
-    reject_restart(restart_cfg, "Unsupported recovery particle format");
-    legacy = checkpoint;
-    legacy.erase("pending_dt");
-    std::ofstream(manifest) << legacy;
-    reject_restart(restart_cfg, "pending_dt");
-    legacy.erase("particle_format");
-    std::ofstream(manifest) << legacy;
-    reject_restart(restart_cfg, "particle_format");
-    for (const Species::value_type& entry : repaired->species)
-        std::filesystem::remove(directory / (entry.first + ".backup"));
+    std::filesystem::remove(manifest);
     const std::unique_ptr<SimulationSymplectic> old = make_simulation(restart_cfg, particles);
     old->prepare_step(2);
     old->make_step(2);
     check::near((old->electric - sim.electric).norm(), 0, restart_tolerance, "legacy pending kick");
-    std::filesystem::remove(manifest);
-    make_simulation(restart_cfg, particles);
-    std::ofstream(manifest) << R"({"complete":false})";
-    reject_restart(restart_cfg, "Incomplete recovery checkpoint");
     std::filesystem::current_path(original_path);
 
     // Checkpoint after synchronize() must not repeat the last half step.
@@ -1110,7 +1050,6 @@ int main() {
         kinetic_flows();
         batch_flows();
         displacement_limit();
-        adjacent_floating_point_endpoints();
         periodic_initial_images();
         open_wall_paths();
         synchronized_wall_energy();

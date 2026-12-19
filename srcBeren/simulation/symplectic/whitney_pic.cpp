@@ -369,9 +369,6 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                        const PathPolicy& walls, Field3d& current) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
     const Domain& domain = particles.get_domain();
-    for (const AxisFlow& step : flows)
-        if (step.axis < 0 || step.axis >= 3)
-            return false;
     const Vector3I size = domain.size();
     const double qm = particles.charge() / particles.mass();
     const double qw = particles.charge() * particles.mpw();

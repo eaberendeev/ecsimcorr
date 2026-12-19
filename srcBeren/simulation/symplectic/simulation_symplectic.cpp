@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <new>
 #include <stdexcept>
 
 #include "config/field_config.h"
@@ -46,8 +45,6 @@ SmartPtr<char> gauss_nodes(const Domain& domain, const BoundaryConditionHandler&
     const Vector3I size = domain.size();
     bool periodic[3] = {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)};
     SmartPtr<char> interior(domain.total_size());
-    if (!interior)
-        throw std::bad_alloc();
     std::fill_n(interior.get(), interior.size, 0);
 #pragma omp parallel for collapse(3)
     for (int i = 1; i < size.x(); ++i)

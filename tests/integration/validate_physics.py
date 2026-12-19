@@ -202,16 +202,13 @@ def state_arrays(directory, particles):
     manifest = directory / "Recovery/checkpoint.json"
     checkpoint = json.loads(manifest.read_text()) if manifest.exists() else {}
     versioned = "particle_format" in checkpoint
-    version = checkpoint.get("particle_format")
-    if versioned and (type(version) is not int or version != 1):
+    if versioned and checkpoint["particle_format"] != 1:
         raise ValueError(f"{manifest}: unsupported particle format")
     root = directory / "Recovery/Particles"
     for entry in particles["particles"]:
         name = entry["Name"]
-        flat = root / (name + ".backup")
-        if not versioned and flat.exists():
-            raise ValueError(f"{manifest}: missing particle_format")
-        count, values = read_particles(flat if versioned else root / name / flat.name, versioned)
+        path = root / (name + ".backup") if versioned else root / name / (name + ".backup")
+        count, values = read_particles(path, versioned)
         arrays[name] = {"shape": [count, 6], "values": values, "components": 6,
                         "columns": ["x", "y", "z", "vx", "vy", "vz"]}
     return arrays

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <new>
 #include <source_location>
 #include <stdexcept>
 
@@ -65,8 +64,6 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
 
     // Validate the complete payload before replacing any live field values.
     SmartPtr<double> data3d(field.capacity());
-    if (!data3d && field.capacity())
-        throw std::bad_alloc();
     const int64_t bytes = field.capacity() * sizeof(double);
     file_bin.read(reinterpret_cast<char*>(data3d.get()), bytes);
     timer.flat.m = 3 * sizeof(int) + bytes;
