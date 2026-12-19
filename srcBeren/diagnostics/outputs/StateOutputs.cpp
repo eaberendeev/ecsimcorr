@@ -18,17 +18,14 @@ RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, c
     ensure_directory(".//Recovery");
     ensure_directory(".//Recovery//Fields");
     ensure_directory(".//Recovery//Particles");
-    for (const Species::value_type& kv : species_) {
-        ensure_directory(".//Recovery//Particles//" + kv.second->name());
-    }
 }
 
-void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
+void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measurements) {
     RECORD_TIMER;
     if (timestep == 0)
         timestep = initial_step_;
     if (timestep % interval_ == 0)
-        write_recovery(fieldEn_, fieldBn_, species_, timestep);
+        write_recovery(fieldEn_, fieldBn_, species_, timestep, measurements.pending_dt());
 }
 
 // ============================================================

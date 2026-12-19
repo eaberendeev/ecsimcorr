@@ -941,7 +941,7 @@ void simulation() {
             ++rows;
     check::require(rows == 2, "energy output step zero and step one");
 
-    // Recovery stores synchronous E,B,x,v. Compare a continued step with an
+    // Compare the pending state continued in memory with an
     // actual disk restart, including a charged particle that crossed the seam.
     sim.prepare_step(2);
     sim.make_step(2);
@@ -974,7 +974,7 @@ void simulation() {
     // owner's value wins. Its owner and all other field data stay unchanged.
     std::filesystem::current_path("restart");
     Field3d checkpoint_e(sim.domain.size(), 3);
-    const std::string saved_e = "../Recovery/Fields/FieldE.backup";
+    const std::filesystem::path saved_e = "../Recovery/Fields/FieldE.backup";
     read_field_from_file(saved_e, checkpoint_e);
     checkpoint_e(0, g, g, 0) += 10;
     write_field_to_file(saved_e, checkpoint_e);
@@ -996,9 +996,26 @@ void simulation() {
     wrong_step["StartTimeStep"] = 2;
     reject_restart(wrong_step, "checkpoint step");
 
-    const std::string saved_beam = "../Recovery/Particles/Beam/Beam.backup";
-    std::filesystem::rename(saved_beam, saved_beam + ".saved");
+    const std::filesystem::path directory = "../Recovery/Particles";
+    const std::filesystem::path saved_beam = directory / "Beam.backup";
+    const std::filesystem::path backup = directory / "Beam.saved";
+    const std::filesystem::path manifest = "../Recovery/checkpoint.json";
+    const nlohmann::json checkpoint = nlohmann::json::parse(std::ifstream(manifest));
+    check::near(checkpoint.at("pending_dt").get<double>(), 0.1, 0, "lazy checkpoint");
+    // A stale legacy file must never mask a missing or corrupt new file.
+    for (const Species::value_type& entry : repaired->species) {
+        const std::string& name = entry.first;
+        std::filesystem::create_directories(directory / name);
+        std::ofstream legacy(directory / name / (name + ".backup"), std::ios::binary);
+        const std::vector<Particle> records = all_particles(*entry.second);
+        const int32_t count = static_cast<int32_t>(records.size());
+        legacy.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        legacy.write(reinterpret_cast<const char*>(records.data()), count * sizeof(Particle));
+    }
+    std::filesystem::rename(saved_beam, backup);
     reject_restart(restart_cfg, "Cannot open recovery particles");
+    std::filesystem::copy_file(directory / "Gas.backup", saved_beam);
+    reject_restart(restart_cfg, "particle header");
     const Particle valid({0.25, 0.25, 0.25}, {0, 0.1, 0});
     for (int variant : {0, 1, 2}) {
         Particle record = valid;
@@ -1006,8 +1023,9 @@ void simulation() {
             record.coord.x() = std::numeric_limits<double>::quiet_NaN();
         if (variant == 2)
             record.coord.x() = 1e100;
-        const int count = variant == 0 ? 2 : 1;
+        const int64_t count = variant == 0 ? std::numeric_limits<int64_t>::max() : 1;
         std::ofstream file(saved_beam, std::ios::binary | std::ios::trunc);
+        file << "Beren3D particles 1 " << sizeof(Particle) << " Beam\n";
         file.write(reinterpret_cast<const char*>(&count), sizeof(count));
         file.write(reinterpret_cast<const char*>(&record), sizeof(record));
         file.close();
@@ -1015,14 +1033,48 @@ void simulation() {
             variant == 0 ? "payload size" : (variant == 1 ? "Non-finite recovery particle" : "outside the domain");
         reject_restart(restart_cfg, expected);
     }
-    std::filesystem::rename(saved_beam + ".saved", saved_beam);
-    const std::string manifest = "../Recovery/checkpoint.json";
-    std::filesystem::rename(manifest, manifest + ".saved");
-    make_simulation(restart_cfg, particles);   // Unmarked, complete legacy snapshots remain readable.
+    std::filesystem::rename(backup, saved_beam);
+    nlohmann::json legacy = checkpoint;
+    legacy["particle_format"] = 1.0;
+    std::ofstream(manifest) << legacy;
+    reject_restart(restart_cfg, "Unsupported recovery particle format");
+    legacy = checkpoint;
+    legacy.erase("pending_dt");
+    std::ofstream(manifest) << legacy;
+    reject_restart(restart_cfg, "pending_dt");
+    legacy.erase("particle_format");
+    std::ofstream(manifest) << legacy;
+    reject_restart(restart_cfg, "particle_format");
+    for (const Species::value_type& entry : repaired->species)
+        std::filesystem::remove(directory / (entry.first + ".backup"));
+    const std::unique_ptr<SimulationSymplectic> old = make_simulation(restart_cfg, particles);
+    old->prepare_step(2);
+    old->make_step(2);
+    check::near((old->electric - sim.electric).norm(), 0, restart_tolerance, "legacy pending kick");
+    std::filesystem::remove(manifest);
+    make_simulation(restart_cfg, particles);
     std::ofstream(manifest) << R"({"complete":false})";
     reject_restart(restart_cfg, "Incomplete recovery checkpoint");
-    std::filesystem::rename(manifest + ".saved", manifest);
     std::filesystem::current_path(original_path);
+
+    // Checkpoint after synchronize() must not repeat the last half step.
+    const std::unique_ptr<SimulationSymplectic> synced = make_simulation(cfg, particles);
+    synced->species.at("Beam")->add_particle(Particle({1.2, 0.8, 1.2}, {0.4, -0.1, 0.03}));
+    synced->prepare_step(1);
+    synced->make_step(1);
+    synced->synchronize();
+    synced->make_diagnostic(1);
+    std::filesystem::current_path("restart");
+    const std::unique_ptr<SimulationSymplectic> resumed = make_simulation(restart_cfg, particles);
+    std::filesystem::current_path(original_path);
+    for (SimulationSymplectic* run : {synced.get(), resumed.get()}) {
+        run->prepare_step(2);
+        run->make_step(2);
+    }
+    check::near((resumed->electric - synced->electric).norm(), 0, restart_tolerance, "synchronous restart field");
+    check_same_particles(synced->domain, all_particles(*resumed->species.at("Beam")),
+                         all_particles(*synced->species.at("Beam")), restart_tolerance,
+                         "synchronous restart particles");
 
     for (int variant = 0; variant < 8; ++variant) {
         nlohmann::json bad = cfg;

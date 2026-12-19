@@ -54,7 +54,8 @@ void Simulation::init() {
         std::optional<RecoveryLock> recovery;
         if (get_checked<double>(system_config, "StartFromTime") > 0) {
             recovery.emplace(RecoveryLock::Mode::Read);
-            validate_manifest(get_checked<int>(system_config, "StartTimeStep"), particles_config);
+            recovery_manifest_ =
+                read_recovery_manifest(get_checked<int>(system_config, "StartTimeStep"), particles_config);
         }
         init_fields();
         init_particles(particles_config);
@@ -204,7 +205,7 @@ void Simulation::init_particles(const nlohmann::json& j) {
             }
         }
         if (get_checked<double>(system_config, "StartFromTime") > 0) {
-            read_particles_from_recovery(sp);
+            read_particles_from_recovery(sp, recovery_manifest_.contains("particle_format"));
             std::cout << "  Loaded " << sp.name() << " from recovery\n";
         } else {
             double init_energy = distribute_initial_particles(sp, particle_sources.at(sp.name()).initial, domain,

@@ -98,10 +98,17 @@ void SimulationSymplectic::init() {
         throw std::invalid_argument("symplectic requires divergence-free initial B");
 
     for (const Species::value_type& entry : species) entry.second->currentOnGrid.setZero();
-    // Recovery stores the state between steps, with the last kick and flows pending.
+    // Legacy checkpoints predate the phase marker and assume a pending kick.
     if (system_config.value("StartFromTime", 0.0) > 0) {
         pending_dt_ = dt_;
-        restore_kick_field();
+        if (recovery_manifest_.contains("particle_format")) {
+            const nlohmann::json::const_iterator pending = recovery_manifest_.find("pending_dt");
+            if (pending == recovery_manifest_.end() || !pending->is_number() || *pending < 0)
+                throw std::runtime_error("Invalid symplectic pending_dt in recovery checkpoint");
+            pending_dt_ = pending->get<double>();
+        }
+        if (pending_dt_ != 0)
+            restore_kick_field();
     }
     gauss_initial_ = gauss_defect();
     energy_initial_ = field_energy(electric) + field_energy(magnetic);
@@ -201,7 +208,7 @@ void SimulationSymplectic::prepare_step(int timestep) {
     }
 }
 
-void SimulationSymplectic::particle_pass(const std::vector<symplectic::AxisFlow>& flows) {
+void SimulationSymplectic::particle_pass(std::initializer_list<symplectic::AxisFlow> flows) {
     RECORD_TIMER;
     const Field3d* kick = pending_dt_ != 0 ? &kick_field_ : nullptr;
     const Field3d* external = external_magnetic_.capacity() > 0 ? &external_magnetic_ : nullptr;
@@ -252,11 +259,10 @@ void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
     // is Hx(dt). One pass then does the pending flows and the first flows of this step.
     const double half = 0.5 * dt_;
     const double pending = 0.5 * pending_dt_;
-    std::vector<symplectic::AxisFlow> flows;
-    if (pending_dt_ != 0)
-        flows = {{2, pending}, {1, pending}};
-    flows.insert(flows.end(), {{0, pending + half}, {1, half}, {2, half}});
-    particle_pass(flows);
+    if (pending_dt_ == 0)
+        particle_pass({{0, half}, {1, half}, {2, half}});
+    else
+        particle_pass({{2, pending}, {1, pending}, {0, pending + half}, {1, half}, {2, half}});
     advance_neutral_particles(dt_);
     field_flow();
     pending_dt_ = dt_;
@@ -332,14 +338,15 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
 
     // The energies and the Gauss defect cost a pass over the particles each: measure them
     // only for a step whose values are written.
-    bool values_read = false;
-    for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_)
-        values_read = values_read || out->reads_values(timestep);
-    if (values_read)
+    const auto reads_values = [timestep](const std::unique_ptr<IDiagnosticOutput>& output) -> bool {
+        return output->reads_values(timestep);
+    };
+    if (std::any_of(outputs_.begin(), outputs_.end(), reads_values))
         diagnostic_values(*diagnostic_);
 
     write_diagnostics(timestep, *diagnostic_,
-                      {domain, species, electric, magnetic, zero_field_, imposed_B, bc_handler, SHAPE}, outputs_);
+                      {domain, species, electric, magnetic, zero_field_, imposed_B, bc_handler, SHAPE, pending_dt_},
+                      outputs_);
 }
 
 void SimulationSymplectic::finalize() {

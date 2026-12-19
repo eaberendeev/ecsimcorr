@@ -105,15 +105,22 @@ def read_field(path):
     return shape, finite_values(struct.unpack(f"={count}d", payload[12:]), str(path))
 
 
-def read_particles(path):
+def read_particles(path, versioned=False):
     payload = path.read_bytes()
-    if len(payload) < 4:
+    if versioned:
+        header = f"Beren3D particles 1 48 {path.stem}\n".encode()
+        if not payload.startswith(header):
+            raise ValueError(f"{path}: invalid particle header")
+        payload = payload[len(header):]
+    counter = struct.Struct("=q" if versioned else "=i")
+    if len(payload) < counter.size:
         raise ValueError(f"{path}: missing particle count")
-    count, = struct.unpack("=i", payload[:4])
+    count, = counter.unpack_from(payload)
+    payload = payload[counter.size:]
     # Supported default build: ParticleSimple contains coord and velocity (6 doubles).
-    if count <= 0 or len(payload) != 4 + count * 48:
+    if count <= 0 or len(payload) != count * 48:
         raise ValueError(f"{path}: invalid count or unsupported Particle layout (expected 6 doubles)")
-    records = sorted(struct.iter_unpack("=6d", payload[4:]))
+    records = sorted(struct.iter_unpack("=6d", payload))
     return count, finite_values((v for row in records for v in row), str(path))
 
 
@@ -192,9 +199,19 @@ def state_arrays(directory, particles):
     for name in ("FieldE", "FieldB"):
         shape, values = read_field(directory / "Recovery/Fields" / (name + ".backup"))
         arrays[name] = {"shape": [*shape, 3], "values": values, "components": 1}
+    manifest = directory / "Recovery/checkpoint.json"
+    checkpoint = json.loads(manifest.read_text()) if manifest.exists() else {}
+    versioned = "particle_format" in checkpoint
+    version = checkpoint.get("particle_format")
+    if versioned and (type(version) is not int or version != 1):
+        raise ValueError(f"{manifest}: unsupported particle format")
+    root = directory / "Recovery/Particles"
     for entry in particles["particles"]:
         name = entry["Name"]
-        count, values = read_particles(directory / "Recovery/Particles" / name / (name + ".backup"))
+        flat = root / (name + ".backup")
+        if not versioned and flat.exists():
+            raise ValueError(f"{manifest}: missing particle_format")
+        count, values = read_particles(flat if versioned else root / name / flat.name, versioned)
         arrays[name] = {"shape": [count, 6], "values": values, "components": 6,
                         "columns": ["x", "y", "z", "vx", "vy", "vz"]}
     return arrays

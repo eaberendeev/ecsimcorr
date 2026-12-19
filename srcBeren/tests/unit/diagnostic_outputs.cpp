@@ -294,8 +294,12 @@ void configured_dumps_preserve_values_and_cadence(const fs::path& root) {
     verify_dump("Full3D/Particles/Electrons/Current_2.3d", electrons.currentOnGrid);
     verify_dump("Recovery/Fields/FieldE.backup", en);
     verify_dump("Recovery/Fields/FieldB.backup", bn);
-    std::ifstream particles("Recovery/Particles/Electrons/Electrons.backup", std::ios::binary);
-    int count = 0;
+    std::ifstream particles("Recovery/Particles/Electrons.backup", std::ios::binary);
+    std::string particle_header;
+    std::getline(particles, particle_header);
+    require(particle_header == "Beren3D particles 1 " + std::to_string(sizeof(Particle)) + " Electrons",
+            "particle file format");
+    int64_t count = 0;
     Particle stored;
     particles.read(reinterpret_cast<char*>(&count), sizeof(count));
     particles.read(reinterpret_cast<char*>(&stored), sizeof(stored));

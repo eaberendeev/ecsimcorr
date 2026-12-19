@@ -1,5 +1,7 @@
 #pragma once
 
+#include <initializer_list>
+
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "simulation/simulation.h"
@@ -36,7 +38,7 @@ class SimulationSymplectic : public Simulation {
 
    private:
     // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`.
-    void particle_pass(const std::vector<symplectic::AxisFlow>& flows);
+    void particle_pass(std::initializer_list<symplectic::AxisFlow> flows);
     void magnetic_flow(double dt);
     // scratch_ = curl * field, with the wall conditions of the result type.
     void apply_curl(const ThreadPartitionedSparseMatrix<double>& curl, const Field3d& field, FieldType result);

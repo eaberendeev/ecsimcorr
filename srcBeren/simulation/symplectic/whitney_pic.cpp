@@ -190,6 +190,21 @@ bool advance_axis(const Grid& grid, BucketFlow& flow, ParticleBatch<width>& batc
     return advance_axis<axis>(grid, flow, batch, coordinate);
 }
 
+// Specialize the patch strides once for both the free and wall-clipped flows.
+// The endpoint is a duration for free motion or the clipped coordinate at a wall.
+template <int width, typename Endpoint>
+bool advance_axis(int axis, const Grid& grid, BucketFlow& flow, ParticleBatch<width>& batch, const Endpoint& endpoint) {
+    switch (axis) {
+        case 0:
+            return advance_axis<0>(grid, flow, batch, endpoint);
+        case 1:
+            return advance_axis<1>(grid, flow, batch, endpoint);
+        case 2:
+            return advance_axis<2>(grid, flow, batch, endpoint);
+    }
+    return false;
+}
+
 // v += impulse * E(x) for every lane, before any flow: every lane is in the bucket cell.
 // E_d is constant along d and bilinear across it.
 template <int width>
@@ -235,26 +250,21 @@ void store_batch(const ParticleBatch<width>& batch, int first, std::vector<Parti
         }
 }
 
-// One group of particles of a bucket: the kick, then the flows in order. A rejected
-// flow leaves the lanes between flows.
+// One group of particles of a bucket: the kick, then the flows in order. Store only a completed batch.
 template <int width>
 bool advance_batch(BucketFlow& flow, const Domain& domain, std::vector<Particle>& bucket, int first,
-                   const Vector3I& bucket_cell, double impulse, const std::vector<AxisFlow>& flows) {
+                   const Vector3I& bucket_cell, double impulse, std::span<const AxisFlow> flows) {
     ParticleBatch<width> batch;
     load_batch(domain, bucket, first, bucket_cell, batch);
     if (impulse != 0)
         kick(flow, batch, impulse);
-    bool valid = true;
     // The flows of one particle do not commute: B rotates the velocity in between.
-    for (size_t f = 0; f < flows.size() && valid; ++f) {
-        const int axis = flows[f].axis;
-        const double dt = flows[f].dt;
-        valid = axis == 0 ? advance_axis<0>(domain.grid, flow, batch, dt)
-                          : (axis == 1 ? advance_axis<1>(domain.grid, flow, batch, dt)
-                                       : advance_axis<2>(domain.grid, flow, batch, dt));
+    for (const AxisFlow& step : flows) {
+        if (!advance_axis(step.axis, domain.grid, flow, batch, step.dt))
+            return false;
     }
     store_batch(batch, first, bucket);
-    return valid;
+    return true;
 }
 
 // Near open walls a bucket can reach a wall within the pass: its particles leave
@@ -302,8 +312,7 @@ void deposit_wall_tail(const Domain& domain, const Vector3R& hit, const Vector3R
 
 // One flow of a particle near open walls: the path ends at the first wall hit, and
 // the wall that removes the particle is returned in `absorbed`.
-template <int axis>
-bool advance_open_axis(BucketFlow& flow, ParticleBatch<1>& batch, double dt, const Domain& domain,
+bool advance_open_axis(int axis, BucketFlow& flow, ParticleBatch<1>& batch, double dt, const Domain& domain,
                        const PathPolicy& walls, Field3d& current, Face& absorbed) {
     const Vector3R start(batch.coord[0][0], batch.coord[1][0], batch.coord[2][0]);
     Vector3R trial = start;
@@ -316,7 +325,7 @@ bool advance_open_axis(BucketFlow& flow, ParticleBatch<1>& batch, double dt, con
     Vector3R hit;
     const BoundaryCrossing crossing = shape_particle_path(start, trial, domain, walls, hit);
     const double coordinate[1] = {hit[axis]};
-    if (!advance_axis<axis>(domain.grid, flow, batch, coordinate))
+    if (!advance_axis(axis, domain.grid, flow, batch, coordinate))
         return false;
     if (crossing.clipped)
         absorbed = crossing.face;
@@ -324,14 +333,14 @@ bool advance_open_axis(BucketFlow& flow, ParticleBatch<1>& batch, double dt, con
         // The cylinder can be tangent to the excluded upper storage face.
         absorbed = Face::CYLINDER;
 
-    if (absorbed != Face::UNAVAILABLE && flow.qw != 0) {
-        Vector3R end = hit;
-        if (absorbed == Face::CYLINDER)
-            end = cylinder_absorbed_path_end(domain, hit, 1.0);
-        else
-            extend_absorbed_path_end(absorbed, domain, end);
-        deposit_wall_tail(domain, hit, end, flow.qw, current);
-    }
+    if (absorbed == Face::UNAVAILABLE)
+        return true;
+    Vector3R end = hit;
+    if (absorbed == Face::CYLINDER)
+        end = cylinder_absorbed_path_end(domain, hit, 1.0);
+    else
+        extend_absorbed_path_end(absorbed, domain, end);
+    deposit_wall_tail(domain, hit, end, flow.qw, current);
     return true;
 }
 
@@ -339,29 +348,30 @@ bool advance_open_axis(BucketFlow& flow, ParticleBatch<1>& batch, double dt, con
 // until a wall absorbs it.
 bool advance_open_particle(BucketFlow& flow, const Domain& domain, const PathPolicy& walls,
                            std::vector<Particle>& bucket, int index, const Vector3I& bucket_cell, double impulse,
-                           const std::vector<AxisFlow>& flows, Field3d& current, Face& absorbed) {
+                           std::span<const AxisFlow> flows, Field3d& current, Face& absorbed) {
     ParticleBatch<1> batch;
     load_batch(domain, bucket, index, bucket_cell, batch);
     if (impulse != 0)
         kick(flow, batch, impulse);
-    bool valid = true;
-    for (size_t f = 0; f < flows.size() && valid && absorbed == Face::UNAVAILABLE; ++f) {
-        const int axis = flows[f].axis;
-        const double dt = flows[f].dt;
-        valid = axis == 0 ? advance_open_axis<0>(flow, batch, dt, domain, walls, current, absorbed)
-                          : (axis == 1 ? advance_open_axis<1>(flow, batch, dt, domain, walls, current, absorbed)
-                                       : advance_open_axis<2>(flow, batch, dt, domain, walls, current, absorbed));
+    for (const AxisFlow& step : flows) {
+        if (!advance_open_axis(step.axis, flow, batch, step.dt, domain, walls, current, absorbed))
+            return false;
+        if (absorbed != Face::UNAVAILABLE)
+            break;
     }
     store_batch(batch, index, bucket);
-    return valid;
+    return true;
 }
 }   // namespace
 
 bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3d* external_B, const Field3d* E,
-                       double kick_dt, const std::vector<AxisFlow>& flows, const FieldBoundaryConditions& boundaries,
+                       double kick_dt, std::span<const AxisFlow> flows, const FieldBoundaryConditions& boundaries,
                        const PathPolicy& walls, Field3d& current) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
     const Domain& domain = particles.get_domain();
+    for (const AxisFlow& step : flows)
+        if (step.axis < 0 || step.axis >= 3)
+            return false;
     const Vector3I size = domain.size();
     const double qm = particles.charge() / particles.mass();
     const double qw = particles.charge() * particles.mpw();

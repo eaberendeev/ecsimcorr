@@ -1,10 +1,10 @@
 #pragma once
 
-#include <vector>
+#include <span>
 
 #include "fields/field_boundaries.h"
-#include "particles/particle_path.h"
 #include "particles/particle_array.h"
+#include "particles/particle_path.h"
 #include "utils/containers.h"
 
 // Lowest-order cubical Whitney forms on the Yee mesh: nodal charge, edge E, face B; c = 1.
@@ -25,12 +25,11 @@ struct AxisFlow {
 // `current` and leaves its ghost deposits for the periodic fold. A particle that hits an
 // open wall of `walls` is erased at the hit, its loss recorded in the step state, and its
 // current continued beyond the wall to remove the remaining nodal charge. Then wraps the
-// particles into the box and moves the ones that left their cell to its bucket. Every flow must end in its starting cell or in a
-// neighbor, and within one cell of the bucket of the pass, so abs(dt*v_axis) may not
-// exceed cell_size(axis) per flow; otherwise particles are left between flows and false
-// is returned.
+// particles into the box and moves the ones that left their cell to its bucket. Every flow must end in its starting
+// cell or in a neighbor, and within one cell of the bucket of the pass, so abs(dt*v_axis) may not exceed
+// cell_size(axis) per flow; false indicates a partial step that must be discarded.
 bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3d* external_B, const Field3d* E,
-                       double kick_dt, const std::vector<AxisFlow>& flows, const FieldBoundaryConditions& boundaries,
+                       double kick_dt, std::span<const AxisFlow> flows, const FieldBoundaryConditions& boundaries,
                        const PathPolicy& walls, Field3d& current);
 
 // Maximum of abs(div B) over the cells; with nonperiodic boundaries, over the cells

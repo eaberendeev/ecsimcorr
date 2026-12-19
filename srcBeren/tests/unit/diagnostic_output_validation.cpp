@@ -37,7 +37,7 @@ void failed_writes_are_reported(const fs::path& root, const Domain& domain, cons
              {"boundary_stats", "boundary.txt"},
              {"probes", "Probes/probes.txt"},
              {"energy_spectrum", "Particles/Electrons/energy_spectrum_000000.txt"},
-             {"recovery", "Recovery/Particles/Electrons/Electrons.backup"}}) {
+             {"recovery", "Recovery/Particles/Electrons.backup"}}) {
         if (!filename.parent_path().empty())
             fs::create_directories(filename.parent_path());
         fs::create_symlink("/dev/full", filename);
@@ -168,7 +168,7 @@ void invalid_settings_create_no_output(const fs::path& root, const Domain& domai
 
 void blocked_directories_fail_before_writing(const fs::path& root, const Domain& domain, const Species& species,
                                              const Field3d& field) {
-    const std::vector<std::pair<std::string, fs::path>> cases{{"recovery", "Recovery/Particles/Electrons"},
+    const std::vector<std::pair<std::string, fs::path>> cases{{"recovery", "Recovery/Particles"},
                                                               {"full3d_all", "Full3D/Particles/Electrons"},
                                                               {"fields_3d", "Fields/Diag3D"},
                                                               {"fields_2d", "Fields/Diag2D"},
