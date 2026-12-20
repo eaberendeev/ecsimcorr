@@ -18,6 +18,7 @@
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
 #include "runtime/random.h"
+#include "utils/memory.h"
 #include "utils/sgs.h"
 
 static inline double get_reduced_mass(double m1, double m2) {
@@ -128,10 +129,13 @@ CellMoments cell_moments(const std::vector<Particle>& cell1, const std::vector<P
 // Returns the part of `excess` that could not be absorbed (fewer than two moving particles).
 double absorb_energy(std::vector<Particle>& cell, double mass, double excess, double fraction, LehmerEngine& rndEng) {
     const int n = std::ssize(cell);
-    std::vector<int> order(n);
-    std::iota(order.begin(), order.end(), 0);
-    for (int pass = 0; pass < 1000 && excess != 0 && n >= 2; ++pass) {
-        std::shuffle(order.begin(), order.end(), rndEng);
+    if (n < 2 || excess == 0) {
+        return excess;
+    }
+    SmartPtr<int> order(n);
+    std::iota(order.get(), order.get() + n, 0);
+    for (int pass = 0; pass < 1000 && excess != 0; ++pass) {
+        std::shuffle(order.get(), order.get() + n, rndEng);
         bool changed = false;
         for (int k = 0; k + 1 < n && excess != 0; k += 2) {
             Particle& a = cell[order[k]];
@@ -180,7 +184,9 @@ void restore_moments(std::vector<Particle>& cell1, std::vector<Particle>& cell2,
                                                    : excess * share1 / (share1 + share2);
     double excess2 = excess - excess1;
     excess2 += absorb_energy(cell1, mass1, excess1, fraction, rndEng);
-    absorb_energy(cell2, mass2, excess2, fraction, rndEng);   // a cell with one particle per species keeps the rest
+    // The second species takes the remainder. A residual can survive if there is no pair
+    // with relative motion, too little relative energy, or the pass limit is reached.
+    absorb_energy(cell2, mass2, excess2, fraction, rndEng);
 }
 
 }   // namespace
@@ -330,7 +336,7 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
         std::normal_distribution<double> normalDistr;
         std::vector<int> indices;
 
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(dynamic, sp.omp_granularity()) nowait
         for (int pk = 0; pk < num_cells; pk++) {
             std::vector<Particle>& cell = sp(pk);
             const int N = cell.size();
@@ -429,13 +435,12 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
         throw std::invalid_argument("Coulomb species must use the same grid");
     }
     // Unequal weights (Angus et al. 2024): the density uses the larger weight, the heavier-weight particle
-    // scatters with probability w_min / w_max, and each cell then restores momentum and energy exactly.
+    // scatters with probability w_min / w_max, followed by per-cell momentum and energy correction.
     const double w1 = sp1.mpw();
     const double w2 = sp2.mpw();
     const bool weighted = w1 != w2;
     const double w_max = std::max(w1, w2);
-    const double update1 = w1 > w2 ? w2 / w1 : 1.0;
-    const double update2 = w2 > w1 ? w1 / w2 : 1.0;
+    const double acceptance = std::min(w1, w2) / w_max;
     if (dt == 0) {
         return;
     }
@@ -476,7 +481,7 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
         std::vector<int> indices_large;
         std::vector<int> indices_small;
 
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(dynamic, sp1.omp_granularity()) nowait
         for (int pk = 0; pk < num_cells; pk++) {
             std::vector<Particle>& cell1 = sp1(pk);
             std::vector<Particle>& cell2 = sp2(pk);
@@ -548,16 +553,13 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
                 const Vector3R du =
                     scatter(cell1[idx1].velocity, cell2[idx2].velocity, variance_numerator, plasma_factor,
                             denominator_const, 1.0, uniformDistr, normalDistr, rndEng, statsPtr);
-                if (!weighted) {
+                // Equal weights need no draw. On rejection only the lighter macro updates.
+                if (!weighted || uniformDistr(rndEng) < acceptance) {
                     cell1[idx1].velocity += mu_over_m1 * du;
                     cell2[idx2].velocity -= mu_over_m2 * du;
-                    continue;
-                }
-                const double draw = uniformDistr(rndEng);
-                if (update1 == 1.0 || draw < update1) {
+                } else if (w1 < w2) {
                     cell1[idx1].velocity += mu_over_m1 * du;
-                }
-                if (update2 == 1.0 || draw < update2) {
+                } else {
                     cell2[idx2].velocity -= mu_over_m2 * du;
                 }
             }

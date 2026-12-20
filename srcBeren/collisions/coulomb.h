@@ -20,7 +20,7 @@ struct CoulombCollisionStats {
 class CoulombCollisionOperator : public CollisionOperator {
    public:
     // energy_correction: largest fraction of a pair's centre-of-mass energy changed when
-    // unequal species weights restore exact energy conservation (Angus et al. 2024).
+    // correcting the energy error from unequal species weights (Angus et al. 2024).
     CoulombCollisionOperator(const std::string& species1, const std::string& species2, double n0,
                              double coulomb_log = 15.0, double energy_correction = 0.05);
     void apply(Species& species, double dt) override;

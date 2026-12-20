@@ -28,9 +28,9 @@ int macro_count(double events, double weight, std::uniform_real_distribution<dou
 }
 
 // Swap the neutral to the end of the live range and shorten it.
-void remove_neutral(std::vector<Particle>& neutrals, int index, int& live) {
-    std::swap(neutrals[index], neutrals[live - 1]);
-    --live;
+void remove_neutral(std::vector<Particle>& neutrals, int index) {
+    std::swap(neutrals[index], neutrals.back());
+    neutrals.pop_back();
 }
 }   // namespace
 
@@ -81,47 +81,47 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
         timer::FlatTimer ompTimer("OMP section");
         ColliderWithNeutrals collider(n0_, scheme, opts);
 
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, charged->omp_granularity()) nowait
         for (int pk = 0; pk < charged->size(); pk++) {
-            int pInCell = (*charged)(pk).size();
-            int nInCell = (*neutrals)(pk).size();
-            if (pInCell == 0 || nInCell == 0) {
+            std::vector<Particle>& projectiles = (*charged)(pk);
+            std::vector<Particle>& neutrals_data = (*neutrals)(pk);
+            if (projectiles.empty() || neutrals_data.empty()) {
                 continue;
             }
 
             LehmerEngine rndEng = baseRndEng_;
             rndEng.discard(static_cast<int64_t>(pk) * collisionStreamStride);
 
-            const double n_neutrals = nInCell * w_neutral;   // physical neutral density in units of n0
-            std::vector<Particle>& neutrals_data = (*neutrals)(pk);
-            int current_neutral_count = nInCell;
+            // Freeze the initial density (in units of n0) and skip products added to the projectile species.
+            const double n_neutrals = neutrals_data.size() * w_neutral;
+            const int initial_projectiles = std::ssize(projectiles);
             std::uniform_real_distribution<double> uniform(0.0, 1.0);
 
-            for (int i = 0; i < pInCell && current_neutral_count > 0; i++) {
-                std::uniform_int_distribution<> dis(0, current_neutral_count - 1);
-                int randomIndex = dis(rndEng);
+            for (int i = 0; i < initial_projectiles && !neutrals_data.empty(); ++i) {
+                std::uniform_int_distribution<> dis(0, std::ssize(neutrals_data) - 1);
+                const int randomIndex = dis(rndEng);
 
-                Vector3R v1 = (*charged)(pk)[i].velocity;
+                Vector3R v1 = projectiles[i].velocity;
                 Vector3R v2 = neutrals_data[randomIndex].velocity;
                 const Vector3R neutral_velocity = v2;
 
                 const auto [is_collided, ve, vi] =
                     collider.collision_with_neutral(v1, v2, m1, m2, n_neutrals, dt, 1.0 / dt);
-                (*charged)(pk)[i].velocity = v1;
+                projectiles[i].velocity = v1;
                 const bool exchanged = !is_collided && v2 != neutral_velocity;
                 if (!is_collided && !exchanged) {
                     continue;
                 }
 
                 const int neutrals_hit =
-                    std::min(current_neutral_count, macro_count(w_charged, w_neutral, uniform, rndEng));
+                    std::min<int>(std::ssize(neutrals_data), macro_count(w_charged, w_neutral, uniform, rndEng));
                 if (exchanged) {
                     // Charge exchange: distinct hit neutrals take the former projectile velocity. Extra hits are
                     // drawn without repetition by moving the chosen neutrals behind the drawing range.
                     if (neutrals_hit > 0) {
                         neutrals_data[randomIndex].velocity = v2;
                     }
-                    int range = current_neutral_count;
+                    int range = std::ssize(neutrals_data);
                     if (neutrals_hit > 1) {
                         std::swap(neutrals_data[randomIndex], neutrals_data[--range]);
                     }
@@ -142,16 +142,12 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
                     ions->add_particle(Particle(coord, vi));
                 }
                 if (neutrals_hit > 0) {
-                    remove_neutral(neutrals_data, randomIndex, current_neutral_count);
+                    remove_neutral(neutrals_data, randomIndex);
                 }
                 for (int extra = 1; extra < neutrals_hit; ++extra) {
-                    remove_neutral(neutrals_data, std::uniform_int_distribution<>(0, current_neutral_count - 1)(rndEng),
-                                   current_neutral_count);
+                    remove_neutral(neutrals_data,
+                                   std::uniform_int_distribution<>(0, std::ssize(neutrals_data) - 1)(rndEng));
                 }
-            }
-
-            if (current_neutral_count < static_cast<int>(neutrals_data.size())) {
-                neutrals_data.resize(current_neutral_count);
             }
         }
     }
