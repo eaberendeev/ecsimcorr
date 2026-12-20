@@ -1,7 +1,9 @@
 #include "Diagnostic.h"
 
 Diagnostics::Diagnostics(const Species& species) {
-    for (const auto& kv : species) particleNames.push_back(kv.second->name());
+    for (const auto& kv : species) {
+        particleNames.push_back(kv.second->name());
+    }
 }
 
 double Diagnostics::value_or_zero(const std::string& key) const {

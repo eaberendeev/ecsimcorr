@@ -211,11 +211,13 @@ std::tuple<bool, Vector3R, Vector3R> ColliderWithNeutrals::collision_with_neutra
 
 // Функция проверки, произошло ли столкновение
 bool ColliderWithNeutrals::check_collision(double P_collision) {
-    if (P_collision <= 1.e-16)
+    if (P_collision <= 1.e-16) {
         return false;
+    }
     // если P >= 1.0, сразу true (без генерации)
-    if (P_collision >= 1.0)
+    if (P_collision >= 1.0) {
         return true;
+    }
     const double u = rng_uniform01();
     return u < P_collision;
 }

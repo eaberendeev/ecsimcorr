@@ -54,8 +54,9 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
         for (int pk = 0; pk < charged->size(); pk++) {
             int pInCell = (*charged)(pk).size();
             int nInCell = (*neutrals)(pk).size();
-            if (pInCell == 0 || nInCell == 0)
+            if (pInCell == 0 || nInCell == 0) {
                 continue;
+            }
 
             LehmerEngine rndEng = baseRndEng_;
             rndEng.discard(static_cast<int64_t>(pk) * collisionStreamStride);

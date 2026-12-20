@@ -51,11 +51,13 @@ OrbitError track(const std::string& name, bool staggered, double dt, const Vecto
         // Corr in uniform fields: two half drifts around a full Boris update.
         particle.move(staggered ? dt : 0.5 * dt);
         borisPusher::update_vEB(particle, qm, electric, magnetic, dt);
-        if (!staggered)
+        if (!staggered) {
             particle.move(0.5 * dt);
-        if (electric.norm() == 0)
+        }
+        if (electric.norm() == 0) {
             check::near(particle.velocity.squaredNorm(), initial.velocity.squaredNorm(), 1e-13,
                         "constant B must conserve kinetic energy at every step");
+        }
     }
     const auto exact_velocity = exact_orbit(initial, qm, electric, magnetic, final_time);
     const auto exact_position = exact_orbit(initial, qm, electric, magnetic, final_time - (staggered ? 0.5 * dt : 0));
@@ -104,7 +106,9 @@ void pusher() {
     borisPusher::update_vEB(p, 1, Vector3R(0, 0, 0), magnetic, 0.1);
     check::require(p.velocity.y() < 0, "Lorentz rotation has wrong sign");
     p.velocity = initial;
-    for (int step = 0; step < 2000; ++step) borisPusher::update_vEB(p, -0.5, Vector3R(0, 0, 0), magnetic, 0.1);
+    for (int step = 0; step < 2000; ++step) {
+        borisPusher::update_vEB(p, -0.5, Vector3R(0, 0, 0), magnetic, 0.1);
+    }
     check::near(p.velocity.squaredNorm(), initial.squaredNorm(), 1e-13, "magnetic rotation changed kinetic energy");
     p.velocity = initial;
     borisPusher::update_vEB(p, -0.5, electric, magnetic, 0.4);

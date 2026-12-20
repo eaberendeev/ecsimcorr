@@ -22,8 +22,9 @@
 void ensure_directory(const std::string& path) {
     std::error_code ec;
     const std::filesystem::path fsPath(path);
-    if (std::filesystem::is_directory(fsPath, ec))
+    if (std::filesystem::is_directory(fsPath, ec)) {
         return;
+    }
     if (std::filesystem::exists(fsPath, ec)) {
         const std::string msg = "Output path exists but is not a directory: " + path;
         logger::error(msg);

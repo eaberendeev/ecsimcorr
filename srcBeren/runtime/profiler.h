@@ -42,11 +42,13 @@ class TreeTimer {
     }
 
     void finish() {
-        if (!isInitialized)
+        if (!isInitialized) {
             return;
+        }
 
-        if (isFinished)
+        if (isFinished) {
             return;
+        }
 
         isFinished = true;
         end = now();
@@ -58,10 +60,11 @@ class TreeTimer {
             std::vector<TreeTimer>::iterator end = prevTimer->lowerTimers.end();
             std::vector<TreeTimer>::iterator pos = std::find(begin, end, *this);
             calls = 1;
-            if (pos == end)
+            if (pos == end) {
                 prevTimer->lowerTimers.push_back(*this);
-            else
+            } else {
                 pos->mergeTimers(*this);
+            }
         }
     }
 
@@ -96,7 +99,9 @@ class TreeTimer {
         const double selfTimer = duration - accumulator;
         if (selfTimer >= absoluteThreshold) {
             if (std::ssize(lowerTimers)) {
-                for (int64_t i = 0; i < nestingDepth; ++i) os << "|  ";
+                for (int64_t i = 0; i < nestingDepth; ++i) {
+                    os << "|  ";
+                }
                 os << "\\  > " << "self " << ": " << selfTimer << "[s]" << std::endl;
             }
         }
@@ -105,8 +110,9 @@ class TreeTimer {
     double fieldTime(const std::string_view reqName) const {
         double sum = 0.0;
         // std::cout<<"cutName : "<<cutName()<<" req name: "<<reqName<<std::endl;
-        if (cutName() == reqName)
+        if (cutName() == reqName) {
             sum += duration;
+        }
         for (const TreeTimer& lower : lowerTimers) {
             sum += lower.fieldTime(reqName);
         }
@@ -117,8 +123,9 @@ class TreeTimer {
     int fieldCalls(const std::string_view reqName) const {
         int sum = 0.0;
         // std::cout<<"cutName : "<<cutName()<<" req name: "<<reqName<<std::endl;
-        if (cutName() == reqName)
+        if (cutName() == reqName) {
             sum += calls;
+        }
         for (const TreeTimer& lower : lowerTimers) {
             sum += lower.fieldCalls(reqName);
         }
@@ -164,10 +171,11 @@ class TreeTimer {
             std::vector<TreeTimer>::iterator begin = lowerTimers.begin();
             std::vector<TreeTimer>::iterator end = lowerTimers.end();
             std::vector<TreeTimer>::iterator pos = std::find(begin, end, it);
-            if (pos == end)
+            if (pos == end) {
                 lowerTimers.push_back(it);
-            else
+            } else {
                 pos->mergeTimers(it);
+            }
         }
     }
 
@@ -175,8 +183,9 @@ class TreeTimer {
     }
 
     void init() {
-        if (!profiling_enabled || omp_in_parallel())
+        if (!profiling_enabled || omp_in_parallel()) {
             return;
+        }
         start = now();
         isInitialized = true;
         prevTimer = activeTimer();

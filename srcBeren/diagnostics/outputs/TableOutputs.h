@@ -13,6 +13,10 @@ class TableOutput : public IDiagnosticOutput {
     void output(int timestep, const Diagnostics& energy_diag, const DiagnosticMeasurements&) override;
     void finalize() override;
 
+    bool reads_values(int step) const override {
+        return step % interval_ == 0;
+    }
+
    protected:
     TableOutput(const std::string& filename, double dt, int interval);
     virtual const std::vector<std::string>& column_order(const Diagnostics& diag) const = 0;
@@ -56,6 +60,11 @@ class ConsoleOutput : public IDiagnosticOutput {
 
    public:
     ConsoleOutput(double dt);
+
+    bool reads_values(int) const override {
+        return true;
+    }
+
     void output(int timestep, const Diagnostics& energy_diag, const DiagnosticMeasurements&) override;
 };
 
@@ -75,7 +84,8 @@ class ChargeContinuityOutput : public IDiagnosticOutput {
     void output(int timestep, const Diagnostics& values, const DiagnosticMeasurements&) override;
 
     void finalize() override {
-        if (file_.is_open())
+        if (file_.is_open()) {
             file_.close();
+        }
     }
 };

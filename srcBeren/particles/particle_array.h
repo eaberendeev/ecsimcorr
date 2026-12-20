@@ -40,6 +40,9 @@ class ParticlesArray {
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
     void update_cells(const Domain& domain);
 
+    // Several threads may append to the same destination cell.
+    void insert_particles(const std::vector<std::vector<Particle>>& particles);
+
     const std::string& name() const noexcept {
         return parameters_.name;
     }
@@ -130,7 +133,9 @@ class ParticlesArray {
     int64_t get_total_num_of_particles() const {
         int64_t count = 0;
 #pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : count)
-        for (int cell = 0; cell < size(); ++cell) count += std::ssize(cells_(cell));
+        for (int cell = 0; cell < size(); ++cell) {
+            count += std::ssize(cells_(cell));
+        }
         return count;
     }
 

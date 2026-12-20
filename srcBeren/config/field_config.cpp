@@ -5,8 +5,9 @@
 #include <utility>
 
 static Vector3R cosine_vector(const nlohmann::json& u, const char* name) {
-    if (!u.contains(name) || !u.at(name).is_array() || u.at(name).size() != 3)
+    if (!u.contains(name) || !u.at(name).is_array() || u.at(name).size() != 3) {
         throw std::invalid_argument(std::string("cosine_field requires ") + name + " = [x, y, z]");
+    }
     return Vector3R(u.at(name)[0].get<double>(), u.at(name)[1].get<double>(), u.at(name)[2].get<double>());
 }
 
@@ -41,18 +42,21 @@ static std::unique_ptr<ElectricFieldConfig> parse_electric_object(const nlohmann
 
 std::unique_ptr<ElectricFieldConfig> create_electric_field_config(const nlohmann::json& system_config,
                                                                   const char* key) {
-    if (!system_config.contains(key))
+    if (!system_config.contains(key)) {
         return nullptr;
+    }
     const auto& ext = system_config.at(key);
 
     // Вариант: массив — явный порядок суммирования
     if (ext.is_array()) {
         auto comp = std::make_unique<ElectricCompositeFieldConfig>();
         for (const auto& item : ext) {
-            if (!item.is_object())
+            if (!item.is_object()) {
                 continue;
-            if (auto cfg = parse_electric_object(item))
+            }
+            if (auto cfg = parse_electric_object(item)) {
                 comp->add(std::move(cfg));
+            }
         }
         return comp->parts.empty() ? nullptr : std::move(comp);
     }
@@ -112,17 +116,20 @@ static std::unique_ptr<MagneticFieldConfig> parse_magnetic_object(const nlohmann
 
 std::unique_ptr<MagneticFieldConfig> create_magnetic_field_config(const nlohmann::json& system_config,
                                                                   const char* key) {
-    if (!system_config.contains(key))
+    if (!system_config.contains(key)) {
         return nullptr;
+    }
     const auto& ext = system_config.at(key);
 
     if (ext.is_array()) {
         auto comp = std::make_unique<MagneticCompositeFieldConfig>();
         for (const auto& item : ext) {
-            if (!item.is_object())
+            if (!item.is_object()) {
                 continue;
-            if (auto cfg = parse_magnetic_object(item))
+            }
+            if (auto cfg = parse_magnetic_object(item)) {
                 comp->add(std::move(cfg));
+            }
         }
         return comp->parts.empty() ? nullptr : std::move(comp);
     }
@@ -147,22 +154,26 @@ std::unique_ptr<MagneticFieldConfig> create_magnetic_field_config(const nlohmann
 DampingParameters damping_parameters_from_config(const nlohmann::json& config) {
     DampingParameters parameters;
     const std::string type = config.value("DampingType", "None");
-    if (type == "None")
+    if (type == "None") {
         return parameters;
-    if (type == "CircleXY")
+    }
+    if (type == "CircleXY") {
         parameters.type = DampingType::CircleXY;
-    else if (type == "Rectangle")
+    } else if (type == "Rectangle") {
         parameters.type = DampingType::Rectangle;
-    else
+    } else {
         throw std::invalid_argument("DampingType is not defined: " + type);
+    }
 
     parameters.coefficient = config.value("DampingCoeff", 0.8);
     if (parameters.type == DampingType::CircleXY) {
         const auto widths = config.value("DampCellsX_glob", nlohmann::json::array({0, 0}));
-        if (widths.is_array() && !widths.empty())
+        if (widths.is_array() && !widths.empty()) {
             parameters.x_cells[0] = widths[0].get<int>();
-        if (widths.is_array() && widths.size() > 1)
+        }
+        if (widths.is_array() && widths.size() > 1) {
             parameters.x_cells[1] = widths[1].get<int>();
+        }
     } else {
         parameters.x_cells[0] = config.at("DampCellsX_glob")[0].get<int>();
         parameters.y_cells[0] = config.at("DampCellsY_glob")[0].get<int>();
