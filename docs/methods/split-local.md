@@ -10,8 +10,9 @@ The shift advances by one cell per step modulo b on subdivided axes.
 
 ## Work identity
 
-[Esirkepov (1999), Eqs. (19)–(20), p. 5](https://arxiv.org/pdf/physics/9901047v1#page=5)
-relate directional current differences to endpoint charge. The split below is
+T. Zh. Esirkepov, *Comput. Phys. Commun.* **135** (2001) 144–153
+([arXiv:physics/9901047v1, Eqs. (19)–(20), p. 5](https://arxiv.org/pdf/physics/9901047v1#page=5))
+relates directional current differences to endpoint charge. The split below is
 an implementation choice in `split_local_correction.h`. It changes velocities
 after deposition and leaves the trajectory current and endpoint positions fixed.
 
@@ -32,8 +33,10 @@ aliases before applying the symmetric masks and sum-and-copy operations in
 reverse order. This also gives the work of a first-half absorbed particle
 using its half-path and dt/2. That work goes to the hit face's lost energy.
 First-half reflections whose reconstructed start lies outside the domain
-skip the individual work calculation. Their missing work enters the species
-balance. They still participate in the block moments.
+beyond a `1e-11` cell-size roundoff guard skip the individual work calculation
+(wall-born secondaries within 1–2 ULPs of `box_min` or `box_max` are clamped
+back into the domain rather than pooled). Missing reflected-path work enters
+the species balance, and reflected particles still participate in block moments.
 
 Trial passes only update the predictor. Inverse Boris uses the last committed
 push's midpoint gather and magnetic field. A change to this push requires
@@ -62,7 +65,10 @@ neither linear stability nor the absence of artificial heating.
    to block size there.
 3. Redistribute signed excess above 10% of directional thermal capacity
    to up to six face neighbors, weighted by capacity, for up to three
-   passes. The threshold is a redistribution trigger. Overload can remain.
+   passes. Parallel and perpendicular channels diffuse scalarly (and isotropic
+   excess from unmagnetized or cold blocks enters `d_par`), which can mix
+   directional channels where `b` rotates sharply near a cusp or weak-field
+   region. The threshold is a redistribution trigger. Overload can remain.
 4. Scaling deviations from the block mean preserves its momentum.
    Use isotropic thermal scaling for weak mean fields (≤ 1e-12) or when
    directional scaling is unavailable. Cold beams (thermal fraction
@@ -81,15 +87,19 @@ The per-step values sum over charged species in the same normalized energy
 units as sum(0.5 m w |v|²). Multiply by cell volume for the integral.
 `corrTarget` equals `corrPathLocal` (including absorbed work) plus
 `corrBlockLocal` plus `corrRemainder` up to summation error.
-`corrPooled` counts skipped paths. The verbose per-species log reports
-absorbed work separately through the balance, excluding it from `path`.
+`corrPooled` counts skipped paths. The verbose per-species log prints
+`path` and `absorbed` separately so `path + absorbed + block + rem` equals
+`target`.
 Track both the cumulative signed remainder and sum(|rem|)/sum(|target|)
 per species. The latter is undefined for zero total absolute target.
 Check deltaKinetic + totalLostEnergy against JeCorrWork + JeExWork in
 source-free tests. On driven plates the full field residual is a separate
 quantity. A small remainder alone cannot establish total energy conservation.
 
-OpenMP scheduling and reductions can change summation order. Compare
+On 32³ magnetized workloads (`ppc = 16`, 8 threads), reconstructing trajectories
+and evaluating the full work tensor adds roughly 20–22% step wall time relative
+to `"global"` (and ~1–4% on solver- or particle-heavy large runs such as Weibel
+or loss-cone). OpenMP scheduling and reductions can change summation order. Compare
 within physical and roundoff tolerances. The restart test checks completed
 steps. Half-step event buffers are transient and the shift follows the
 resumed step number. This mode retains the existing trajectory support limits.

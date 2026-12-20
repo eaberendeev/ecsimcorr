@@ -178,7 +178,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
 
 void SimulationEcsimCorr::correct_energy_split_local(ParticlesArray& sort, double dt, double predictor_power,
                                                      const Field3d& corrected, const Field3d& predictor,
-                                                     const Field3d& work_field) {
+                                                     const Field3d& work_field, const Field3d& field_diff) {
     RECORD_TIMER;
     if (sort.is_neutral()) {
         return;
@@ -187,8 +187,8 @@ void SimulationEcsimCorr::correct_energy_split_local(ParticlesArray& sort, doubl
     const double target =
         dt * (dot_product_sum(corrected, sort.currentOnGrid, bc_handler.active_range(domain.grid)) - predictor_power);
     const PathPolicy policy = bc_handler.path_policy(sort, domain);
-    const ecsimCorrSplitLocal::Result result = ecsimCorrSplitLocal::correct<ShapeKernel<SHAPE_CH>::weight>(
-        sort, predictor, fieldBFull, work_field, dt, policy, bc_handler, local_correction_block_size_,
+    const ecsimCorrSplitLocal::Result result = ecsimCorrSplitLocal::correct_with_diff<ShapeKernel<SHAPE_CH>::weight>(
+        sort, predictor, fieldBFull, field_diff, dt, policy, bc_handler, local_correction_block_size_,
         current_timestep_);
 
     // First-half absorbed particles: attribute the work on their x^n -> wall
@@ -230,8 +230,9 @@ void SimulationEcsimCorr::correct_energy_split_local(ParticlesArray& sort, doubl
     local_statistics_.block_local += result.block_local;
     local_statistics_.remainder += remainder;
     local_statistics_.pooled += result.pooled;
-    LOG_STEP("  split_local " << sort.name() << ": target=" << target << " path=" << result.path_local << " block="
-                              << result.block_local << " rem=" << remainder << " pooled=" << result.pooled << "\n");
+    LOG_STEP("  split_local " << sort.name() << ": target=" << target << " path=" << result.path_local
+                              << " absorbed=" << absorbed_work << " block=" << result.block_local << " rem=" << remainder
+                              << " pooled=" << result.pooled << "\n");
 }
 
 // The deposited paths already fixed absorption/reflection. Rescale first,
@@ -243,6 +244,7 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
     Field3d corrected;
     Field3d predictor;
     Field3d work_field;
+    Field3d field_diff;
     if (split_local_correction_) {
         corrected = 0.5 * (fieldE + fieldEn) + fieldE_external;
         // Only path work sees the current mask. The inverse Boris push
@@ -251,6 +253,7 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
         work_field = corrected;
         bc_handler.prepare_current_work_field(work_field, domain);
         predictor = fieldEp + fieldE_external;
+        field_diff = work_field - predictor;
     }
 
     for (std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
@@ -259,7 +262,7 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
         // Only velocities may change here. Apply the decisions made at the
         // crossing velocity before discarding the address snapshots.
         if (split_local_correction_) {
-            correct_energy_split_local(sp, dt, result.predictor_power, corrected, predictor, work_field);
+            correct_energy_split_local(sp, dt, result.predictor_power, corrected, predictor, work_field, field_diff);
         } else {
             rescale_velocities_for_energy_balance(sp, dt, result.predictor_power);
         }

@@ -833,7 +833,7 @@ double check_corr_work(CorrBoundary boundary, bool local = true) {
         if (!reflect_z || diag.values.at("corrPooled") == 0) {
             const double target = std::abs(diag.values.at("corrTarget"));
             const double rem = std::abs(diag.values.at("corrRemainder"));
-            check::require(rem <= 1e-12 + 1e-7 * target, "split_local absorbs target locally before species closure");
+            check::require(rem <= 1e-12 + 1e-9 * target, "split_local absorbs target locally before species closure");
         }
     }
     simulation.finalize();
@@ -905,6 +905,124 @@ void split_local_handles_sparse_cold_and_invalid_config() {
     }
 }
 
+void split_adjoint_and_wall_emission() {
+    auto verify_adjoint = [](const nlohmann::json& bc, int nx = 6, int ny = 6, int nz = 6, bool cylinder = false) {
+        nlohmann::json config = settings("ecsim_corr");
+        config["NumCellsX"] = nx;
+        config["NumCellsY"] = ny;
+        config["NumCellsZ"] = nz;
+        config["Boundary_conditions"] = bc;
+        if (cylinder) {
+            config["CylinderDomain"] = {{"radius", 2.5}, {"center", {3.0, 3.0}}};
+        }
+        const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("e", -1, 1, 1.0, 1)})}};
+        char program[] = "adjoint";
+        char* argv[] = {program};
+        SimulationEcsimCorr sim(config, particles, 1, argv);
+        sim.init();
+        const Vector3I size = sim.domain.size();
+        Field3d raw_current(size, 3);
+        Field3d electric(size, 3);
+        int64_t seed = 17;
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    for (int d = 0; d < 3; ++d) {
+                        seed = (1103515245 * seed + 12345) & 0x7fffffff;
+                        raw_current(i, j, k, d) = static_cast<double>(seed % 2001 - 1000) * 1e-3;
+                        seed = (1103515245 * seed + 12345) & 0x7fffffff;
+                        electric(i, j, k, d) = static_cast<double>(seed % 2001 - 1000) * 1e-3;
+                    }
+                }
+            }
+        }
+        Field3d forward_current = raw_current;
+        sim.bc_handler.apply_to_fields(forward_current, FieldType::CURRENT, sim.domain);
+        Field3d adjoint_electric = electric;
+        sim.bc_handler.prepare_current_work_field(adjoint_electric, sim.domain);
+        const double lhs = dot_product_sum(electric, forward_current, sim.bc_handler.active_range(sim.domain.grid));
+        const double rhs = dot_product_sum(adjoint_electric, raw_current, IndexRange{Vector3I::Zero(), size});
+        check::near(lhs, rhs, 1e-11, "prepare_current_work_field is exact adjoint of CURRENT boundaries");
+        sim.finalize();
+    };
+
+    verify_adjoint(nlohmann::json::parse(
+        R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])"));
+    // Short periodic axes (N < 2 * GHOST_CELLS + 1 = 5) exercise fold_short_periodic_axis.
+    verify_adjoint(
+        nlohmann::json::parse(
+            R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])"),
+        3, 4, 5);
+    verify_adjoint(nlohmann::json::parse(
+        R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])"));
+    verify_adjoint(
+        nlohmann::json::parse(
+            R"([{"open":[{"face":"XMIN"},{"face":"XMAX"},{"face":"YMIN"},{"face":"YMAX"},{"face":"ZMIN"},{"face":"ZMAX"},{"face":"CYLINDER"}]}])"),
+        6, 6, 6, true);
+    verify_adjoint(nlohmann::json::parse(
+        R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"}]},{"bphi":{"face":"ZMAX","gap":0,"radius":1,"electron_threshold_energy_":0}}])"));
+    verify_adjoint(nlohmann::json::parse(
+        R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"}]},{"er0":{"face":"ZMAX","inner_radius":1,"width":1,"potential_drop":0.01,"mode":"solv"}}])"));
+
+    // Wall-born secondaries sit on box_min / nextafter(box_max); 1-2 ULP inverse-Boris
+    // roundoff on their first step must not falsely pool them as reflections.
+    nlohmann::json system = settings("ecsim_corr");
+    system["EnergyCorrection"] = "split_local";
+    system["LocalCorrectionBlockSize"] = 2;
+    system["Boundary_conditions"] = nlohmann::json::parse(
+        R"([{"open":[{"face":"XMIN"},{"face":"XMAX"}]},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])");
+    for (const std::string& face : {"XMIN", "XMAX"}) {
+        system["Boundary_conditions"].push_back(
+            {{"second_emission",
+              {{"face", face},
+               {"product", "Electrons"},
+               {"position", "wall"},
+               {"sources", nlohmann::json::array({{{"species", "Ions"},
+                                                   {"yield", 4},
+                                                   {"energy", {{"type", "fraction"}, {"fraction", 0.25}}}}})}}}});
+    }
+    const nlohmann::json particles = {
+        {"particles",
+         nlohmann::json::array({check::species("Ions", 1, 4, 1e-4, 1), check::species("Electrons", -1, 1, 1e-4, 1)})}};
+    char program[] = "wall_emission_split";
+    char* argv[] = {program};
+    SimulationEcsimCorr sim(system, particles, 1, argv);
+    sim.init();
+    ParticlesArray& ions = *sim.species.at("Ions");
+    ParticlesArray& electrons = *sim.species.at("Electrons");
+    for (int p = 0; p < 4; ++p) {
+        const double y = 0.5 + p;
+        ions.add_particle(Particle(Vector3R(0.01, y, 2.0), Vector3R(-0.3, 0.05, -0.04)));
+        ions.add_particle(Particle(Vector3R(3.99, y, 2.0), Vector3R(0.3, -0.05, 0.04)));
+    }
+    const Vector3I size = sim.domain.size();
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
+            for (int k = 0; k < size.z(); ++k) {
+                sim.fieldBInit(i, j, k, 0) = 0.1;
+                sim.fieldBInit(i, j, k, 1) = 0.05;
+                sim.fieldBInit(i, j, k, 2) = 0.4;
+                sim.fieldE_external(i, j, k, 0) = 0.08;
+                sim.fieldE_external(i, j, k, 2) = -0.03;
+            }
+        }
+    }
+    sim.prepare_step(1);
+    sim.make_step(1);
+    check::equal(ions.get_total_num_of_particles(), 0, "all primary ions hit XMIN/XMAX on step 1");
+    check::equal(electrons.get_total_num_of_particles(), 32, "wall secondaries emitted on both XMIN and XMAX");
+
+    sim.prepare_step(2);
+    sim.make_step(2);
+    Diagnostics diag(sim.species);
+    sim.diagnostic_values(diag);
+    check::near(diag.values.at("corrPooled"), 0.0, 0.0, "wall-born secondaries are never pooled as reflections");
+    check::near(diag.values.at("energyConserve"), 0.0, 1e-11, "wall-born secondary energy balance");
+    check::require(std::abs(diag.values.at("corrRemainder")) <= 1e-12 + 1e-9 * std::abs(diag.values.at("corrTarget")),
+                   "wall-born secondary work absorbed locally");
+    sim.finalize();
+}
+
 int main() {
     return check::run([] {
         Simulation default_simulation;
@@ -967,5 +1085,7 @@ int main() {
                         [] { check_corr_work(CorrBoundary::Reflecting); });
         check::scenario("Corr split_local: sparse cold beam and invalid config rejection",
                         split_local_handles_sparse_cold_and_invalid_config);
+        check::scenario("Corr split_local: current boundary adjoint and wall-born secondaries",
+                        split_adjoint_and_wall_emission);
     });
 }

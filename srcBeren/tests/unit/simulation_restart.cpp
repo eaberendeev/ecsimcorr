@@ -161,7 +161,7 @@ void continuous_matches_restarted(const std::string& scheme, bool split_local = 
         return input;
     };
     const auto root = std::filesystem::current_path();
-    const auto directory = root / (split_local ? "split_local" : scheme);
+    const std::filesystem::path directory = root / (split_local ? "split_local" : scheme);
     const auto continuous_directory = directory / "continuous";
     const auto split_directory = directory / "split";
     const auto resumed_directory = split_directory / "resumed";

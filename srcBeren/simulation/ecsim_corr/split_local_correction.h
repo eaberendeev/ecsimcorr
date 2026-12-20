@@ -246,8 +246,8 @@ inline void two_path_dual_work(const Field3d& predictor, const Field3d& field_di
                                std::optional<DualCellWorkField>& fallback, const Domain& domain,
                                const PathPolicy& policy, const Vector3R& charge_factors, const Vector3R& start,
                                const Particle& first, const Vector3R& middle, const Vector3R& mid_coord,
-                               const Particle& last, WorkTensor& pred_work, WorkTensor& diff_work) {
-    const Stencil3D<4> mid_shape = fitted_shape<ShapeFn>(mid_coord, deposition_origin(mid_coord));
+                               const Stencil3D<4>& mid_shape, const Particle& last, WorkTensor& pred_work,
+                               WorkTensor& diff_work) {
     const Vector3R begin = domain.to_cell_coordinates(start);
     const Vector3R end = domain.to_cell_coordinates(last.coord);
     if (first.coord == middle && mid_shape.origin == cell.origin && (mid_coord - begin).abs_max() <= 1.0 &&
@@ -285,6 +285,48 @@ inline void unwrap_into_box(const Domain& domain, const std::array<bool, 3>& per
             end[a] -= length;
         }
     }
+}
+
+// Wall-born secondaries start on box_min or nextafter(box_max) (or inside
+// cyl_radius by 1e-12). Clamp 1-2 ULP inverse-Boris roundoff back into the
+// domain so only genuine first-half reflections are pooled.
+inline bool reconstruct_start_in_domain(const Domain& domain, const std::array<bool, 3>& periodic, Vector3R& start) {
+    const Vector3R& lower = domain.geom.box_min;
+    const Vector3R& upper = domain.geom.box_max;
+    const Vector3R cell_size = domain.cell_size();
+    for (int a = 0; a < 3; ++a) {
+        if (periodic[a]) {
+            continue;
+        }
+        const double tol = 1e-11 * cell_size[a];
+        if (start[a] < lower[a]) {
+            if (start[a] < lower[a] - tol) {
+                return false;
+            }
+            start[a] = lower[a];
+        } else if (start[a] >= upper[a]) {
+            if (start[a] > upper[a] + tol) {
+                return false;
+            }
+            start[a] = std::nextafter(upper[a], lower[a]);
+        }
+    }
+    if (domain.geom.use_cylinder && !domain.geom.in_cylinder(start)) {
+        const Vector3R& center = domain.geom.cyl_center;
+        const double dx = start.x() - center.x();
+        const double dy = start.y() - center.y();
+        const double r = std::hypot(dx, dy);
+        const double tol = 1e-11 * std::min(cell_size.x(), cell_size.y());
+        if (r > domain.geom.cyl_radius + tol) {
+            return false;
+        }
+        if (r > 0.0) {
+            const double scale = (domain.geom.cyl_radius * (1.0 - 1e-12)) / r;
+            start.x() = center.x() + dx * scale;
+            start.y() = center.y() + dy * scale;
+        }
+    }
+    return true;
 }
 
 struct BlockAccumulator {
@@ -446,9 +488,9 @@ inline void diffuse_excess(std::vector<double>& defect, const std::vector<double
 }
 
 template <ShapeFunction ShapeFn>
-inline Result correct(ParticlesArray& sp, const Field3d& predictor_electric, const Field3d& magnetic,
-                      const Field3d& corrected_electric, double dt, const PathPolicy& policy,
-                      const FieldBoundaryConditions& boundaries, int block_size, int step_index) {
+inline Result correct_with_diff(ParticlesArray& sp, const Field3d& predictor_electric, const Field3d& magnetic,
+                                const Field3d& field_diff, double dt, const PathPolicy& policy,
+                                const FieldBoundaryConditions& boundaries, int block_size, int step_index) {
     RECORD_TIMER;
     Result total;
     if (sp.is_neutral()) {
@@ -463,7 +505,6 @@ inline Result correct(ParticlesArray& sp, const Field3d& predictor_electric, con
     const Vector3R charge_factors = sp.charge() * domain.cell_size() / (6.0 * half_dt) * sp.mpw();
     std::array<bool, 3> periodic = {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)};
 
-    const Field3d field_diff = corrected_electric - predictor_electric;
     const Vector3I num_cells = domain.num_cells();
     const CoarseBlockGrid block_grid(num_cells, block_size, step_index, periodic);
     const int n_blocks = block_grid.total_blocks();
@@ -530,7 +571,7 @@ inline Result correct(ParticlesArray& sp, const Field3d& predictor_electric, con
                 Vector3R mid = middle;
                 unwrap_into_box(domain, periodic, start, mid);
 
-                if (!domain.geom.contains(start, periodic.data())) {
+                if (!reconstruct_start_in_domain(domain, periodic, start)) {
                     // Reflected during first half-drift: leave defect in exact remainder.
                     ++pooled;
                 } else {
@@ -538,7 +579,8 @@ inline Result correct(ParticlesArray& sp, const Field3d& predictor_electric, con
                     WorkTensor pred_work;
                     WorkTensor diff_work;
                     two_path_dual_work<ShapeFn>(predictor_electric, field_diff, cell_field, fallback, domain, policy,
-                                                charge_factors, start, first, middle, coord, p, pred_work, diff_work);
+                                                charge_factors, start, first, middle, coord, mid_shape, p, pred_work,
+                                                diff_work);
 
                     const Vector3R v_mid = 0.5 * (old_velocity + v_before);
                     cell_acc.defect.add(diff_work, half_dt);
@@ -742,6 +784,18 @@ inline Result correct(ParticlesArray& sp, const Field3d& predictor_electric, con
     total.kinetic_after = kinetic_after;
     total.pooled = pooled;
     return total;
+}
+
+template <ShapeFunction ShapeFn>
+inline Result correct(ParticlesArray& sp, const Field3d& predictor_electric, const Field3d& magnetic,
+                      const Field3d& corrected_electric, double dt, const PathPolicy& policy,
+                      const FieldBoundaryConditions& boundaries, int block_size, int step_index) {
+    if (sp.is_neutral()) {
+        return {};
+    }
+    const Field3d field_diff = corrected_electric - predictor_electric;
+    return correct_with_diff<ShapeFn>(sp, predictor_electric, magnetic, field_diff, dt, policy, boundaries, block_size,
+                                      step_index);
 }
 
 }   // namespace ecsimCorrSplitLocal
