@@ -36,6 +36,12 @@ class Simulation {
     virtual void finalize();
 
     virtual void init();
+
+    // The recovery manifest lists only species stored as kinetic particles.
+    virtual bool has_kinetic_checkpoint(const std::string&) const {
+        return true;
+    }
+
     virtual void init_particles(const nlohmann::json& config);
     virtual void init_fields() {};
 

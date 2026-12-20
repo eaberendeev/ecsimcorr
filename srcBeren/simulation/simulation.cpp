@@ -27,6 +27,7 @@
 #include "runtime/env_options.h"
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
+#include "simulation/drift_kinetic/simulation_drift_kinetic.h"
 #include "simulation/eccapfim/simulation_eccapfim.h"
 #include "simulation/ecsim/simulation_ecsim.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
@@ -51,7 +52,14 @@ void Simulation::init() {
     bc_handler = boundary_conditions_from_config(system_config, domain);
 
     if (get_checked<double>(system_config, "StartFromTime") > 0) {
-        recovery_manifest_ = read_recovery_manifest(get_checked<int>(system_config, "StartTimeStep"), particles_config);
+        nlohmann::json kinetic = {{"particles", nlohmann::json::array()}};
+        for (const nlohmann::json& entry : particles_config.at("particles")) {
+            const std::string name = entry.at("Name").get<std::string>();
+            if (has_kinetic_checkpoint(name)) {
+                kinetic["particles"].push_back({{"Name", name}});
+            }
+        }
+        recovery_manifest_ = read_recovery_manifest(get_checked<int>(system_config, "StartTimeStep"), kinetic);
     }
     init_fields();
     init_particles(particles_config);
@@ -204,8 +212,10 @@ void Simulation::init_particles(const nlohmann::json& j) {
             }
         }
         if (get_checked<double>(system_config, "StartFromTime") > 0) {
-            read_particles_from_recovery(sp);
-            std::cout << "  Loaded " << sp.name() << " from recovery\n";
+            if (has_kinetic_checkpoint(sp.name())) {
+                read_particles_from_recovery(sp);
+                std::cout << "  Loaded " << sp.name() << " from recovery\n";
+            }
         } else {
             double init_energy = distribute_initial_particles(sp, particle_sources.at(sp.name()).initial, domain,
                                                               system_config.value("co_locate_species", true));
@@ -253,6 +263,8 @@ std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config
         simulation = std::make_unique<SimulationSymplectic>(system_config, particles_config, argc, argv);
     } else if (scheme_name == "eccapfim") {
         simulation = std::make_unique<SimulationEccapfim>(system_config, particles_config, argc, argv);
+    } else if (scheme_name == "drift_kinetic" || scheme_name == "hybrid_kinetic") {
+        simulation = std::make_unique<SimulationDriftKinetic>(system_config, particles_config, argc, argv);
     } else {
         std::cout << "Scheme " << scheme_name << " is not supported\n";
         exit(-1);

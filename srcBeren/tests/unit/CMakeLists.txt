@@ -27,6 +27,7 @@ set(UNIT_TARGETS
     halton_loading
     eccapfim_kernels
     eccapfim_invariants
+    drift_kinetic_invariants
     coulomb_invariants
     kernel_invariants
     particle_motion

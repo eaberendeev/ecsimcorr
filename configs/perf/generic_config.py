@@ -11,10 +11,10 @@ import math
 import os
 
 
-SCHEMES = ("ecsim", "ecsim_corr", "symplectic", "eccapfim")
+SCHEMES = ("ecsim", "ecsim_corr", "symplectic", "eccapfim", "drift_kinetic", "hybrid_kinetic")
 # Fully implicit schemes: coupled E, B solve with the mass-matrix preconditioner,
 # inexact orbits and the tolerances of the production mirror runs (docs/eccapfim.md).
-IMPLICIT = ("eccapfim",)
+IMPLICIT = ("eccapfim", "drift_kinetic", "hybrid_kinetic")
 ECCAPFIM = {"coupled_fields": True, "preconditioner": "mass_matrix", "coupled_solver": "anderson",
             "inexact_orbits": 0.1, "coupled_rtol": 1e-6}
 TYPES = ("dense", "sparse", "mixed", "cylinder", "cylinder-sparse", "mirror")
@@ -74,6 +74,8 @@ def make_config(kind, scheme, cells, ppc, steps, collisions, neutrals, ionizatio
         raise ValueError("symplectic supports only collisionless periodic boxes")
     if scheme in IMPLICIT and (collisions or neutrals):
         raise ValueError(f"{scheme} perf workloads have no collisions or neutrals")
+    if scheme in ("drift_kinetic", "hybrid_kinetic") and not mirror:
+        raise ValueError(f"{scheme} needs the magnetic field of -type mirror")
     if ppc is None:
         ppc = 2 if kind.endswith("sparse") else (16 if mirror else 200)
     if kind == "mixed" and ppc < 3:
@@ -109,6 +111,8 @@ def make_config(kind, scheme, cells, ppc, steps, collisions, neutrals, ionizatio
 
     if mirror:
         particles = {"particles": [species("Electrons", -1.0, 1.0, 5.0), species("Ions", 1.0, 100.0, 5.0)]}
+        if scheme == "hybrid_kinetic":
+            particles["particles"][0]["model"] = "drift_kinetic"
     else:
         particles = {"particles": [species("Electrons", -1.0, 1.0, 0.1),
                                    species("Ions", 1.0, 1836.0, 0.001)]}
