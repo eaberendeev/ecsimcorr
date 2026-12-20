@@ -151,9 +151,17 @@ void check_step_timing(int first_step, int last_step) {
 // deliberately excludes processes whose RNG/accumulators are not saved:
 // collisions, sources, emission and diagnostic averaging windows.
 template <typename Scheme>
-void continuous_matches_restarted(const std::string& scheme) {
+void continuous_matches_restarted(const std::string& scheme, bool split_local = false) {
+    auto config = [&](int start, int end, bool restart) -> nlohmann::json {
+        nlohmann::json input = settings(scheme, start, end, restart);
+        if (split_local) {
+            input["EnergyCorrection"] = "split_local";
+            input["LocalCorrectionBlockSize"] = 2;
+        }
+        return input;
+    };
     const auto root = std::filesystem::current_path();
-    const auto directory = root / scheme;
+    const auto directory = root / (split_local ? "split_local" : scheme);
     const auto continuous_directory = directory / "continuous";
     const auto split_directory = directory / "split";
     const auto resumed_directory = split_directory / "resumed";
@@ -166,7 +174,7 @@ void continuous_matches_restarted(const std::string& scheme) {
     char* argv[] = {program};
 
     std::filesystem::current_path(continuous_directory);
-    RestartPlasma<Scheme> continuous(settings(scheme, 0, final_step, false), particles, 1, argv);
+    RestartPlasma<Scheme> continuous(config(0, final_step, false), particles, 1, argv);
     std::ofstream("beren3d.log") << "[999] Step wall time: 1 s\n";
     continuous.init();
     populate(continuous);
@@ -177,7 +185,7 @@ void continuous_matches_restarted(const std::string& scheme) {
                    "restart plasma must exercise nonzero self-consistent electric fields");
 
     std::filesystem::current_path(split_directory);
-    RestartPlasma<Scheme> first(settings(scheme, 0, split_step, false), particles, 1, argv);
+    RestartPlasma<Scheme> first(config(0, split_step, false), particles, 1, argv);
     first.init();
     populate(first);
     first.calculate();
@@ -189,7 +197,7 @@ void continuous_matches_restarted(const std::string& scheme) {
     // Production recovery reads ../Recovery. A new simulation reconstructs all
     // field operators and scratch storage before continuing the actual loop.
     std::filesystem::current_path(resumed_directory);
-    RestartPlasma<Scheme> resumed(settings(scheme, split_step, final_step, true), particles, 1, argv);
+    RestartPlasma<Scheme> resumed(config(split_step, final_step, true), particles, 1, argv);
     resumed.init();
     resumed.calculate();
     resumed.finalize();
@@ -212,5 +220,7 @@ int main() {
                         [] { continuous_matches_restarted<SimulationEcsim>("ecsim"); });
         check::scenario("ECSIM-Corr: four continuous steps match two steps plus checkpoint/restart",
                         [] { continuous_matches_restarted<SimulationEcsimCorr>("ecsim_corr"); });
+        check::scenario("Split local correction resumes with the production step index",
+                        [] { continuous_matches_restarted<SimulationEcsimCorr>("ecsim_corr", true); });
     });
 }

@@ -88,7 +88,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void refine_predicted_field(const Operator& A);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_energy_split_local(ParticlesArray& sort, double dt, double predictor_power, const Field3d& corrected,
-                                    const Field3d& predictor);
+                                    const Field3d& predictor, const Field3d& work_field);
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
     void add_wall_birth_field();
 

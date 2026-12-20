@@ -174,6 +174,30 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
    public:
     BoundaryConditionHandler() = default;
 
+    // Adjoint of the current boundary pipeline under the active-range dot product.
+    // Each wall mask and periodic sum-and-copy is symmetric. Their product
+    // must be applied in reverse order, starting with zero periodic aliases.
+    void prepare_current_work_field(Field3d& field, const Domain& domain) const {
+        const IndexRange range = active_range(domain.grid);
+        const Vector3I size = domain.size();
+#pragma omp parallel for collapse(3)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    if (i < range.start.x() || i >= range.end.x() || j < range.start.y() || j >= range.end.y() ||
+                        k < range.start.z() || k >= range.end.z()) {
+                        for (int d = 0; d < 3; ++d) {
+                            field(i, j, k, d) = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+        for (auto it = conditions_.rbegin(); it != conditions_.rend(); ++it) {
+            (*it)->apply_to_fields(field, FieldType::CURRENT, domain);
+        }
+    }
+
     BoundaryConditionHandler(std::vector<std::unique_ptr<FieldBoundaryCondition>> conditions,
                              BoundaryEmissionModels emissions, std::array<bool, 3> periodic)
         : FieldBoundaryConditions(std::move(conditions), periodic), emissions_(std::move(emissions)) {

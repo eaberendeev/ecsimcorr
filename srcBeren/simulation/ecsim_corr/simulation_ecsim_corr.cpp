@@ -29,12 +29,14 @@
 
 void SimulationEcsimCorr::init() {
     const std::string correction = system_config.value("EnergyCorrection", std::string("global"));
-    if (correction != "global" && correction != "split_local")
+    if (correction != "global" && correction != "split_local") {
         throw std::invalid_argument("EnergyCorrection must be global or split_local");
+    }
     split_local_correction_ = (correction == "split_local");
     local_correction_block_size_ = system_config.value("LocalCorrectionBlockSize", 4);
-    if (local_correction_block_size_ < 1)
+    if (local_correction_block_size_ < 1) {
         throw std::invalid_argument("LocalCorrectionBlockSize must be at least 1");
+    }
     SimulationEcsimBase::init();
 }
 
@@ -153,8 +155,9 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
             std::vector<AbsorbedPath>& absorbed = absorbed_first_half_[sp.name()];
             absorbed.clear();
             events.for_each([&](const Particle& p, const ParticleFateResult& fate) {
-                if (fate.fate == ParticleFate::Removed)
+                if (fate.fate == ParticleFate::Removed) {
                     absorbed.push_back({p, fate.face});
+                }
             });
         }
         // Apply the x^n -> x^{n+1/2} decisions before redistribution changes
@@ -174,16 +177,18 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
 }
 
 void SimulationEcsimCorr::correct_energy_split_local(ParticlesArray& sort, double dt, double predictor_power,
-                                                     const Field3d& corrected, const Field3d& predictor) {
+                                                     const Field3d& corrected, const Field3d& predictor,
+                                                     const Field3d& work_field) {
     RECORD_TIMER;
-    if (sort.is_neutral())
+    if (sort.is_neutral()) {
         return;
+    }
 
     const double target =
         dt * (dot_product_sum(corrected, sort.currentOnGrid, bc_handler.active_range(domain.grid)) - predictor_power);
     const PathPolicy policy = bc_handler.path_policy(sort, domain);
     const ecsimCorrSplitLocal::Result result = ecsimCorrSplitLocal::correct<ShapeKernel<SHAPE_CH>::weight>(
-        sort, predictor, fieldBFull, corrected, dt, policy, bc_handler, local_correction_block_size_,
+        sort, predictor, fieldBFull, work_field, dt, policy, bc_handler, local_correction_block_size_,
         current_timestep_);
 
     // First-half absorbed particles: attribute the work on their x^n -> wall
@@ -196,7 +201,7 @@ void SimulationEcsimCorr::correct_energy_split_local(ParticlesArray& sort, doubl
         const Vector3R start = path.particle.coord - half_dt * path.particle.velocity;
         const double work = 0.5 * dt *
                             ecsimCorrSplitLocal::single_path_work<ShapeKernel<SHAPE_CH>::weight>(
-                                corrected, start, path.particle, domain, policy, charge_factors);
+                                work_field, start, path.particle, domain, policy, charge_factors);
         sort.step_state.add_loss_energy(path.face, work);
         absorbed_work += work;
     }
@@ -206,14 +211,17 @@ void SimulationEcsimCorr::correct_energy_split_local(ParticlesArray& sort, doubl
     const double remainder = desired_kinetic - result.kinetic_after;
     if (result.kinetic_after > 0.0 && remainder != 0.0) {
         const double ratio = 1.0 + remainder / result.kinetic_after;
-        if (!std::isfinite(ratio) || ratio <= 0.0)
+        if (!std::isfinite(ratio) || ratio <= 0.0) {
             throw std::runtime_error("Invalid split-local remainder factor for " + sort.name() +
                                      ": ratio=" + std::to_string(ratio));
+        }
         const double lambda = std::sqrt(ratio);
 #pragma omp parallel for schedule(dynamic, sort.omp_granularity())
         for (int cell = 0; cell < sort.size(); ++cell) {
             std::vector<Particle>& particles = sort(cell);
-            for (Particle& p : particles) p.velocity = lambda * p.velocity;
+            for (Particle& p : particles) {
+                p.velocity = lambda * p.velocity;
+            }
         }
     }
 
@@ -234,8 +242,14 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
     local_statistics_ = {};
     Field3d corrected;
     Field3d predictor;
+    Field3d work_field;
     if (split_local_correction_) {
         corrected = 0.5 * (fieldE + fieldEn) + fieldE_external;
+        // Only path work sees the current mask. The inverse Boris push
+        // needs exactly the unmasked field used by the final committed push.
+        work_field.resize(domain.size(), 3);
+        work_field = corrected;
+        bc_handler.prepare_current_work_field(work_field, domain);
         predictor = fieldEp + fieldE_external;
     }
 
@@ -244,10 +258,11 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
         SpeciesSecondHalfStep& result = second_half_step.at(sp.name());
         // Only velocities may change here. Apply the decisions made at the
         // crossing velocity before discarding the address snapshots.
-        if (split_local_correction_)
-            correct_energy_split_local(sp, dt, result.predictor_power, corrected, predictor);
-        else
+        if (split_local_correction_) {
+            correct_energy_split_local(sp, dt, result.predictor_power, corrected, predictor, work_field);
+        } else {
             rescale_velocities_for_energy_balance(sp, dt, result.predictor_power);
+        }
         bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
         second_half_step.erase(sp.name());
         sp.update_cells(domain);
