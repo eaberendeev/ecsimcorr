@@ -21,8 +21,9 @@ nlohmann::json thermal_species(const std::string& name, double charge, double ma
          {"density", 1.0},
          {"dist_space", space},
          {"dist_pulse", {{"type", "gaussian"}, {"mean", {0, 0, 0}}, {"sigma", {sigma, sigma, sigma}}}}}};
-    if (quiet)
+    if (quiet) {
         species["distribution"][0]["sampling"] = "halton_quiet";
+    }
     return species;
 }
 
@@ -76,8 +77,9 @@ bool lexicographic(const Particle& a, const Particle& b) {
 
 std::vector<Particle> sorted_particles(const ParticlesArray& particles) {
     std::vector<Particle> result;
-    for (int cell = 0; cell < particles.size(); ++cell)
+    for (int cell = 0; cell < particles.size(); ++cell) {
         result.insert(result.end(), particles(cell).begin(), particles(cell).end());
+    }
     std::sort(result.begin(), result.end(), lexicographic);
     return result;
 }
@@ -90,15 +92,18 @@ void compare_runs(const nlohmann::json& config, const nlohmann::json& species, i
     const std::unique_ptr<SimulationSymplectic> host = make_simulation(config, species, false);
     const std::unique_ptr<SimulationSymplectic> device = make_simulation(config, species, true);
     int lost[2] = {0, 0};
-    for (int step = 1; step <= steps; ++step)
+    for (int step = 1; step <= steps; ++step) {
         for (int run = 0; run < 2; ++run) {
             SimulationSymplectic& sim = run == 0 ? *host : *device;
             sim.prepare_step(step);
             sim.make_step(step);
-            for (const Species::value_type& entry : sim.species)
-                for (const std::pair<const Face, BoundaryStepEvents>& face : entry.second->step_state.boundary)
+            for (const Species::value_type& entry : sim.species) {
+                for (const std::pair<const Face, BoundaryStepEvents>& face : entry.second->step_state.boundary) {
                     lost[run] += face.second.lost_count;
+                }
+            }
         }
+    }
     // The device measures the diagnostic values without copying the fields or the particles.
     check::near(max_abs(host->gauss_defect() - device->gauss_defect()), 0, 1e-11, label + ": Gauss defect");
     Diagnostics host_values(host->species), device_values(device->species);

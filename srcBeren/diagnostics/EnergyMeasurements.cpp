@@ -16,8 +16,8 @@ void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& spe
 
     for (const Species::value_type& kv : species) {
         const ParticlesArray& sp = *kv.second;
-        const ParticleMoments moments = endpoint_moments != nullptr ? endpoint_moments->at(kv.first)
-                                                                    : sp.diagnostic_moments();
+        const ParticleMoments moments =
+            endpoint_moments != nullptr ? endpoint_moments->at(kv.first) : sp.diagnostic_moments();
         diagnostic.addValue(sp.name(), moments.energy());
         diagnostic.addValue(sp.name() + "Particles", static_cast<double>(moments.count));
         diagnostic.addValue(sp.name() + "Inject", sp.step_state.injection_energy);
@@ -164,10 +164,10 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
                                           external_field_power, damping_energy, filtered_current_power, wall_transfer,
                                           device_energies);
 
-    const double old_field_energy = device_energies != nullptr
-                                        ? device_energies->energy_e_old + device_energies->energy_b_old
-                                        : 0.5 * dot_product_sum(fields.E, fields.E, irange) +
-                                              0.5 * dot_product_sum(fields.B, fields.B, irange);
+    const double old_field_energy =
+        device_energies != nullptr
+            ? device_energies->energy_e_old + device_energies->energy_b_old
+            : 0.5 * dot_product_sum(fields.E, fields.E, irange) + 0.5 * dot_product_sum(fields.B, fields.B, irange);
     const double energyFieldDifference =
         diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] - old_field_energy;
 

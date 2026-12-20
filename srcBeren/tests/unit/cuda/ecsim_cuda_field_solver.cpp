@@ -1,15 +1,15 @@
 // CUDA field solver: host- and device-backed systems, SpMV, value refresh and
 // the rejected inputs that the CPU solver also refuses.
 
+#include <cuda_runtime.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <functional>
+#include <limits>
 #include <vector>
-
-#include <cuda_runtime.h>
 
 #include "simulation/ecsim/cuda/cuda_field_solver.h"
 #include "tests/unit/test_support.h"
@@ -21,9 +21,11 @@ class DeviceArray {
     explicit DeviceArray(std::size_t count) {
         check::require(cudaMalloc(&data_, count * sizeof(T)) == cudaSuccess, "allocate test CUDA buffer");
     }
+
     ~DeviceArray() {
         cudaFree(data_);
     }
+
     DeviceArray(const DeviceArray&) = delete;
     DeviceArray& operator=(const DeviceArray&) = delete;
 
@@ -31,10 +33,12 @@ class DeviceArray {
         check::require(cudaMemcpy(data_, host, count * sizeof(T), cudaMemcpyHostToDevice) == cudaSuccess,
                        "upload test CUDA buffer");
     }
+
     void download(T* host, std::size_t count) const {
         check::require(cudaMemcpy(host, data_, count * sizeof(T), cudaMemcpyDeviceToHost) == cudaSuccess,
                        "download test CUDA buffer");
     }
+
     T* data() const {
         return data_;
     }
@@ -105,18 +109,22 @@ void device_backed_solver() {
     check::require(std::isfinite(reported), "device-backed solver reports a finite residual");
     std::array<double, 4> actual{};
     solution.download(actual.data(), actual.size());
-    for (double value : actual) check::near(value, 1.0, 1e-9, "device-backed solution");
+    for (double value : actual) {
+        check::near(value, 1.0, 1e-9, "device-backed solution");
+    }
 
     solver.multiply_device(solution.data(), product.data());
     std::array<double, 4> applied{};
     product.download(applied.data(), applied.size());
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 4; ++i) {
         check::near(applied[i], laplacian_rhs[i], 1e-9, "device SpMV reproduces the right-hand side");
+    }
 
     solver.multiply_device(solution.data(), solution.data());
     solution.download(applied.data(), applied.size());
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 4; ++i) {
         check::near(applied[i], laplacian_rhs[i], 1e-9, "in-place device SpMV reproduces the right-hand side");
+    }
 }
 
 void device_values_follow_updates() {
@@ -138,7 +146,9 @@ void device_values_follow_updates() {
     solver.solve_device(rhs.data(), solution.data(), 200, 1e-12);
     std::array<double, 4> first{};
     solution.download(first.data(), first.size());
-    for (double value : first) check::near(value, 1.0, 1e-9, "mixed device-backed solution");
+    for (double value : first) {
+        check::near(value, 1.0, 1e-9, "mixed device-backed solution");
+    }
 
     // Doubling the operator halves the solution. Both the aliased FP64 values
     // and the refreshed FP32 mirror must follow the new device data.
@@ -148,7 +158,9 @@ void device_values_follow_updates() {
     solver.solve_device(rhs.data(), solution.data(), 200, 1e-12);
     std::array<double, 4> second{};
     solution.download(second.data(), second.size());
-    for (double value : second) check::near(value, 0.5, 1e-9, "refreshed device values");
+    for (double value : second) {
+        check::near(value, 0.5, 1e-9, "refreshed device values");
+    }
 }
 
 void stencil_solver_matches_independent_csr() {
@@ -157,8 +169,9 @@ void stencil_solver_matches_independent_csr() {
     std::vector<int> offsets{0}, columns, layout(rows);
     std::vector<double> values;
     ecsim_cuda::StencilColumnOffsets deltas{};
-    for (int p = 0; p < slots; ++p)
+    for (int p = 0; p < slots; ++p) {
         deltas.delta[1][p] = p - slots / 2;
+    }
     // Independent CSR of the same matrix; the device copy is slot-major.
     std::vector<int> explicit_rows;
     for (int row = 0; row < rows; ++row) {
@@ -179,14 +192,17 @@ void stencil_solver_matches_independent_csr() {
     }
     const int explicit_count = static_cast<int>(explicit_rows.size());
     std::vector<int> explicit_columns(std::size_t(slots) * explicit_count, -1);
-    for (int e = 0; e < explicit_count; ++e)
+    for (int e = 0; e < explicit_count; ++e) {
         explicit_columns[e] = explicit_rows[e];
+    }
     const std::function<std::vector<double>(const std::vector<double>&)> slot_major =
         [&](const std::vector<double>& csr) {
             std::vector<double> device(std::size_t(slots) * rows, 0.0);
-            for (int row = 0; row < rows; ++row)
-                for (int p = offsets[row]; p < offsets[row + 1]; ++p)
+            for (int row = 0; row < rows; ++row) {
+                for (int p = offsets[row]; p < offsets[row + 1]; ++p) {
                     device[std::size_t(p - offsets[row]) * rows + row] = csr[p];
+                }
+            }
             return device;
         };
     DeviceArray<int> gpu_layout(layout.size()), gpu_columns(explicit_columns.size());
@@ -196,38 +212,43 @@ void stencil_solver_matches_independent_csr() {
     gpu_columns.upload(explicit_columns.data(), explicit_columns.size());
     gpu_deltas.upload(&deltas, 1);
     const ecsim_cuda::DeviceStencilPattern pattern{rows, gpu_layout.data(), explicit_count, gpu_columns.data(),
-                                                  gpu_deltas.data()};
+                                                   gpu_deltas.data()};
     const std::array<double, rows> zero{};
     std::array<double, rows> exact{}, rhs{}, result{};
-    for (int row = 0; row < rows; ++row)
+    for (int row = 0; row < rows; ++row) {
         exact[row] = std::sin(0.3 * row) + 0.1 * std::cos(0.7 * row);
+    }
     for (bool mixed : {false, true}) {
         const std::vector<double> initial = slot_major(values);
         gpu_values.upload(initial.data(), initial.size());
         ecsim_cuda::FieldSolver solver(pattern, gpu_values.data(), mixed);
         for (double scale : {1.0, 0.75}) {
             std::vector<double> scaled = values;
-            for (double& value : scaled)
+            for (double& value : scaled) {
                 value *= scale;
+            }
             const std::vector<double> device = slot_major(scaled);
             gpu_values.upload(device.data(), device.size());
             solver.update_device_values();
             for (int row = 0; row < rows; ++row) {
                 rhs[row] = 0.0;
-                for (int p = offsets[row]; p < offsets[row + 1]; ++p)
+                for (int p = offsets[row]; p < offsets[row + 1]; ++p) {
                     rhs[row] += scaled[p] * exact[columns[p]];
+                }
             }
             vector.upload(exact.data(), exact.size());
             solver.multiply_device(vector.data(), product.data());
             product.download(result.data(), result.size());
-            for (int row = 0; row < rows; ++row)
+            for (int row = 0; row < rows; ++row) {
                 check::near(result[row], rhs[row], 1e-12, "stencil SpMV matches host CSR");
+            }
             vector.upload(zero.data(), zero.size());
             product.upload(rhs.data(), rhs.size());
             solver.solve_device(product.data(), vector.data(), 200, 1e-12);
             vector.download(result.data(), result.size());
-            for (int row = 0; row < rows; ++row)
+            for (int row = 0; row < rows; ++row) {
                 check::near(result[row], exact[row], 1e-11, "stencil solve matches known solution");
+            }
         }
     }
 }
@@ -237,8 +258,9 @@ void constant_matrix_with_partial_slice() {
     std::vector<int> offsets{0}, columns;
     std::vector<double> values;
     std::array<double, rows> exact{}, rhs{}, result{};
-    for (int row = 0; row < rows; ++row)
+    for (int row = 0; row < rows; ++row) {
         exact[row] = std::cos(0.13 * row);
+    }
     for (int row = 0; row < rows; ++row) {
         for (int column = std::max(0, row - 1); column <= std::min(rows - 1, row + 1); ++column) {
             const double value = column == row ? 4.0 : -1.0;
@@ -254,15 +276,17 @@ void constant_matrix_with_partial_slice() {
         input.upload(exact.data(), exact.size());
         solver.multiply_device(input.data(), output.data());
         output.download(result.data(), result.size());
-        for (int row = 0; row < rows; ++row)
+        for (int row = 0; row < rows; ++row) {
             check::near(result[row], rhs[row], 1e-12, "padded matrix matches the host product");
+        }
         result.fill(0.0);
         input.upload(rhs.data(), rhs.size());
         output.upload(result.data(), result.size());
         solver.solve_device(input.data(), output.data(), 200, 1e-12);
         output.download(result.data(), result.size());
-        for (int row = 0; row < rows; ++row)
+        for (int row = 0; row < rows; ++row) {
             check::near(result[row], exact[row], 1e-11, "padded matrix solve matches the known solution");
+        }
     }
 }
 
@@ -318,23 +342,25 @@ void rejected_inputs() {
     }
     check::require(rejected, "the device solve respects a one-iteration budget");
     device_x.download(result.data(), result.size());
-    for (double value : result)
+    for (double value : result) {
         check::near(value, 0.0, 0.0, "failed device solve leaves its input guess intact");
+    }
     solver.solve_device(device_rhs.data(), device_x.data(), 10, 1e-14);
     device_x.download(result.data(), result.size());
-    for (int row = 0; row < 2; ++row)
+    for (int row = 0; row < 2; ++row) {
         check::near(result[row], exact[row], 1e-12, "device workspace is reusable after budget exhaustion");
+    }
 }
 }   // namespace
 
 int main() {
     return check::run([] {
-               check::scenario("Single-precision fallback refine", mixed_precision);
-               check::scenario("Double-precision solve", double_precision);
-               check::scenario("Device-backed solve and SpMV", device_backed_solver);
-               check::scenario("Device values follow updates", device_values_follow_updates);
-               check::scenario("Stencil SpMV and solver agree with independent CSR", stencil_solver_matches_independent_csr);
-               check::scenario("Constant matrix with a partial SELL slice", constant_matrix_with_partial_slice);
-               check::scenario("Rejected solver inputs", rejected_inputs);
-           });
+        check::scenario("Single-precision fallback refine", mixed_precision);
+        check::scenario("Double-precision solve", double_precision);
+        check::scenario("Device-backed solve and SpMV", device_backed_solver);
+        check::scenario("Device values follow updates", device_values_follow_updates);
+        check::scenario("Stencil SpMV and solver agree with independent CSR", stencil_solver_matches_independent_csr);
+        check::scenario("Constant matrix with a partial SELL slice", constant_matrix_with_partial_slice);
+        check::scenario("Rejected solver inputs", rejected_inputs);
+    });
 }

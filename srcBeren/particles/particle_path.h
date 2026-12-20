@@ -76,27 +76,34 @@ class ParticleBoundaryEvents {
     }
 
     bool has_absorbed_path() const {
-        for (const std::vector<Entry>& entries : threads_)
-            for (const Entry& entry : entries)
-                if (entry.path.crossing.fate == ParticleFate::Removed)
+        for (const std::vector<Entry>& entries : threads_) {
+            for (const Entry& entry : entries) {
+                if (entry.path.crossing.fate == ParticleFate::Removed) {
                     return true;
+                }
+            }
+        }
         return false;
     }
 
     template <typename Visitor>
     void for_each_absorbed_path(const Visitor& visitor) const {
-        for (const std::vector<Entry>& entries : threads_)
-            for (const Entry& entry : entries)
-                if (entry.path.crossing.fate == ParticleFate::Removed)
+        for (const std::vector<Entry>& entries : threads_) {
+            for (const Entry& entry : entries) {
+                if (entry.path.crossing.fate == ParticleFate::Removed) {
                     visitor(*entry.particle, entry.start, entry.path);
+                }
+            }
+        }
     }
 
     void sort_for_lookup() {
         RECORD_TIMER;
-        for (auto& entries : threads_)
+        for (auto& entries : threads_) {
             std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
                 return std::less<const Particle*>{}(a.particle, b.particle);
             });
+        }
     }
 
     const ParticleFateResult* find(const Particle& p) const {
@@ -105,15 +112,18 @@ class ParticleBoundaryEvents {
             const auto it = std::lower_bound(
                 entries.begin(), entries.end(), key,
                 [](const Entry& entry, const Particle* q) { return std::less<const Particle*>{}(entry.particle, q); });
-            if (it != entries.end() && it->particle == key)
+            if (it != entries.end() && it->particle == key) {
                 return &it->fate;
+            }
         }
         return nullptr;
     }
 
     size_t size() const {
         size_t count = 0;
-        for (const auto& entries : threads_) count += entries.size();
+        for (const auto& entries : threads_) {
+            count += entries.size();
+        }
         return count;
     }
 };
@@ -218,8 +228,9 @@ inline bool node_inside_cylinder_field(const Domain& domain, int i, int j, int k
     const std::array<int, 5> components{0, 0, 1, 1, 2};
     for (int e = 0; e < 5; ++e) {
         const Vector3R position = domain.grid.node_position(edges[e], FieldType::ELECTRIC, components[e]);
-        if (domain.geom.is_outside_face(Face::CYLINDER, position, mask_eps))
+        if (domain.geom.is_outside_face(Face::CYLINDER, position, mask_eps)) {
             return false;
+        }
     }
     return true;
 }
@@ -251,8 +262,9 @@ inline Vector3R cylinder_absorbed_path_end(const Domain& domain, const Vector3R&
 inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3R& trial_end, const Domain& domain,
                                             const PathPolicy& policy, Vector3R& end_for_current) {
     end_for_current = trial_end;
-    if (!policy.active())
+    if (!policy.active()) {
         return {};
+    }
 
     const Vector3R& box_min = domain.geom.box_min;
     const Vector3R& box_max = domain.geom.box_max;
@@ -313,12 +325,14 @@ inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3
 inline ParticleCurrentPath current_particle_path(const Vector3R& start, const Particle& trial, const Domain& domain,
                                                  const PathPolicy& policy, double support_radius) {
     ParticleCurrentPath result{trial.coord, trial.coord, {}, false, false};
-    if (!policy.active())
+    if (!policy.active()) {
         return result;
+    }
     result.crossing = shape_particle_path(start, trial.coord, domain, policy, result.end);
     result.turn = result.end;
-    if (!result.crossing.clipped)
+    if (!result.crossing.clipped) {
         return result;
+    }
 
     // Select the interaction on the first wall, using the hit position for
     // spatially selective reflection (the endpoint may be beyond another wall).

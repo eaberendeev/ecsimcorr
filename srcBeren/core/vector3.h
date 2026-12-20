@@ -136,8 +136,9 @@ struct Vector3 {
 
     template <typename U = T, typename = std::enable_if_t<std::is_floating_point_v<U>>>
     BEREN_HOST_DEVICE Vector3<double> operator/(T scalar) const {
-        if (scalar == static_cast<T>(0))
+        if (scalar == static_cast<T>(0)) {
             return {};
+        }
         return Vector3{
             static_cast<double>(data[0]) / scalar,
             static_cast<double>(data[1]) / scalar,
@@ -147,8 +148,9 @@ struct Vector3 {
 
     template <typename U = T, typename = std::enable_if_t<std::is_floating_point_v<U>>>
     Vector3<double> operator/(const Vector3<double>& v) const {
-        if (v[0] == static_cast<T>(0) || v[1] == static_cast<T>(0) || v[2] == static_cast<T>(0))
+        if (v[0] == static_cast<T>(0) || v[1] == static_cast<T>(0) || v[2] == static_cast<T>(0)) {
             return {};
+        }
         return Vector3{
             static_cast<double>(data[0]) / v[0],
             static_cast<double>(data[1]) / v[1],

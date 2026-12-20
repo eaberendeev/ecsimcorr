@@ -60,8 +60,7 @@ void compare_currents(const Field3d& reference, const Field3d& device, double to
 void drift_matches_reference(const Vector3R& position, const Vector3R& velocity, const std::string& boundaries,
                              const std::string& what) {
     const TrajectorySetup setup = make_setup();
-    BoundaryConditionHandler handler =
-        boundary_conditions_from_config(nlohmann::json::parse(boundaries), setup.domain);
+    BoundaryConditionHandler handler = boundary_conditions_from_config(nlohmann::json::parse(boundaries), setup.domain);
     ParticlesArray reference(setup.config, setup.domain), device(setup.config, setup.domain);
     add_particle(reference, position, velocity);
     add_particle(device, position, velocity);
@@ -72,7 +71,7 @@ void drift_matches_reference(const Vector3R& position, const Vector3R& velocity,
     const PathPolicy reference_policy = handler.path_policy(reference, setup.domain, &reference_events);
     const PathPolicy device_policy = handler.path_policy(device, setup.domain, &device_events);
     coupling::drift_and_deposit_current_reference<ShapeType::Quadratic>(reference, half_dt, reference_current,
-                                                                       reference_policy);
+                                                                        reference_policy);
     ecsim_cuda::drift_and_deposit(device, half_dt, device_current, device_policy);
     compare_currents(reference_current, device_current, 1e-13, what);
     compare_states(reference, device, 0.0);
@@ -95,8 +94,8 @@ void push_matches_production(const Vector3R& position, const Vector3R& velocity)
     reference_current.setZero();
     device_current.setZero();
     double reference_power = 0.0, device_power = 0.0;
-    fused_push_and_deposit<ShapeType::Quadratic>(reference, electric, magnetic, dt, reference_current,
-                                                 reference_power, PathPolicy::none());
+    fused_push_and_deposit<ShapeType::Quadratic>(reference, electric, magnetic, dt, reference_current, reference_power,
+                                                 PathPolicy::none());
     ecsim_cuda::push_and_deposit(device, electric, magnetic, dt, half_dt, device_current, device_power,
                                  PathPolicy::none());
     compare_currents(reference_current, device_current, 1e-13, "push");
@@ -108,34 +107,29 @@ void push_matches_production(const Vector3R& position, const Vector3R& velocity)
 
 int main() {
     return check::run([] {
-               check::scenario("Interior drift deposits the reference path current",
-                               [] { drift_matches_reference(Vector3R(1.8, 2.4, 1.5), Vector3R(0.4, -0.3, 0.35), "{}",
-                                                            "interior drift"); });
-               check::scenario("Cell-crossing drift deposits the reference path current",
-                               [] { drift_matches_reference(Vector3R(2.05, 2.6, 1.75), Vector3R(1.1, -0.9, 0.8), "{}",
-                                                            "oblique drift"); });
-               check::scenario("Displacement beyond the four-node envelope rebases like the reference",
-                               [] { drift_matches_reference(Vector3R(1.5, 2.4, 1.5), Vector3R(4.0, -1.0, 0.5), "{}",
-                                                            "rebased drift"); });
-               check::scenario("Reflected electron deposits both path legs",
-                               [] {
-                                   drift_matches_reference(
-                                       Vector3R(2.1, 2.75, 0.15), Vector3R(0.0, 0.0, -1.2),
-                                       R"({"Boundary_conditions":[{"electron_reflection":{"face":"ZMIN","radius":2,"energy_threshold":2000}}]})",
-                                       "reflected drift");
-                               });
-               check::scenario("Absorbed particle deposits up to the open wall",
-                               [] {
-                                   drift_matches_reference(
-                                       Vector3R(4.05, 2.0, 1.5), Vector3R(1.0, 0.0, 0.0),
-                                       R"({"Boundary_conditions":[{"open":[{"face":"XMAX"}]}]})", "absorbed drift");
-                               });
-               check::scenario("Segment entering the upper ghost band is clipped like the reference",
-                               [] {
-                                   drift_matches_reference(Vector3R(4.15, 2.0, 1.5), Vector3R(0.5, 0.0, 0.0), "{}",
-                                                           "ghost-band drift");
-                               });
-               check::scenario("Boris push and drift match the production deposit",
-                               [] { push_matches_production(Vector3R(1.9, 2.3, 1.6), Vector3R(0.3, -0.25, 0.2)); });
-           });
+        check::scenario("Interior drift deposits the reference path current", [] {
+            drift_matches_reference(Vector3R(1.8, 2.4, 1.5), Vector3R(0.4, -0.3, 0.35), "{}", "interior drift");
+        });
+        check::scenario("Cell-crossing drift deposits the reference path current", [] {
+            drift_matches_reference(Vector3R(2.05, 2.6, 1.75), Vector3R(1.1, -0.9, 0.8), "{}", "oblique drift");
+        });
+        check::scenario("Displacement beyond the four-node envelope rebases like the reference", [] {
+            drift_matches_reference(Vector3R(1.5, 2.4, 1.5), Vector3R(4.0, -1.0, 0.5), "{}", "rebased drift");
+        });
+        check::scenario("Reflected electron deposits both path legs", [] {
+            drift_matches_reference(
+                Vector3R(2.1, 2.75, 0.15), Vector3R(0.0, 0.0, -1.2),
+                R"({"Boundary_conditions":[{"electron_reflection":{"face":"ZMIN","radius":2,"energy_threshold":2000}}]})",
+                "reflected drift");
+        });
+        check::scenario("Absorbed particle deposits up to the open wall", [] {
+            drift_matches_reference(Vector3R(4.05, 2.0, 1.5), Vector3R(1.0, 0.0, 0.0),
+                                    R"({"Boundary_conditions":[{"open":[{"face":"XMAX"}]}]})", "absorbed drift");
+        });
+        check::scenario("Segment entering the upper ghost band is clipped like the reference", [] {
+            drift_matches_reference(Vector3R(4.15, 2.0, 1.5), Vector3R(0.5, 0.0, 0.0), "{}", "ghost-band drift");
+        });
+        check::scenario("Boris push and drift match the production deposit",
+                        [] { push_matches_production(Vector3R(1.9, 2.3, 1.6), Vector3R(0.3, -0.25, 0.2)); });
+    });
 }

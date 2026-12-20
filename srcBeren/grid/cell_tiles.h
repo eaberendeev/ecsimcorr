@@ -26,26 +26,31 @@ class CellTiles {
 
     CellTiles(const Vector3I& storage_cells, const Vector3I& interior_cells, int width, int threads) {
         assert(width >= 2 && "same-color tiles must be two cells apart");
-        for (int a = 0; a < 2; ++a) starts_[a] = axis_tiles(storage_cells[a], interior_cells[a], width);
+        for (int a = 0; a < 2; ++a) {
+            starts_[a] = axis_tiles(storage_cells[a], interior_cells[a], width);
+        }
         // z tiles alternate colors too, so a z tile count of 2m multiplies the
         // tiles of one color by m.
         const int xy_tiles_of_color = std::ssize(starts_[0]) / 2 * (std::ssize(starts_[1]) / 2);
         const int wanted = min_tiles_per_thread * threads;
         const int z_pairs = (wanted + xy_tiles_of_color - 1) / xy_tiles_of_color;
-        if (z_pairs <= 1)
+        if (z_pairs <= 1) {
             starts_[2] = {0, storage_cells.z()};
-        else
+        } else {
             starts_[2] =
                 axis_tiles(storage_cells.z(), interior_cells.z(), std::max(width, interior_cells.z() / (2 * z_pairs)));
+        }
 
         const Vector3I tiles(std::ssize(starts_[0]) - 1, std::ssize(starts_[1]) - 1, std::ssize(starts_[2]) - 1);
-        for (int tx = 0; tx < tiles.x(); ++tx)
-            for (int ty = 0; ty < tiles.y(); ++ty)
+        for (int tx = 0; tx < tiles.x(); ++tx) {
+            for (int ty = 0; ty < tiles.y(); ++ty) {
                 for (int tz = 0; tz < tiles.z(); ++tz) {
                     const int color =
                         (tile_color(tx, tiles.x()) * 3 + tile_color(ty, tiles.y())) * 3 + tile_color(tz, tiles.z());
                     colors_[color].emplace_back(tx, ty, tz);
                 }
+            }
+        }
     }
 
     // Tiles by color, three colors per axis.
@@ -55,9 +60,13 @@ class CellTiles {
 
     template <typename Visit>
     void for_each_cell(const Vector3I& tile, const Visit& visit) const {
-        for (int x = starts_[0][tile.x()]; x < starts_[0][tile.x() + 1]; ++x)
-            for (int y = starts_[1][tile.y()]; y < starts_[1][tile.y() + 1]; ++y)
-                for (int z = starts_[2][tile.z()]; z < starts_[2][tile.z() + 1]; ++z) visit(Vector3I(x, y, z));
+        for (int x = starts_[0][tile.x()]; x < starts_[0][tile.x() + 1]; ++x) {
+            for (int y = starts_[1][tile.y()]; y < starts_[1][tile.y() + 1]; ++y) {
+                for (int z = starts_[2][tile.z()]; z < starts_[2][tile.z() + 1]; ++z) {
+                    visit(Vector3I(x, y, z));
+                }
+            }
+        }
     }
 
    private:
@@ -66,7 +75,9 @@ class CellTiles {
         const int tiles = std::max(1, interior_cells / width);
         std::vector<int> starts(tiles + 1);
         starts[0] = 0;
-        for (int t = 1; t < tiles; ++t) starts[t] = GHOST_CELLS + width * t;
+        for (int t = 1; t < tiles; ++t) {
+            starts[t] = GHOST_CELLS + width * t;
+        }
         starts[tiles] = storage_cells;
         return starts;
     }

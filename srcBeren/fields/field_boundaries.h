@@ -21,8 +21,9 @@ struct ElectricDirichletEntry {
 // free equations retain A_fb*E_b; RHS needs no second elimination of that term.
 inline void impose_dirichlet_rows(Operator& mat, const std::vector<ElectricDirichletEntry>& entries) {
     RECORD_TIMER;
-    if (entries.empty())
+    if (entries.empty()) {
         return;
+    }
     mat.makeCompressed();
     double* values = mat.valuePtr();
     const int* outer = mat.outerIndexPtr();
@@ -31,7 +32,9 @@ inline void impose_dirichlet_rows(Operator& mat, const std::vector<ElectricDiric
     // Give each distinct row to one thread, keeping free columns intact.
     std::vector<int> rows;
     rows.reserve(entries.size());
-    for (const ElectricDirichletEntry& entry : entries) rows.push_back(entry.row);
+    for (const ElectricDirichletEntry& entry : entries) {
+        rows.push_back(entry.row);
+    }
     std::sort(rows.begin(), rows.end());
     rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
     int missingDiagonal = mat.rows();
@@ -44,11 +47,13 @@ inline void impose_dirichlet_rows(Operator& mat, const std::vector<ElectricDiric
             values[j] = diagonal ? 1.0 : 0.0;
             hasDiag |= diagonal;
         }
-        if (!hasDiag)
+        if (!hasDiag) {
             missingDiagonal = std::min(missingDiagonal, row);
+        }
     }
-    if (missingDiagonal != mat.rows())
+    if (missingDiagonal != mat.rows()) {
         throw std::runtime_error("Dirichlet row has no diagonal entry: " + std::to_string(missingDiagonal));
+    }
 }
 
 inline void impose_dirichlet_rhs(Field3d& rhs, const std::vector<ElectricDirichletEntry>& entries,
@@ -133,6 +138,30 @@ class FieldBoundaryConditions {
         return periodic_[axis];
     }
 
+    // Copy from physical owners only. Never write an owner while another thread reads it.
+    void copy_periodic_nodes(Field3d& field, const Domain& domain) const {
+        RECORD_TIMER;
+        if (!is_periodic(0) && !is_periodic(1) && !is_periodic(2)) {
+            return;
+        }
+        const Vector3I size = domain.size();
+#pragma omp parallel for collapse(3)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    const int x = domain.node_owner(i, 0, is_periodic(0));
+                    const int y = domain.node_owner(j, 1, is_periodic(1));
+                    const int z = domain.node_owner(k, 2, is_periodic(2));
+                    if (i != x || j != y || k != z) {
+                        for (int d = 0; d < field.nd(); ++d) {
+                            field(i, j, k, d) = field(x, y, z, d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // One physical periodic copy: raw [g,g+N), excluding halos and the
     // duplicate endpoint at logical N. Nonperiodic axes retain stored nodes.
     IndexRange active_range(const Grid& grid) const {
@@ -160,32 +189,38 @@ class FieldBoundaryConditions {
         const Vector3R& box_min = domain.geom.box_min;
         const Vector3R& box_max = domain.geom.box_max;
         for (int axis = 0; axis < 3; ++axis) {
-            if (!periodic_[axis])
+            if (!periodic_[axis]) {
                 continue;
+            }
             const double length = box_max[axis] - box_min[axis];
             res[axis] = box_min[axis] + std::fmod(res[axis] - box_min[axis], length);
-            if (res[axis] < box_min[axis])
+            if (res[axis] < box_min[axis]) {
                 res[axis] += length;
+            }
             // A coordinate just below box_min rounds up to the excluded box_max.
-            if (res[axis] >= box_max[axis])
+            if (res[axis] >= box_max[axis]) {
                 res[axis] = box_min[axis];
+            }
         }
         return res;
     }
 
     int wrap_index(int idx, int axis, const Domain& domain) const {
-        if (!periodic_[axis])
+        if (!periodic_[axis]) {
             return idx;
+        }
 
         const Vector3I& size = domain.grid.size();
         // A nearest-neighbor Yee stencil can leave storage by one node.
         // Translate that neighbor by one physical period N=size-2*g-1;
         // stored halo aliases themselves keep their raw indices.
         int all_cells = size[axis] - 1;
-        if (idx < 0)
+        if (idx < 0) {
             return all_cells - 2 * GHOST_CELLS + idx;
-        if (idx > size[axis] - 1)
+        }
+        if (idx > size[axis] - 1) {
             return idx - all_cells + 2 * GHOST_CELLS;
+        }
         return idx;
     }
 

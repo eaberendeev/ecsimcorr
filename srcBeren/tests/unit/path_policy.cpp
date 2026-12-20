@@ -82,6 +82,15 @@ void test_handler_periodic() {
     check::require(!policy.clips(Face::XMIN), "periodic X: does not clip XMIN");
     check::require(!policy.clips(Face::XMAX), "periodic X: does not clip XMAX");
     check::require(!policy.active(), "periodic only: inactive");
+
+    bool rejected = false;
+    try {
+        handler = boundary_conditions_from_config(
+            bc_json(R"([{"periodic": {"face": "XMIN"}}, {"open": [{"face": "XMAX"}]}])"), domain);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    check::require(rejected, "periodic and open boundaries on the same axis must be rejected");
 }
 
 void test_handler_reload() {

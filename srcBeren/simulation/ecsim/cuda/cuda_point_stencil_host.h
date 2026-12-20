@@ -13,11 +13,12 @@ inline PointStencil point_stencil(const Vector3R& coord, const Domain& domain) {
     const Stencil3D<2> sh = make_linear_stencil_at(local, shifted_origin, Vector3R::Constant(0.5));
     const Vector3I cell = to_storage_index(origin);
     PointStencil result{{}, domain.vind(cell.x(), cell.y(), cell.z(), 0), shifted_origin - origin};
-    for (int axis = 0; axis < 3; ++axis)
+    for (int axis = 0; axis < 3; ++axis) {
         for (int node = 0; node < 2; ++node) {
             result.weights[0][axis][node] = no(node, static_cast<Axis>(axis));
             result.weights[1][axis][node] = sh(node, static_cast<Axis>(axis));
         }
+    }
     return result;
 }
 

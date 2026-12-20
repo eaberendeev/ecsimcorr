@@ -40,15 +40,8 @@ class ParticlesArray {
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
     void update_cells(const Domain& domain);
 
-    // A particle that left its bucket and the flat index of the bucket it goes to.
-    struct Move {
-        Particle particle;
-        int cell;
-    };
-
-    // Appends every move to its bucket; moves of different lists may go to one bucket,
-    // so the order inside a bucket depends on the thread schedule.
-    void insert_moves(const std::vector<std::vector<Move>>& moves);
+    // Several threads may append to the same destination cell.
+    void insert_particles(const std::vector<std::vector<Particle>>& particles);
 
     const std::string& name() const noexcept {
         return parameters_.name;
@@ -140,7 +133,9 @@ class ParticlesArray {
     int64_t get_total_num_of_particles() const {
         int64_t count = 0;
 #pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : count)
-        for (int cell = 0; cell < size(); ++cell) count += std::ssize(cells_(cell));
+        for (int cell = 0; cell < size(); ++cell) {
+            count += std::ssize(cells_(cell));
+        }
         return count;
     }
 

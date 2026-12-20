@@ -93,6 +93,7 @@ class ElectronReflectionCondition : public OpenBoundaryCondition {
     double reflection_radius() const {
         return radius_;
     }
+
     double reflection_energy_threshold() const {
         return energy_threshold_;
     }
@@ -144,15 +145,17 @@ class Er0Condition : public OpenBoundaryCondition {
 
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override {
         OpenBoundaryCondition::apply_to_fields(field, field_type, domain);
-        if (field_type == FieldType::ELECTRIC)
+        if (field_type == FieldType::ELECTRIC) {
             init_electric_field(field, domain);
+        }
     }
 
     void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
 
     void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& entries, const Domain& domain) const override {
-        if (mode_ != Er0Mode::Solve)
+        if (mode_ != Er0Mode::Solve) {
             return;
+        }
         collect_entries(entries, domain);
     }
 
@@ -189,7 +192,17 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
                 particle_conditions_.push_back(particle);
                 faces.clear();
                 particle->collect_removing_faces(faces);
-                for (Face face : faces) pathPolicy_.enable(face);
+                for (Face face : faces) {
+                    pathPolicy_.enable(face);
+                }
+            }
+        }
+
+        constexpr Face low[] = {Face::XMIN, Face::YMIN, Face::ZMIN};
+        constexpr Face high[] = {Face::XMAX, Face::YMAX, Face::ZMAX};
+        for (int axis = 0; axis < 3; ++axis) {
+            if (periodic[axis] && (pathPolicy_.clips(low[axis]) || pathPolicy_.clips(high[axis]))) {
+                throw std::invalid_argument("cannot combine periodic and open boundaries on one axis");
             }
         }
     }
@@ -230,6 +243,7 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
     const std::unordered_map<std::string, std::vector<EmittedParticle>>& pending_secondaries() const {
         return emitter.other_species_particles();
     }
+
    private:
     // Pointees belong to conditions_; moving the handler preserves their addresses.
     std::vector<ParticleBoundaryCondition*> particle_conditions_;

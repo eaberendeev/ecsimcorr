@@ -37,8 +37,9 @@ void environment_options() {
     unsetenv(name);
     check::require(envOptions::getenvParsed<bool>(name, true), "unset boolean uses default");
     check::equal(envOptions::getenvParsed<int>(name, 17), 17, "unset integer uses default");
-    if (was_set)
+    if (was_set) {
         setenv(name, saved.c_str(), 1);
+    }
 }
 
 int main() {

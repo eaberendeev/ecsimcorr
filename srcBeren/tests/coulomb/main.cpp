@@ -35,24 +35,28 @@ struct Stats {
 Stats compute_stats(ParticlesArray& sp) {
     Vector3R mean_velocity(0.0, 0.0, 0.0);
     size_t count = 0;
-    for (int cell = 0; cell < sp.size(); ++cell)
+    for (int cell = 0; cell < sp.size(); ++cell) {
         for (const Particle& particle : sp(cell)) {
             mean_velocity += particle.velocity;
             ++count;
         }
-    if (count == 0)
+    }
+    if (count == 0) {
         return {0, 0, 0, 0};
+    }
     mean_velocity /= static_cast<double>(count);
 
     Vector3R thermal_second_moment(0.0, 0.0, 0.0);
     double kinetic_second_moment = 0;
-    for (int cell = 0; cell < sp.size(); ++cell)
+    for (int cell = 0; cell < sp.size(); ++cell) {
         for (const Particle& particle : sp(cell)) {
             const Vector3R thermal_velocity = particle.velocity - mean_velocity;
-            for (int axis = 0; axis < 3; ++axis)
+            for (int axis = 0; axis < 3; ++axis) {
                 thermal_second_moment[axis] += thermal_velocity[axis] * thermal_velocity[axis];
+            }
             kinetic_second_moment += particle.velocity.squaredNorm();
         }
+    }
     const double mass = sp.mass();
     const double parallel = mass * thermal_second_moment.x() / count;
     const double perpendicular = 0.5 * mass * (thermal_second_moment.y() + thermal_second_moment.z()) / count;
@@ -154,8 +158,9 @@ void run_test_isotropization(const std::string& test_name, double charge, double
 
     std::string fname = test_name + ".csv";
     std::ofstream out(fname);
-    if (!out)
+    if (!out) {
         throw std::runtime_error("Cannot write relaxation data: " + fname);
+    }
     out << std::setprecision(17);
     out << "step,time,T_par,T_perp,T_total,Etotal,Etotal_rel_err\n";
     out << "0,0," << s0.T_par << "," << s0.T_perp << "," << s0.T_total << "," << s0.Etotal << ",0\n";
@@ -234,8 +239,9 @@ void run_test_equilibration(const std::string& test_name, double charge1, double
 
     std::string fname = test_name + ".csv";
     std::ofstream out(fname);
-    if (!out)
+    if (!out) {
         throw std::runtime_error("Cannot write relaxation data: " + fname);
+    }
     out << std::setprecision(17);
     out << "step,time,T1,T2,Etotal,Etotal_rel_err\n";
     out << "0,0," << s0_1.T_total << "," << s0_2.T_total << "," << E0 << ",0\n";

@@ -18,14 +18,23 @@ bool has_planes(const SliceIndices& planes) {
 double sample_density(const Field3d& field, const Vector3R& point, const Domain& domain) {
     const Stencil3D<2> stencil = make_point_stencil<ShapeType::Linear>(domain.to_cell_coordinates(point));
     const Vector3I origin = to_storage_index(stencil.origin);
-    const int i = origin.x(), j = origin.y(), k = origin.z();
-    const double x0 = stencil(0, Axis::X), x1 = stencil(1, Axis::X);
-    const double y0 = stencil(0, Axis::Y), y1 = stencil(1, Axis::Y);
-    const double z0 = stencil(0, Axis::Z), z1 = stencil(1, Axis::Z);
-    const double w000 = x0 * y0 * z0, w001 = x0 * y0 * z1;
-    const double w010 = x0 * y1 * z0, w011 = x0 * y1 * z1;
-    const double w100 = x1 * y0 * z0, w101 = x1 * y0 * z1;
-    const double w110 = x1 * y1 * z0, w111 = x1 * y1 * z1;
+    const int i = origin.x();
+    const int j = origin.y();
+    const int k = origin.z();
+    const double x0 = stencil(0, Axis::X);
+    const double x1 = stencil(1, Axis::X);
+    const double y0 = stencil(0, Axis::Y);
+    const double y1 = stencil(1, Axis::Y);
+    const double z0 = stencil(0, Axis::Z);
+    const double z1 = stencil(1, Axis::Z);
+    const double w000 = x0 * y0 * z0;
+    const double w001 = x0 * y0 * z1;
+    const double w010 = x0 * y1 * z0;
+    const double w011 = x0 * y1 * z1;
+    const double w100 = x1 * y0 * z0;
+    const double w101 = x1 * y0 * z1;
+    const double w110 = x1 * y1 * z0;
+    const double w111 = x1 * y1 * z1;
     return w000 * field(i, j, k, 0) + w001 * field(i, j, k + 1, 0) + w010 * field(i, j + 1, k, 0) +
            w011 * field(i, j + 1, k + 1, 0) + w100 * field(i + 1, j, k, 0) + w101 * field(i + 1, j, k + 1, 0) +
            w110 * field(i + 1, j + 1, k, 0) + w111 * field(i + 1, j + 1, k + 1, 0);
@@ -50,12 +59,12 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
         const bool normal_periodic = boundaries.is_periodic(axis);
         const bool periodic1 = boundaries.is_periodic(across1);
         const bool periodic2 = boundaries.is_periodic(across2);
-        const int owner = normal_periodic ? domain.grid.periodic_node_owner(position, axis) : position;
+        const int owner = domain.node_owner(position, axis, normal_periodic);
         const int period = normal_periodic ? domain.num_cells(axis) : layers[axis];
         for (int raw_node = owner % period; raw_node < layers[axis]; raw_node += period) {
             for (int layer = std::max(0, raw_node - 1); layer <= raw_node; ++layer) {
 #pragma omp parallel for collapse(2) schedule(dynamic, 64)
-                for (int a = 0; a < layers[across1]; ++a)
+                for (int a = 0; a < layers[across1]; ++a) {
                     for (int b = 0; b < layers[across2]; ++b) {
                         Vector3I cell;
                         cell[axis] = layer;
@@ -67,63 +76,69 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
                             const Vector3I start = to_storage_index(stencil.origin);
                             assert(start[axis] == layer);
                             const double normal = stencil(raw_node - start[axis], static_cast<Axis>(axis));
-                            if (normal == 0)
+                            if (normal == 0) {
                                 continue;
+                            }
                             const Vector3R v =
                                 coupling::cylindrical_velocity(particle.coord, particle.velocity, center);
                             const std::array<double, 6> moment{v.x() * v.x(), v.y() * v.y(), v.z() * v.z(),
                                                                v.x() * v.y(), v.x() * v.z(), v.z() * v.y()};
-                            for (int n1 = 0; n1 < 2; ++n1)
+                            for (int n1 = 0; n1 < 2; ++n1) {
                                 for (int n2 = 0; n2 < 2; ++n2) {
                                     const double w = weight * normal * stencil(n1, static_cast<Axis>(across1)) *
                                                      stencil(n2, static_cast<Axis>(across2));
-                                    if (w == 0)
+                                    if (w == 0) {
                                         continue;
+                                    }
                                     Vector3I node;
                                     node[axis] = 0;
-                                    node[across1] = start[across1] + n1;
-                                    node[across2] = start[across2] + n2;
-                                    if (periodic1)
-                                        node[across1] = domain.grid.periodic_node_owner(node[across1], across1);
-                                    if (periodic2)
-                                        node[across2] = domain.grid.periodic_node_owner(node[across2], across2);
+                                    node[across1] = domain.node_owner(start[across1] + n1, across1, periodic1);
+                                    node[across2] = domain.node_owner(start[across2] + n2, across2, periodic2);
                                     for (int c = 0; c < 6; ++c) {
 #pragma omp atomic update
                                         result[c][plane].values(node.x(), node.y(), node.z(), 0) += w * moment[c];
                                     }
                                 }
+                            }
                         }
                     }
+                }
             }
         }
         // Copy folded transverse owners to their stored images within the slice.
-        for (int a = 0; a < layers[across1]; ++a)
+        for (int a = 0; a < layers[across1]; ++a) {
             for (int b = 0; b < layers[across2]; ++b) {
-                const int x = periodic1 ? domain.grid.periodic_node_owner(a, across1) : a;
-                const int y = periodic2 ? domain.grid.periodic_node_owner(b, across2) : b;
-                if (a == x && b == y)
+                const int x = domain.node_owner(a, across1, periodic1);
+                const int y = domain.node_owner(b, across2, periodic2);
+                if (a == x && b == y) {
                     continue;
-                Vector3I node(0, 0, 0), source(0, 0, 0);
+                }
+                Vector3I node(0, 0, 0);
+                Vector3I source(0, 0, 0);
                 node[across1] = a;
                 node[across2] = b;
                 source[across1] = x;
                 source[across2] = y;
-                for (FieldSlices& component : result)
+                for (FieldSlices& component : result) {
                     component[plane].values(node.x(), node.y(), node.z(), 0) =
                         component[plane].values(source.x(), source.y(), source.z(), 0);
+                }
             }
+        }
     }
 }
 }   // namespace
 
 void DiagnosticMeasurements::require_requests_open() const {
-    if (ready_)
+    if (ready_) {
         throw std::logic_error("Diagnostic measurement requests must precede calculate()");
+    }
 }
 
 void DiagnosticMeasurements::require_ready() const {
-    if (!ready_)
+    if (!ready_) {
         throw std::logic_error("Diagnostic measurements must be calculated before writing");
+    }
 }
 
 void DiagnosticMeasurements::request_second_moment(const std::string& name, const SliceIndices& planes) {
@@ -149,17 +164,22 @@ void DiagnosticMeasurements::request_density(const std::string& name, const Slic
 void DiagnosticMeasurements::request_total(TotalGridQuantity quantity, const SliceIndices& planes) {
     require_requests_open();
     include_slice_indices(total_requests_[static_cast<size_t>(quantity)], planes);
-    if (quantity == TotalGridQuantity::ChargeDensity && has_planes(planes))
-        for (const auto& [name, species] : sources_.species)
-            if (!species->is_neutral())
+    if (quantity == TotalGridQuantity::ChargeDensity && has_planes(planes)) {
+        for (const auto& [name, species] : sources_.species) {
+            if (!species->is_neutral()) {
                 request_density(name);
+            }
+        }
+    }
 }
 
 void DiagnosticMeasurements::request_probe(const Vector3R& point, const std::vector<std::string>& names) {
     require_requests_open();
     auto& requested = probe_requests_[{point.x(), point.y(), point.z()}];
     requested.insert(names.begin(), names.end());
-    for (const auto& name : names) request_density(name);
+    for (const auto& name : names) {
+        request_density(name);
+    }
 }
 
 void DiagnosticMeasurements::request_particle_snapshot() {
@@ -168,16 +188,18 @@ void DiagnosticMeasurements::request_particle_snapshot() {
 }
 
 bool DiagnosticMeasurements::requires_particle_snapshot() const {
-    if (sources_.device_moments != nullptr)
+    if (sources_.device_moments != nullptr) {
         return snapshot_requested_;
+    }
     return snapshot_requested_ || !density_requests_.empty() || !density_plane_requests_.empty() ||
            !spectrum_requests_.empty() || !moment_requests_.empty();
 }
 
 const Field3d& DiagnosticMeasurements::device_density(const std::string& name) {
     const std::map<std::string, Field3d>::const_iterator found = densities_.find(name);
-    if (found != densities_.end())
+    if (found != densities_.end()) {
         return found->second;
+    }
     Field3d density(sources_.domain.size(), 1);
     sources_.device_moments->density(name, density);
     sources_.boundaries.apply_to_fields(density, FieldType::DENSITY, sources_.domain);
@@ -186,32 +208,39 @@ const Field3d& DiagnosticMeasurements::device_density(const std::string& name) {
 
 void DiagnosticMeasurements::calculate() {
     RECORD_TIMER;
-    if (ready_)
+    if (ready_) {
         return;
+    }
     const bool device = sources_.device_moments != nullptr;
-    for (const auto& name : density_requests_)
-        if (device)
+    for (const auto& name : density_requests_) {
+        if (device) {
             device_density(name);
-        else
-            densities_.emplace(name, measure_density(*sources_.species.at(name), sources_.domain,
-                                                     sources_.boundaries, sources_.density_shape));
+        } else {
+            densities_.emplace(name, measure_density(*sources_.species.at(name), sources_.domain, sources_.boundaries,
+                                                     sources_.density_shape));
+        }
+    }
     for (const std::pair<const std::string, SliceIndices>& request : density_plane_requests_) {
         const std::string& name = request.first;
         FieldSlices& slices = density_slices_[name];
         slices = make_field_slices(sources_.domain.size(), 1, request.second);
-        if (densities_.contains(name) || device)
+        if (densities_.contains(name) || device) {
             add_field_to_slices(slices, device ? device_density(name) : densities_.at(name));
-        else
+        } else {
             add_field_to_slices(
                 slices, measure_density_on_planes(*sources_.species.at(name), sources_.domain, sources_.boundaries,
                                                   sources_.density_shape, request.second));
+        }
     }
     for (const auto& [name, planes] : moment_requests_) {
         const ParticlesArray& species = *sources_.species.at(name);
         std::array<FieldSlices, 6>& result = moments_[name];
-        if (species.is_neutral() || !has_planes(planes))
+        if (species.is_neutral() || !has_planes(planes)) {
             continue;
-        for (FieldSlices& component : result) component = make_field_slices(sources_.domain.size(), 1, planes);
+        }
+        for (FieldSlices& component : result) {
+            component = make_field_slices(sources_.domain.size(), 1, planes);
+        }
         if (!device) {
             deposit_second_moments_on_planes(species, sources_.boundaries, result);
             continue;
@@ -219,23 +248,28 @@ void DiagnosticMeasurements::calculate() {
         Field3d moments(sources_.domain.size(), 6), component(sources_.domain.size(), 1);
         sources_.device_moments->second_moments(name, planes, moments);
         for (int c = 0; c < 6; ++c) {
-            for (int i = 0; i < component.capacity(); ++i) component[i] = moments[6 * i + c];
+            for (int i = 0; i < component.capacity(); ++i) {
+                component[i] = moments[6 * i + c];
+            }
             add_field_to_slices(result[c], component);
         }
     }
-    for (const auto& name : spectrum_requests_)
+    for (const auto& name : spectrum_requests_) {
         spectra_.emplace(name, device ? sources_.device_moments->spectrum(name)
                                       : sources_.species.at(name)->calculate_energy_spectrum());
+    }
     for (size_t index = 0; index < total_requests_.size(); ++index) {
-        if (!has_planes(total_requests_[index]))
+        if (!has_planes(total_requests_[index])) {
             continue;
+        }
         const bool charge = index == static_cast<size_t>(TotalGridQuantity::ChargeDensity);
         FieldSlices& result = totals_[index];
         result = make_field_slices(sources_.domain.size(), charge ? 1 : 3, total_requests_[index]);
         for (const auto& kv : sources_.species) {
             const ParticlesArray& species = *kv.second;
-            if (!species.is_neutral())
+            if (!species.is_neutral()) {
                 add_field_to_slices(result, charge ? densities_.at(kv.first) : species.currentOnGrid);
+            }
         }
     }
     if (!probe_requests_.empty()) {
@@ -255,8 +289,9 @@ void DiagnosticMeasurements::calculate() {
         const Vector3R external_b = interpolateB(sources_.external_magnetic, no, sh);
         ProbeSample& result = probes_[position];
         result.fields = {en + external_e, bn + external_b, en, bn, external_e, external_b};
-        for (const auto& name : names)
+        for (const auto& name : names) {
             result.densities.emplace(name, sample_density(densities_.at(name), point, sources_.domain));
+        }
     }
     ready_ = true;
 }
@@ -296,9 +331,14 @@ void write_diagnostics(int timestep, const Diagnostics& values, DiagnosticSource
                        const std::function<void()>& synchronize_particles) {
     RECORD_TIMER;
     DiagnosticMeasurements measured(sources);
-    for (const auto& output : outputs) output->request_measurements(timestep, measured);
-    if (synchronize_particles && measured.requires_particle_snapshot())
+    for (const auto& output : outputs) {
+        output->request_measurements(timestep, measured);
+    }
+    if (synchronize_particles && measured.requires_particle_snapshot()) {
         synchronize_particles();
+    }
     measured.calculate();
-    for (const auto& output : outputs) output->output(timestep, values, measured);
+    for (const auto& output : outputs) {
+        output->output(timestep, values, measured);
+    }
 }

@@ -3,12 +3,12 @@
 #include <memory>
 #include <vector>
 
-#include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
 #include "coupling/esirkepov.h"
 #include "coupling/gather.h"
 #include "cuda_trajectory_kernel.h"
 #include "particles/boris_pusher.h"
 #include "particles/particle_array.h"
+#include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
 
 namespace ecsim_cuda {
 namespace {
@@ -20,11 +20,12 @@ class CollectSegment {
     void operator()(const Stencil3D<trajectory_nodes>& start, const Stencil3D<trajectory_nodes>& end, bool) const {
         CurrentSegment segment;
         segment.storage_origin = to_storage_index(start.origin);
-        for (int axis = 0; axis < 3; ++axis)
+        for (int axis = 0; axis < 3; ++axis) {
             for (int node = 0; node < trajectory_nodes; ++node) {
                 segment.start[axis][node] = start(node, static_cast<Axis>(axis));
                 segment.end[axis][node] = end(node, static_cast<Axis>(axis));
             }
+        }
         segments_.push_back(segment);
     }
 
@@ -63,14 +64,18 @@ double advance(ParticlesArray& species, const Field3d* electric, const Field3d* 
         std::size_t particles = 0;
         while (next < species.size() && std::ssize(cells) < cells_per_batch && particles < particles_per_batch) {
             const int cell = next++;
-            if (species(cell).empty())
+            if (species(cell).empty()) {
                 continue;
+            }
             cells.push_back(cell);
             particles += species(cell).size();
         }
-        if (cells.empty())
+        if (cells.empty()) {
             continue;
-        for (std::vector<CurrentSegment>& thread_segments : segments) thread_segments.clear();
+        }
+        for (std::vector<CurrentSegment>& thread_segments : segments) {
+            thread_segments.clear();
+        }
 #pragma omp parallel for schedule(dynamic, 16) reduction(+ : predictor_power)
         for (int i = 0; i < std::ssize(cells); ++i) {
             const CollectSegment collect(segments[omp_get_thread_num()]);
@@ -105,12 +110,14 @@ double advance(ParticlesArray& species, const Field3d* electric, const Field3d* 
         // One upload and one launch per batch: a per-thread transfer would
         // synchronize the device once per OpenMP thread.
         batch_segments.clear();
-        for (const std::vector<CurrentSegment>& thread_segments : segments)
+        for (const std::vector<CurrentSegment>& thread_segments : segments) {
             batch_segments.insert(batch_segments.end(), thread_segments.begin(), thread_segments.end());
+        }
         device_current->add(batch_segments.data(), batch_segments.size());
     }
-    if (device_current)
+    if (device_current) {
         device_current->download(current.data().data());
+    }
     return predictor_power;
 }
 }   // namespace

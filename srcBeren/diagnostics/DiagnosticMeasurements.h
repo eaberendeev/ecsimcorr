@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -37,6 +38,7 @@ struct DiagnosticSources {
     const BoundaryConditionHandler& boundaries;
     ShapeType density_shape = SHAPE;
     const DeviceParticleMoments* device_moments = nullptr;
+    std::optional<double> pending_dt = std::nullopt;
 };
 
 enum class TotalGridQuantity { ChargeDensity, Current };
@@ -53,6 +55,10 @@ struct ProbeSample {
 class DiagnosticMeasurements {
    public:
     explicit DiagnosticMeasurements(DiagnosticSources sources) : sources_(sources) {
+    }
+
+    std::optional<double> pending_dt() const {
+        return sources_.pending_dt;
     }
 
     void request_second_moment(const std::string& species, const SliceIndices& planes);

@@ -22,18 +22,21 @@ class Grid {
         int64_t node_count = 1;
         for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
             if (!std::isfinite(cell_size[axis]) || cell_size[axis] <= 0 || num_cells[axis] <= 0 ||
-                !std::isfinite(num_cells[axis] * cell_size[axis]))
+                !std::isfinite(num_cells[axis] * cell_size[axis])) {
                 throw std::invalid_argument("Grid: cell sizes and cell counts must be finite and positive");
+            }
             const int64_t extent = int64_t(num_cells[axis]) + 2LL * GHOST_CELLS + 1;
             // Grid strides and scalar/vector storage capacities use int indices.
-            if (extent > std::numeric_limits<int>::max() || node_count > std::numeric_limits<int>::max() / 3 / extent)
+            if (extent > std::numeric_limits<int>::max() || node_count > std::numeric_limits<int>::max() / 3 / extent) {
                 throw std::invalid_argument("Grid: scalar/vector storage exceeds the int index range");
+            }
             storage_size[axis] = static_cast<int>(extent);
             node_count *= extent;
         }
         const double volume = cell_size.x() * cell_size.y() * cell_size.z();
-        if (!std::isfinite(volume) || volume <= 0)
+        if (!std::isfinite(volume) || volume <= 0) {
             throw std::invalid_argument("Grid: cell volume must be finite and positive");
+        }
         cell_size_ = cell_size;
         num_cells_ = num_cells;
         size_ = storage_size;
@@ -118,12 +121,17 @@ class Grid {
         return size_.x() * size_.y() * size_.z();
     }
 
+    int node_owner(int index, int axis, bool periodic) const {
+        return periodic ? periodic_node_owner(index, axis) : index;
+    }
+
     // Unique physical owner of a periodic storage index (including ghost nodes).
     int periodic_node_owner(int index, int axis) const {
         const int node = index - GHOST_CELLS;
         const int n = num_cells_[axis];
-        if (node >= 0 && node < n)
+        if (node >= 0 && node < n) {
             return index;
+        }
         const int wrapped = node % n;
         return (wrapped < 0 ? wrapped + n : wrapped) + GHOST_CELLS;
     }
@@ -145,9 +153,11 @@ class Grid {
     }
 
     bool contains_cell_index(const Vector3I& storage) const {
-        for (int axis = 0; axis < 3; ++axis)
-            if (storage[axis] < 0 || storage[axis] >= size_[axis])
+        for (int axis = 0; axis < 3; ++axis) {
+            if (storage[axis] < 0 || storage[axis] >= size_[axis]) {
                 return false;
+            }
+        }
         return true;
     }
 

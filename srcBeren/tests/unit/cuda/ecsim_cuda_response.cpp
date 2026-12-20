@@ -21,8 +21,8 @@
 #include "nlohmann/json.hpp"
 #include "simulation/boundary_conditions.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
-#include "simulation/ecsim/field_system.h"
 #include "simulation/ecsim/cuda/cuda_response.h"
+#include "simulation/ecsim/field_system.h"
 #include "simulation/ecsim/response/response.h"
 #include "tests/unit/test_support.h"
 
@@ -31,8 +31,9 @@ constexpr double dt = 0.3;
 
 bool environment_flag(const char* name) {
     const char* value = std::getenv(name);
-    if (value == nullptr)
+    if (value == nullptr) {
         return false;
+    }
     const std::string text(value);
     return text != "0" && text != "false";
 }
@@ -52,12 +53,15 @@ void build_system(EcsimFieldSystem& system, Field3d& magnetic, const Domain& dom
     const MaxwellStencils stencils = assemble_maxwell_stencils(domain, handler);
     system.init(stencils, domain, dt, handler);
     Array3D<int8_t> all_cells(domain.size());
-    for (int cell = 0; cell < all_cells.capacity(); ++cell) all_cells(cell) = 1;
+    for (int cell = 0; cell < all_cells.capacity(); ++cell) {
+        all_cells(cell) = 1;
+    }
     check::require(system.cover_cells(all_cells), "the full cover must rebuild L");
     magnetic.resize(domain.size(), 3);
     const Vector3R field(-0.2, 0.3, 0.1);
-    for (int i = 0; i < magnetic.capacity(); ++i)
+    for (int i = 0; i < magnetic.capacity(); ++i) {
         magnetic[i] = field[i % 3] + 0.03 * std::cos(0.23 * i) + 0.002 * std::sin(0.11 * i);
+    }
 }
 
 void add_particles(ParticlesArray& species, const Domain& domain) {
@@ -67,13 +71,16 @@ void add_particles(ParticlesArray& species, const Domain& domain) {
     // and the four-wide tensor-core reduction see real work.
     const Vector3I shared(2, 3, 1);
     const double fractions[4] = {0.10, 0.40, 0.70, 0.95};
-    for (int a = 0; a < 4; ++a)
-        for (int b = 0; b < 4; ++b)
-            for (int c = 0; c < 4; ++c)
+    for (int a = 0; a < 4; ++a) {
+        for (int b = 0; b < 4; ++b) {
+            for (int c = 0; c < 4; ++c) {
                 species.add_particle(
                     Particle(Vector3R((shared.x() + fractions[a]) * size.x(), (shared.y() + fractions[b]) * size.y(),
                                       (shared.z() + fractions[c]) * size.z()),
                              Vector3R(0.03 - 0.001 * a, -0.02 + 0.001 * b, 0.04 - 0.002 * c)));
+            }
+        }
+    }
     // A sparse cell and a particle whose coupling box reaches the periodic image.
     species.add_particle(
         Particle(Vector3R(3.4 * size.x(), 2.6 * size.y(), 1.4 * size.z()), Vector3R(-0.01, 0.05, -0.03)));
@@ -91,8 +98,11 @@ void add_particles(ParticlesArray& species, const Domain& domain) {
 
 double response_magnitude(const Operator& matrix) {
     double magnitude = 0.0;
-    for (int row = 0; row < matrix.rows(); ++row)
-        for (Operator::InnerIterator it(matrix, row); it; ++it) magnitude += std::abs(it.value());
+    for (int row = 0; row < matrix.rows(); ++row) {
+        for (Operator::InnerIterator it(matrix, row); it; ++it) {
+            magnitude += std::abs(it.value());
+        }
+    }
     return magnitude;
 }
 

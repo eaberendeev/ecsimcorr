@@ -10,20 +10,22 @@ using ShapeFunction = double (*)(const double&);
 
 BEREN_HOST_DEVICE inline double Shape(const double& dist) {
     double d = fabs(dist);
-    if (d < 1.)
+    if (d < 1.) {
         return (1. - d);
-    else
+    } else {
         return 0.;
+    }
 }
 
 BEREN_HOST_DEVICE inline double Shape2(const double& dist) {
     double d = fabs(dist);
-    if (d <= 0.5)
+    if (d <= 0.5) {
         return (0.75 - d * d);
-    else if (d < 1.5)
+    } else if (d < 1.5) {
         return ((d - 1.5) * (d - 1.5) * 0.5);
-    else
+    } else {
         return 0.;
+    }
 }
 
 // Compile-time dispatch only. Both deposit kernels use a four-node envelope

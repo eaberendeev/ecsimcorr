@@ -21,22 +21,27 @@ inline double segment_work(const Field3d& field, const Stencil3D<4>& from, const
     decompose_esirkepov_current(from, to, scale.x(), scale.y(), scale.z(), integrated);
     const Vector3I origin = to_storage_index(from.origin);
     double result = 0;
-    for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 4; ++j)
-            for (int k = 0; k < 4; ++k)
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            for (int k = 0; k < 4; ++k) {
                 for (int d = 0; d < 3; ++d) {
                     const int x = origin.x() + i, y = origin.y() + j, z = origin.z() + k;
-                    if (field.checkIndex(x, y, z, d))
+                    if (field.checkIndex(x, y, z, d)) {
                         result += integrated(i, j, k, d) * field(x, y, z, d);
+                    }
                 }
+            }
+        }
+    }
     return result;
 }
 
 inline Work measure(const Field3d& field, const Domain& domain, const Vector3R& start, const ParticleCurrentPath& path,
                     const Vector3R& scale) {
     Work result;
-    if (start == path.end && !path.reflected && !path.tail)
+    if (start == path.end && !path.reflected && !path.tail) {
         return result;
+    }
     using Deposit = std::function<void(const Stencil3D<4>&, const Stencil3D<4>&, bool)>;
     const Deposit physical = [&field, &scale, &result](const Stencil3D<4>& from, const Stencil3D<4>& to, bool) {
         result.particle += segment_work(field, from, to, scale);
@@ -66,10 +71,11 @@ inline Particle before_push(const Particle& after, const Vector3R& middle, const
     const Stencil3D<2> no = make_linear_stencil_at(u, origin);
     const Stencil3D<2> sh = make_linear_stencil_at(u, linear_half_shifted_origin(u, origin), Vector3R::Constant(0.5));
     Vector3R e;
-    if constexpr (shape == Shape2)
+    if constexpr (shape == Shape2) {
         e = gather_quadratic_electric(predictor, make_stencil_at<Shape2, 4>(u, deposition_origin(origin)), sh);
-    else
+    } else {
         e = interpolateE(predictor, no, sh);
+    }
     const Vector3R b = interpolateB(magnetic, no, sh);
     Particle first = after;
     borisPusher::update_vEB(first, qm, e, b, -dt);
@@ -85,21 +91,24 @@ inline bool rewind_drift(Particle& first, double half_dt, Vector3R& start, const
     first.coord += wrapped - start;
     start = wrapped;
     const double roundoff = 16 * std::numeric_limits<double>::epsilon() * std::max(1.0, domain.geom.box_max.abs_max());
-    if (domain.contains(start, -roundoff))
+    if (domain.contains(start, -roundoff)) {
         return true;
+    }
 
     // The supported reflection reverses the axial velocity. Reversing the
     // drift then lands in the reflected image of the original starting point.
     const Face face = start.z() < domain.geom.box_min.z() ? Face::ZMIN : Face::ZMAX;
-    if (!policy.clips(face))
+    if (!policy.clips(face)) {
         return false;
+    }
     const Vector3R original = domain.geom.reflect_from_face(face, start);
     Particle outgoing = first;
     outgoing.coord = domain.geom.reflect_from_face(face, first.coord);
     outgoing.velocity.z() = -outgoing.velocity.z();
     if (!domain.contains(original) ||
-        !current_particle_path(original, outgoing, domain, policy, shape_support_radius<shape>()).reflected)
+        !current_particle_path(original, outgoing, domain, policy, shape_support_radius<shape>()).reflected) {
         return false;
+    }
     start = original;
     first = outgoing;
     return true;
