@@ -15,7 +15,7 @@
 #include "util.h"
 
 template <typename VectorType>
-inline void spmv(const Operator& A, const VectorType& v, VectorType& res) {
+inline void spmv(const Operator& A, const VectorType& v, VectorType& res, int chunk = 16 * 1024) {
     RECORD_TIMER_PARAMS(A.nonZeros() * (sizeof(double) + sizeof(A.innerIndexPtr()[0])), timer::MeasureUnit::byte);
     int rows = A.rows();
 
@@ -26,7 +26,7 @@ inline void spmv(const Operator& A, const VectorType& v, VectorType& res) {
 #pragma omp parallel
     {
         timer::commonTimer timerOmp("OMP section");
-#pragma omp for schedule(dynamic, 16 * 1024)
+#pragma omp for schedule(dynamic, chunk)
         for (int i = 0; i < rows; ++i) {
             double sum = 0;
 #pragma omp simd

@@ -1,6 +1,5 @@
 #include <cmath>
 
-#include "fields/block_jacobi.h"
 #include "fields/gmres.h"
 #include "fields/solverSLE.h"
 #include "test_case.h"
@@ -166,7 +165,7 @@ void invalid_preconditioner_and_stopping_parameters_are_rejected() {
     check::require(!limited.info(), "iteration budget exhausted without convergence must fail");
 }
 
-void gmres_and_block_jacobi_solve_skew_and_boundary_systems() {
+void gmres_and_diagonal_scaling_solve_skew_and_boundary_systems() {
     // 1. Uniform 3x3 skew-symmetric Hall-like system (large off-diagonal coupling).
     const int blocks = 12;
     const int n = 3 * blocks;
@@ -194,36 +193,22 @@ void gmres_and_block_jacobi_solve_skew_and_boundary_systems() {
     }
     const Eigen::VectorXd rhs = hall_matrix * expected;
 
-    solvers::BlockJacobi precond;
-    precond.compute(hall_matrix);
     solvers::GmresWorkspace workspace;
-    solvers::GmresOptions options;
-    options.rtol = 1e-12;
-    options.restart = 20;
-    options.max_iterations = 80;
-    options.preconditioner = solvers::RightPreconditioner::Fixed;
-    options.reorthogonalize = true;
-
+    Eigen::DiagonalPreconditioner<double> diagonal(hall_matrix);
     Eigen::VectorXd actual;
-    const solvers::GmresResult res = solvers::solve_gmres(
-        rhs, actual, options,
-        [&hall_matrix](const Eigen::VectorXd& v, Eigen::VectorXd& out) { out.noalias() = hall_matrix * v; },
-        [&precond](const Eigen::VectorXd& v, Eigen::VectorXd& out) { precond.apply(v, out); }, workspace);
+    const solvers::GmresResult res = solvers::solve_gmres(hall_matrix, diagonal, rhs, actual, 1e-12, 80, workspace);
     const double rel = (hall_matrix * actual - rhs).norm() / rhs.norm();
-    check::require(res.ok && res.converged, "preconditioned GMRES must converge on Hall-like matrix");
+    check::require(res.converged, "preconditioned GMRES must converge on Hall-like matrix");
     check::require(rel <= 1e-12, "preconditioned GMRES residual must meet tolerance");
     check::near(res.relative_residual, rel, 1e-13, "reported GMRES residual must match independent residual");
     check::near((actual - expected).norm(), 0.0, 1e-10, "preconditioned GMRES solution must match exact vector");
 
+    const solvers::GmresResult limited = solvers::solve_gmres(hall_matrix, diagonal, rhs, actual, 1e-12, 1, workspace);
+    check::require(!limited.converged && limited.iterations == 1, "GMRES must respect its budget");
+    check::near(limited.relative_residual, (hall_matrix * actual - rhs).norm() / rhs.norm(), 1e-13,
+                "GMRES failure residual");
     // 2. Non-periodic boundary layout with mixed 1x1, 2x2, and 3x3 spatial-node blocks.
-    const std::vector<int> storage_index{
-        3 * 0 + 2,                         // node 0: 1 component (Ez)
-        3 * 1 + 0, 3 * 1 + 1,              // node 1: 2 components (Ex, Ey)
-        3 * 2 + 0, 3 * 2 + 1, 3 * 2 + 2,   // node 2: 3 components
-        3 * 5 + 1,                         // node 5: 1 component (Ey)
-        3 * 6 + 0, 3 * 6 + 2               // node 6: 2 components (Ex, Ez)
-    };
-    const int m = static_cast<int>(storage_index.size());
+    const int m = 9;
     std::vector<Eigen::Triplet<double>> mixed_entries;
     for (int i = 0; i < m; ++i) {
         mixed_entries.emplace_back(i, i, 2.0 + 0.5 * i);
@@ -250,17 +235,15 @@ void gmres_and_block_jacobi_solve_skew_and_boundary_systems() {
     }
     const Eigen::VectorXd mixed_rhs = mixed * mixed_expected;
 
-    precond.compute(mixed, storage_index);
+    diagonal.compute(mixed);
     Eigen::VectorXd mixed_actual;
-    const solvers::GmresResult mixed_res = solvers::solve_gmres(
-        mixed_rhs, mixed_actual, options,
-        [&mixed](const Eigen::VectorXd& v, Eigen::VectorXd& out) { out.noalias() = mixed * v; },
-        [&precond](const Eigen::VectorXd& v, Eigen::VectorXd& out) { precond.apply(v, out); }, workspace);
+    const solvers::GmresResult mixed_res =
+        solvers::solve_gmres(mixed, diagonal, mixed_rhs, mixed_actual, 1e-12, 80, workspace);
     const double mixed_rel = (mixed * mixed_actual - mixed_rhs).norm() / mixed_rhs.norm();
-    check::require(mixed_res.ok && mixed_res.converged && mixed_rel <= 1e-12,
-                   "variable-block BlockJacobi + GMRES must converge on boundary layout");
+    check::require(mixed_res.converged && mixed_rel <= 1e-12,
+                   "diagonal scaling + GMRES must converge on boundary layout");
     check::near((mixed_actual - mixed_expected).norm(), 0.0, 1e-10,
-                "variable-block BlockJacobi + GMRES solution must match exact vector");
+                "diagonal scaling + GMRES solution must match exact vector");
 }
 
 int main() {
@@ -278,7 +261,7 @@ int main() {
                         invalid_preconditioner_and_stopping_parameters_are_rejected);
         check::scenario("Mixed precision refines to double accuracy, falls back to double when float stalls",
                         mixed_precision_refines_to_double_accuracy);
-        check::scenario("Shared GMRES and BlockJacobi solve skew Hall and mixed boundary-block systems",
-                        gmres_and_block_jacobi_solve_skew_and_boundary_systems);
+        check::scenario("Shared GMRES and diagonal scaling solve skew Hall and mixed boundary-block systems",
+                        gmres_and_diagonal_scaling_solve_skew_and_boundary_systems);
     });
 }

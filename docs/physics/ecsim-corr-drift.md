@@ -116,12 +116,12 @@ prescribed `er0` ring field) to evaluate the intercept $J(E_0)$, including
 imposed `ExternalFieldE`. The Maxwell right side still includes $E^n$.
 One predictor and `CorrectorPasses` refinements use the same $I - M + L$,
 filtered by `bc_handler.apply_to_operator` on open, `er0` and cylinder walls.
-Shared OpenMP-parallel restarted GMRES (`srcBeren/fields/gmres.h`) with diagonal
-right preconditioning (`srcBeren/fields/block_jacobi.h`) handles the skew-symmetric
+Restarted GMRES (`srcBeren/fields/gmres.h`) with diagonal
+right preconditioning (`Eigen::DiagonalPreconditioner`) handles the skew-symmetric
 staggered Hall response and verifies the true unpreconditioned residual. Only the
 final commit pass updates particles and captures `ParticleBoundaryEvents`.
 
-In array mode, after the initial $J(0)$ intercept pass (`pass = -1`), every
+In array mode, after the initial $J(E_0)$ intercept pass (`pass = -1`), every
 trial and commit pass updates the magnetic field from the trial midpoint
 electric field via Faraday's law:
 
@@ -201,7 +201,7 @@ For non-periodic walls:
   commit pass against the stored particle address before `finish_paths` applies the
   energy correction and `bc_handler.apply_to_particles` removes absorbed particles
   and credits their kinetic energy to `totalLostEnergy`.
-- Magnetization `M` folds only periodic aliases (`apply_periodic_to_fields`), zeroes
+- Magnetization deposits go to periodic owners. `copy_periodic_nodes` fills their aliases. The code zeroes
   outside magnetic faces (`apply_to_fields(..., FieldType::MAGNETIC)`), takes
   `curl_B M`, and masks only non-periodic walls (`apply_nonperiodic_to_fields`) so
   periodic axes are never double-folded and discrete work adjointness holds at open

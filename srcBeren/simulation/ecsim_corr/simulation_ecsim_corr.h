@@ -11,7 +11,6 @@
 #include <string>
 
 #include "drift_response.h"
-#include "fields/block_jacobi.h"
 #include "fields/gmres.h"
 #include "grid/domain.h"
 #include "guiding_center.h"
@@ -73,15 +72,13 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     Field3d trial_B_end_;
     corr_drift::ResponseScratch drift_response_scratch_;
     solvers::GmresWorkspace gmres_workspace_;
-    solvers::DiagonalPreconditioner gmres_preconditioner_;
-    bool gmres_preconditioner_ready_ = false;
     void advance_magnetic_field();
     void advance_guiding_centers();
     void advance_full_orbits();
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
     Field3d quadratic_point_residual();
-    void refine_predicted_field(const Operator& A);
+    void refine_predicted_field(const Operator& A, const Eigen::DiagonalPreconditioner<double>* diagonal = nullptr);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
     void add_wall_birth_field();

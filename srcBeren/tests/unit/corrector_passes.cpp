@@ -13,11 +13,19 @@
 #include "diagnostics/Diagnostic.h"
 #include "raw_gather_reference.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
+#include "simulation/ecsim_corr/drift_coupling.h"
 #include "simulation/ecsim_corr/drift_response.h"
 #include "simulation/ecsim_corr/simulation_ecsim_corr.h"
 #include "test_support.h"
 
 namespace {
+// |to| - |from| without catastrophic cancellation when the fields are close.
+double strength_difference(const Vector3R& from, const Vector3R& to) {
+    const double low = std::sqrt(from.squaredNorm());
+    const double high = std::sqrt(to.squaredNorm());
+    return (to + from).dot(to - from) / (high + low);
+}
+
 constexpr int STEPS = 3;
 
 // A magnetized thermal plasma with Omega_e dt = 0.4 on cells of ten skin depths.
@@ -588,7 +596,8 @@ void hybrid_response() {
         const corr_drift::Guide guide(domain, corr.bc_handler, corr.fieldBInit);
         std::map<std::string, corr_drift::Paths> paths;
         corr_drift::Paths& path = paths["Reduced"];
-        corr_drift::assemble_response(system, corr.species, paths, domain, guide, dt);
+        corr_drift::ResponseScratch scratch;
+        corr_drift::assemble_response(system, corr.species, paths, domain, guide, dt, scratch);
         Field3d probe(system.unknowns());
         for (int i = 0; i < system.unknowns(); ++i) {
             probe[i] = std::sin(1.7 * i) + 0.4 * std::cos(2.8 * i);
@@ -836,15 +845,15 @@ void discrete_gradient_and_betatron() {
     const corr_drift::Guide guide(domain, corr.bc_handler, b_mid, &b_start, &b_end);
     const Field3d zero_e(size, 3);
     const Vector3R start(1.37, 2.81, 4.19);
-    const Vector3R start_r = guide.wrapped_cell_coordinate(start);
+    const Vector3R start_r = guide.cell_coordinate(start);
     const corr_drift::MagneticPoint pt0 = guide.magnetic_point(start);
     const corr_drift::StrengthPair p0 = guide.evaluate_pair(pt0);
     // Test both large knot-crossing displacements and tiny displacements.
     for (const Vector3R& dr : {Vector3R(0.63, -0.47, 0.58), Vector3R(1e-11, -3e-12, 2e-11), Vector3R(0.4, 0.0, 0.0)}) {
         const corr_drift::Fields f = guide.sample_step(zero_e, start, dr, start_r, pt0, p0);
         const corr_drift::StrengthPair p1 = guide.evaluate_pair(guide.magnetic_point(start + dr));
-        const double expected_spatial = 0.5 * (corr_drift::strength_difference(p0.start, p1.start) +
-                                               corr_drift::strength_difference(p0.end, p1.end));
+        const double expected_spatial =
+            0.5 * (strength_difference(p0.start, p1.start) + strength_difference(p0.end, p1.end));
         check::near(f.grad_strength.dot(dr), expected_spatial, 1e-14, "Itoh-Abe discrete gradient identity");
     }
     // Verify exact betatron work under large transverse B rotation:
@@ -977,7 +986,7 @@ void newton_fallback_and_guards() {
     const corr_drift::Guide guide(corr.domain, corr.bc_handler, corr.fieldBInit);
     const Field3d zero_e(corr.domain.size(), 3);
     const Vector3R p0(1.5, 1.5, 1.5);
-    const Vector3R p0_r = guide.wrapped_cell_coordinate(p0);
+    const Vector3R p0_r = guide.cell_coordinate(p0);
     const corr_drift::MagneticPoint pt0 = guide.magnetic_point(p0);
     const corr_drift::StrengthPair pair0 = guide.evaluate_pair(pt0);
     bool knot_rejected = false;
@@ -1045,7 +1054,8 @@ void nonuniform_open_hybrid_response() {
     std::map<std::string, corr_drift::Paths> paths;
     corr_drift::Paths& path = paths["Reduced"];
     const double dt = 0.5;
-    corr_drift::assemble_response(system, corr.species, paths, domain, guide, dt);
+    corr_drift::ResponseScratch scratch;
+    corr_drift::assemble_response(system, corr.species, paths, domain, guide, dt, scratch);
     corr.bc_handler.apply_to_operator(system.L, domain, system.storage_index);
 
     Field3d probe(system.unknowns());

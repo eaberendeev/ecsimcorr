@@ -162,7 +162,8 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
 // of that current: (I-M+L) dE = (I-M) ((E^n+E^{n+1})/2 - E'). E^{n+1} itself is
 // not needed: (I-M) E^{n+1} = b on the field unknowns, so the right-hand side is
 // (I-M) (E^n/2 - E') + b/2.
-void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
+void SimulationEcsimCorr::refine_predicted_field(const Operator& A,
+                                                 const Eigen::DiagonalPreconditioner<double>* diagonal) {
     RECORD_TIMER;
     const Field3d endpoint = field_system.restrict_rhs(endpoint_rhs(fieldE, fieldB, fieldJe, dt_));
     const Field3d rhs = field_system.IM * field_system.restrict(0.5 * fieldE - fieldEp) + 0.5 * endpoint;
@@ -172,45 +173,12 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     Field3d solution(field_system.unknowns());
     solution.setZero();
     double err = 0.0;
-    if (drift_kinetic_) {
-        // Hall response is skew-symmetric and staggered across Yee edges:
-        // diagonal scaling equilibrates parallel/transverse equations without
-        // mixing half-cell-shifted Ex/Ey/Ez components.
-        if (!gmres_preconditioner_ready_) {
-            gmres_preconditioner_.compute(A);
-            gmres_preconditioner_ready_ = true;
-        }
-        solvers::GmresOptions options;
-        options.rtol = SLE_SOLVER_TOLERANCE;
-        options.restart = std::min<int>(100, static_cast<int>(A.rows()));
-        options.max_iterations = SLE_SOLVER_MAX_ITERATIONS;
-        options.preconditioner = solvers::RightPreconditioner::Fixed;
-        options.reorthogonalize = false;
-        options.check_true_residual = true;
-        const auto multiply = [&A](const Eigen::VectorXd& v, Eigen::VectorXd& out) {
-            const int rows = static_cast<int>(A.rows());
-            out.resize(rows);
-            if (A.nonZeros() < 32768) {
-                out.noalias() = A * v;
-                return;
-            }
-            const double* values = A.valuePtr();
-            const int* inner = A.innerIndexPtr();
-            const int* outer = A.outerIndexPtr();
-#pragma omp parallel for schedule(dynamic, 128)
-            for (int row = 0; row < rows; ++row) {
-                double sum = 0.0;
-                for (int p = outer[row]; p < outer[row + 1]; ++p) sum += values[p] * v[inner[p]];
-                out[row] = sum;
-            }
-        };
-        const auto precondition = [this](const Eigen::VectorXd& v, Eigen::VectorXd& out) {
-            gmres_preconditioner_.apply(v, out);
-        };
+    if (diagonal) {
         const solvers::GmresResult result =
-            solvers::solve_gmres(rhs.data(), solution.data(), options, multiply, precondition, gmres_workspace_);
+            solvers::solve_gmres(A, *diagonal, rhs.data(), solution.data(), SLE_SOLVER_TOLERANCE,
+                                 SLE_SOLVER_MAX_ITERATIONS, gmres_workspace_);
         err = result.relative_residual;
-        if (!result.ok || !result.converged || !(err <= SLE_SOLVER_TOLERANCE)) {
+        if (!result.converged) {
             std::ostringstream message;
             message << "drift response solve failed after " << result.iterations << " iterations, relative residual "
                     << err;
@@ -376,10 +344,10 @@ void SimulationEcsimCorr::advance_guiding_centers() {
         kinetic.try_emplace(entry.first);
     }
     corr_drift::assemble_response(field_system, species, drift_paths_, domain, start_guide, dt_,
-                                  &drift_response_scratch_);
+                                  drift_response_scratch_);
     bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
     const Operator& matrix = field_system.predictor_matrix();
-    gmres_preconditioner_ready_ = false;
+    const Eigen::DiagonalPreconditioner<double> diagonal(matrix);
     // Evaluate the intercept J(E0) with prescribed boundary electrodes and the
     // external field. E^n remains in the Maxwell RHS.
     fieldEp = fieldE0;
@@ -411,11 +379,9 @@ void SimulationEcsimCorr::advance_guiding_centers() {
                                           commit);
                 bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
                 if (magnetic_feedback_) {
-                    // Fold periodic aliases of M on magnetic faces without
-                    // applying electric masks, zero outside magnetic faces,
-                    // take curl_B M, then mask only non-periodic walls so
-                    // periodic axes are never double-folded.
-                    bc_handler.apply_periodic_to_fields(magnetization_, FieldType::CURRENT, domain);
+                    // Both deposit paths write periodic owners. Copy their values
+                    // before curl, then mask walls without folding the curl again.
+                    bc_handler.copy_periodic_nodes(magnetization_, domain);
                     bc_handler.apply_to_fields(magnetization_, FieldType::MAGNETIC, domain);
                     mag_current_ = maxwell.curlB * magnetization_;
                     bc_handler.apply_nonperiodic_to_fields(mag_current_, FieldType::CURRENT, domain);
@@ -441,7 +407,7 @@ void SimulationEcsimCorr::advance_guiding_centers() {
         if (commit) {
             break;
         }
-        refine_predicted_field(matrix);
+        refine_predicted_field(matrix, &diagonal);
     }
     solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);

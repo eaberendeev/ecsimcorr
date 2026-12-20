@@ -8,8 +8,9 @@
 #include <map>
 #include <vector>
 
-#include "drift_coupling.h"
+#include "drift_guide.h"
 #include "grid/cell_tiles.h"
+#include "particles/particle_array.h"
 #include "simulation/ecsim/field_system.h"
 
 namespace corr_drift {
@@ -44,16 +45,17 @@ inline Vector3I edge_offset(int component, int index) {
     return offset;
 }
 
-inline Weights edge_weights(const Vector3R& x, int component) {
+inline Weights edge_weights(const Stencil3D<4>& quadratic, const Stencil3D<2>& half, int component) {
     Weights weights;
     const int y = (component + 1) % 3;
     const int z = (component + 2) % 3;
     for (int i = 0; i < 2; ++i) {
-        const double along = Shape(x[component] - i - 0.5);
+        const double along = quadratic_electric_weight<true>(quadratic, half, static_cast<Axis>(component), i);
         for (int j = 0; j < 3; ++j) {
-            const double transverse = Shape2(x[y] - j);
+            const double transverse = quadratic_electric_weight<false>(quadratic, half, static_cast<Axis>(y), j);
             for (int k = 0; k < 3; ++k) {
-                weights[9 * i + 3 * j + k] = along * transverse * Shape2(x[z] - k);
+                weights[9 * i + 3 * j + k] =
+                    along * transverse * quadratic_electric_weight<false>(quadratic, half, static_cast<Axis>(z), k);
             }
         }
     }
@@ -81,18 +83,18 @@ inline void add_response_particle(ResponseBlock& block, const ResponseParticle& 
     const Vector3R coordinate = domain.to_cell_coordinates(position);
     const Vector3I cell_origin = checked_floor_index(coordinate);
     const Vector3I origin = linear_half_shifted_origin(coordinate, cell_origin);
+    const Stencil3D<2> half = make_linear_stencil_at(coordinate, origin, Vector3R::Constant(0.5));
     Vector3R B;
     if (item.reduced) {
         B = guide.magnetic(position);
     } else {
         const Stencil3D<2> no = make_linear_stencil_at(coordinate, cell_origin);
-        const Stencil3D<2> sh = make_linear_stencil_at(coordinate, origin, Vector3R::Constant(0.5));
-        B = interpolateB(guide.field(), no, sh);
+        B = interpolateB(guide.field(), no, half);
     }
-    const Vector3R x = coordinate - Vector3R(origin.x(), origin.y(), origin.z());
+    const Stencil3D<4> quadratic = make_stencil_at<Shape2, 4>(coordinate, deposition_origin(cell_origin));
     std::array<Weights, 3> scatter;
     for (int c = 0; c < 3; ++c) {
-        scatter[c] = edge_weights(x, c);
+        scatter[c] = edge_weights(quadratic, half, c);
     }
     for (int c = 0; c < 3; ++c) {
         const Weights& gather = scatter[c];
@@ -154,11 +156,9 @@ inline void scatter_response(const ResponseBlock& block, const Vector3I& node, c
 
 inline void assemble_response(EcsimFieldSystem& system, const Species& species,
                               const std::map<std::string, Paths>& paths, const Domain& domain, const Guide& guide,
-                              double dt, ResponseScratch* scratch_storage = nullptr) {
+                              double dt, ResponseScratch& scratch) {
     RECORD_TIMER;
     static_assert(SHAPE_CH == ShapeType::Quadratic);
-    ResponseScratch local_scratch;
-    ResponseScratch& scratch = scratch_storage ? *scratch_storage : local_scratch;
     if (scratch.occupied.size() != domain.size()) {
         scratch.occupied.resize(domain.size());
     }
@@ -178,10 +178,7 @@ inline void assemble_response(EcsimFieldSystem& system, const Species& species,
         }
     }
     scratch.particles.clear();
-    if (scratch.particles.capacity() < count) {
-        scratch.particles.reserve(count);
-    }
-
+    scratch.particles.reserve(count);
     const std::array<bool, 3>& periodic = guide.periodic();
     const Vector3I sizes = domain.size();
     for (const Species::value_type& entry : species) {
