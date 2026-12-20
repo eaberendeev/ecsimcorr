@@ -281,6 +281,8 @@ bool advance_batch(BucketFlow& flow, const Domain& domain, std::vector<Particle>
     return true;
 }
 
+}   // namespace
+
 // Near open walls a bucket can reach a wall within the pass: its particles leave
 // the pass at the first wall hit. A wall stays out of reach when the cells within
 // one of the bucket, where the flows keep the particles, lie inside the box and the
@@ -315,6 +317,7 @@ bool reaches_wall(const Domain& domain, const FieldBoundaryConditions& boundarie
 
 // The wall removes the particle at the hit. Continue only its current to a
 // point with no charge support on solved nodes. This leg does not rotate v.
+namespace {
 void deposit_wall_tail(const Domain& domain, const Vector3R& hit, const Vector3R& end, double charge,
                        Field3d& current) {
     if (charge == 0.0 || hit == end) {
@@ -486,6 +489,38 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
     timer.flat.m = sizeof(Particle) * count;
 
     return valid;
+}
+
+std::vector<unsigned char> magnetic_divergence_cells(const Domain& domain, const FieldBoundaryConditions* boundaries) {
+    const Vector3I size = domain.size();
+    bool periodic[3] = {true, true, true};
+    if (boundaries) {
+        for (int axis = 0; axis < 3; ++axis) {
+            periodic[axis] = boundaries->is_periodic(axis);
+        }
+    }
+    const bool masked = !periodic[0] || !periodic[1] || !periodic[2];
+
+    // B_d(i) lies on the lower d-face of cell i; the last stored plane has no upper neighbor.
+    std::vector<unsigned char> cells(domain.total_size(), 0);
+#pragma omp parallel for collapse(3)
+    for (int i = 0; i < size.x() - 1; ++i) {
+        for (int j = 0; j < size.y() - 1; ++j) {
+            for (int k = 0; k < size.z() - 1; ++k) {
+                bool interior = true;
+                const Vector3I cell(i, j, k);
+                for (int d = 0; d < 3 && masked; ++d) {
+                    Vector3I upper = cell;
+                    ++upper[d];
+                    interior &= domain.is_inside_node_periodic(i, j, k, FieldType::MAGNETIC, d, periodic) &&
+                                domain.is_inside_node_periodic(upper.x(), upper.y(), upper.z(), FieldType::MAGNETIC, d,
+                                                               periodic);
+                }
+                cells[domain.sind(i, j, k)] = interior;
+            }
+        }
+    }
+    return cells;
 }
 
 double max_magnetic_divergence(const Domain& domain, const Field3d& B, const FieldBoundaryConditions* boundaries) {

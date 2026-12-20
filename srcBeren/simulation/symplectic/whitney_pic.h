@@ -1,6 +1,7 @@
 #pragma once
 
 #include <span>
+#include <vector>
 
 #include "fields/field_boundaries.h"
 #include "particles/particle_array.h"
@@ -31,6 +32,16 @@ struct AxisFlow {
 bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3d* external_B, const Field3d* E,
                        double kick_dt, std::span<const AxisFlow> flows, const FieldBoundaryConditions& boundaries,
                        const PathPolicy& walls, Field3d& current);
+
+// Near open walls a bucket can reach a wall within one pass: its particles then leave
+// the pass at the first wall hit. A wall stays out of reach when the cells within one
+// of the bucket, where the flows keep the particles, lie inside the box and the cylinder.
+bool reaches_wall(const Domain& domain, const FieldBoundaryConditions& boundaries, const PathPolicy& walls,
+                  const Vector3I& bucket_cell);
+
+// 1 for the storage cells of the div B diagnostic: all cells with an upper neighbor on every
+// axis; with nonperiodic boundaries, only those whose faces are all solved.
+std::vector<unsigned char> magnetic_divergence_cells(const Domain& domain, const FieldBoundaryConditions* boundaries);
 
 // Maximum of abs(div B) over the cells; with nonperiodic boundaries, over the cells
 // whose faces are all solved.

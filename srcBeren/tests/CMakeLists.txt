@@ -14,6 +14,7 @@ if(ENABLE_CUDA)
         ecsim_cuda_particle_push
         ecsim_cuda_trajectory
         ecsim_cuda_response
+        symplectic_cuda
     )
     foreach(cuda_test IN LISTS CUDA_TESTS)
         add_executable(${cuda_test} unit/cuda/${cuda_test}.cpp)

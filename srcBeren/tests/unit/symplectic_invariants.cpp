@@ -676,6 +676,141 @@ double plasma_error(double dt, int steps, bool long_run = false) {
 
 // The exactly soluble split stages do not make their composition unconditionally
 // stable. In a homogeneous electron plasma the map has trace 2-(omega_p*dt)^2.
+void adjacent_floating_point_endpoints() {
+    const double infinity = std::numeric_limits<double>::infinity();
+    for (int count : {1, 16}) {
+        std::unique_ptr<SimulationSymplectic> sim = make_beam({4, 3, 3}, {1, 1, 1}, 0.25);
+        ParticlesArray& beam = *sim->species.at("Beam");
+        for (double face : {-1.0, 0.0, 1.0, 2.0}) {
+            for (double end : {std::nextafter(face, -infinity), face, std::nextafter(face, infinity)}) {
+                clear(beam);
+                for (int i = 0; i < count; ++i) {
+                    beam.add_particle(Particle({0, 0.4, 0.6}, {end, 0, 0}));
+                }
+                Field3d current = Field3d::Zero(sim->domain.size(), 3);
+                const bool accepted = end >= -1 && end < 2;
+                check::equal(kinetic_pass(*sim, beam, {{0, 1.}}, current), accepted,
+                             "axis cell selection at a representable endpoint");
+                check::near(current.data().sum(), accepted ? -count * beam.mpw() * end : 0, 1e-13,
+                            "all accepted paths deposit their integrated displacement");
+                if (accepted) {
+                    check_rebinned(*sim, "endpoint on a cell plane");
+                }
+            }
+        }
+
+        sim = make_beam({6, 3, 3}, {0.1, 1, 1}, 0.25, 0.05);
+        for (int j = 0; j < sim->domain.size().y(); ++j) {
+            for (int k = 0; k < sim->domain.size().z(); ++k) {
+                sim->magnetic(g + 2, j, k, 2) = 0.1;
+            }
+        }
+        symplectic_reference::fill_periodic_ghosts(sim->domain, sim->magnetic);
+        ParticlesArray& face_beam = *sim->species.at("Beam");
+        for (int i = 0; i < count; ++i) {
+            face_beam.add_particle(Particle({0.3, 0.4, 0.6}, {0, 0.1, 0}));
+        }
+        compare_with_reference(*sim, false, "stationary coordinate at a discontinuous Whitney face");
+    }
+}
+
+void injection_birth_time() {
+    nlohmann::json cfg = cylinder_settings();
+    cfg["ExternalFieldB"] = {{"coils", {{{"z", 2.0}, {"R", 3.0}, {"I", 2.0}}}}};
+    nlohmann::json source = check::species("Beam", -1, 1, 1, 16);
+    source["distribution"] = nlohmann::json::parse(R"([
+      {"type":"injection","dist_space":{"type":"cylinder_z","center":[3,3,2],"radius":0.75,"half_length":0.5},
+       "dist_pulse":{"type":"gaussian","mean":[0.15,0,0.1],"sigma":[0.05,0.05,0.05]},"density":1}
+    ])");
+    const std::unique_ptr<SimulationSymplectic> lazy = make_simulation(cfg, nlohmann::json::array({source}));
+    const std::unique_ptr<SimulationSymplectic> synced = make_simulation(cfg, nlohmann::json::array({source}));
+    for (int timestep = 1; timestep <= 4; ++timestep) {
+        lazy->prepare_step(timestep);
+        lazy->make_step(timestep);
+        synced->synchronize();
+        synced->prepare_step(timestep);
+        synced->make_step(timestep);
+    }
+    lazy->synchronize();
+    synced->synchronize();
+    const std::vector<Particle> expected = all_particles(*synced->species.at("Beam"));
+    check::require(expected.size() > 100, "injected population");
+    check_same_particles(lazy->domain, all_particles(*lazy->species.at("Beam")), expected, 1e-12,
+                         "injected particles start at the step");
+    check::near(max_abs(lazy->electric - synced->electric), 0, 1e-13, "same E with injection");
+}
+
+void synchronous_diagnostics() {
+    const double dt = 0.2;
+    const std::filesystem::path original_path = std::filesystem::current_path();
+    std::filesystem::create_directory("synchronous_diagnostics");
+    std::filesystem::current_path("synchronous_diagnostics");
+    const auto make = [&](bool option) -> std::unique_ptr<SimulationSymplectic> {
+        const Vector3R h(0.7, 1.1, 0.9);
+        nlohmann::json cfg = settings({4, 3, 5}, h, dt);
+        if (option) {
+            cfg["Symplectic"] = {{"synchronous_diagnostics", true}};
+            cfg["diagnostics"]["outputs"] = {{{"type", "energy_balance"}, {"interval", 2}}};
+        }
+        std::unique_ptr<SimulationSymplectic> sim =
+            make_simulation(cfg, nlohmann::json::array({check::species("Beam", -1, 1, 0.3, 1)}));
+        fill_unique_nodes(sim->domain, sim->electric, 0.08 / dt, 0.71);
+        sim->magnetic = -1.0 * (sim->maxwell.curlE * sim->electric);
+        for (int i = 0; i < sim->magnetic.capacity(); ++i) {
+            sim->magnetic[i] += 0.3;
+        }
+        std::mt19937_64 rng(4243);
+        std::uniform_real_distribution<double> unit(0, 1);
+        for (int i = 0; i < 200; ++i) {
+            Vector3R x, v;
+            for (int d = 0; d < 3; ++d) {
+                x[d] = sim->domain.num_cells(d) * h[d] * unit(rng);
+                v[d] = 0.9 * h[d] / dt * (unit(rng) - 0.5);
+            }
+            sim->species.at("Beam")->add_particle(Particle(x, v));
+        }
+        return sim;
+    };
+    const std::unique_ptr<SimulationSymplectic> sim = make(true), reference = make(false);
+    for (int step = 1; step <= 5; ++step) {
+        for (SimulationSymplectic* s : {sim.get(), reference.get()}) {
+            s->prepare_step(step);
+            s->make_step(step);
+        }
+        sim->make_diagnostic(step);
+        if (step % 2 == 0) {
+            reference->synchronize();
+        }
+        check_same_particles(sim->domain, all_particles(*sim->species.at("Beam")),
+                             all_particles(*reference->species.at("Beam")), 1e-12, "synchronous diagnostics");
+        check::near(max_abs(sim->electric - reference->electric), 0, 1e-13, "synchronous diagnostics E");
+    }
+    sim->finalize();
+    std::filesystem::current_path(original_path);
+}
+
+void synchronize_losses() {
+    const nlohmann::json particles = nlohmann::json::array({check::species("Beam", -1, 2, 0.4, 1)});
+    const std::unique_ptr<SimulationSymplectic> sim = make_simulation(cylinder_settings(), particles);
+    ParticlesArray& beam = *sim->species.at("Beam");
+    clear(beam);
+    beam.add_particle(Particle({3.1, 3.2, 0.08}, {0.1, 0.1, -0.4}));
+    const double kinetic = beam.get_kinetic_energy();
+    Diagnostics before(sim->species);
+    sim->diagnostic_values(before);
+    sim->prepare_step(1);
+    sim->make_step(1);
+    check::equal(beam.get_total_num_of_particles(), int64_t{1}, "particle survives the step");
+    sim->synchronize();
+    check::equal(beam.get_total_num_of_particles(), int64_t{0}, "particle absorbed in synchronize");
+    Diagnostics after(sim->species);
+    sim->diagnostic_values(after);
+    check::near(after.values.at("energyError") - before.values.at("energyError"), 0, 1e-2 * kinetic,
+                "synchronize counts its wall losses");
+}
+
+// Buckets far from the walls take the batched path and buckets near them the clipped
+// one: particles that stay away from the walls must move as in a periodic box.
 void plasma_stability_limit() {
     for (double dt : {1.5, 1.9, 2.1}) {
         Model model({1, 1, 1}, {10, 10, 10}, 1, dt);
@@ -1104,6 +1239,10 @@ int main() {
         fused_steps(0.2);
         poisson_map(0.04);
         convergence();
+        adjacent_floating_point_endpoints();
+        injection_birth_time();
+        synchronous_diagnostics();
+        synchronize_losses();
         plasma_stability_limit();
         simulation();
         parallel_deposits();

@@ -117,8 +117,10 @@ and its current is continued beyond the wall so that no charge is left on the
 solved nodes (the same tail as in ECSIM). Within one pass a particle stays
 within one cell of its bucket, so only the buckets whose neighborhood touches a
 wall take this clipped path; the others keep the batched one. Particle sources
-inject at the start of a step; an injected particle receives the pending kick
-and flows of the others, so it enters half a step early. Collisions, damping
+inject at the start of a step. New charged particles take only the flows of
+that step. The pending kick and flows apply to the existing particles.
+Setting `Symplectic.synchronous_diagnostics` to `true` completes pending flows
+before an output reads fields or diagnostic values. Collisions, damping
 layers and prescribed `ExternalFieldE` are not supported. Unsupported
 configurations fail during initialization. Uniform initial
 E and B are set via
@@ -377,3 +379,36 @@ steps, 8 threads, `USE_TIMERS=OFF`), the unfused version of the stark run
 The populations agree (942854 ions in both, 942369 and 942368 electrons). The
 energy error now subtracts the injected energy and adds the energy lost at the
 walls: 3.8e-6 of 0.276 at step 800 (before, the injected energy itself).
+
+### Resident CUDA, 2026-12-03
+
+`BEREN_SYMPLECTIC_CUDA=1` (build with `ENABLE_CUDA=ON`) keeps the fields and the
+charged species on the device (`simulation/symplectic/cuda/cuda_symplectic.cu`). The
+particles are coordinate planes sorted by storage cell; one block advances one
+occupied bucket with its B, E and current patches in shared memory, as the host pass. Near
+open walls a thread follows its particle flow by flow with the same clipping and
+absorption tail. A counting sort after each pass drops the absorbed particles,
+rebuckets the rest and lists the occupied cells for the next pass. The field flow uses the storage Yee curls of the resident ECSIM
+with the wall masks of the host conditions. The host keeps the neutrals and the
+injection (uploaded each step). The energies, div B, and div E and the nodal charge
+of the Gauss defect are measured on the device. Fields and species currents are
+copied to the host only for a step at which an output reads them
+(`IDiagnosticOutput::reads_fields`), particles only when an output asks for a snapshot.
+
+`tests/unit/cuda/symplectic_cuda.cpp` runs the same steps on host and device: a periodic
+two-species plasma and the open cylinder with coils and injection (98 wall losses).
+Fields agree to 1e-15 of their scale; particles, currents, the Gauss defect and the
+diagnostic values to 1e-11.
+
+The trap above with the energy table every step, annenkov (Ryzen 3800X, 8 threads,
+against GTX 1660 Ti, whose FP64 rate is 1/32 of FP32):
+
+| 800 steps, 9.4e5 per species | Host | Device |
+|---|---|---|
+| Energy table every 50 steps, console summary every step | 33.1 s | 17.8 s |
+| Energy table every 50 steps | 24.9 s | 14.0 s |
+
+Both runs end with the same populations and energy error (3.764e-6). Copying the
+fields at every diagnostic call and one block per storage cell, empty or not, cost
+20.7 s and 16.3 s. The console summary still costs about 5 ms per step on the device:
+the Gauss defect finishes on the host (density conditions, wall mask, norms).
