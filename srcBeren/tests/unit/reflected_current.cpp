@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -407,8 +408,13 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
     const ParticleCurrentPath path = current_particle_path(start, Particle(start + velocity, velocity), domain, policy,
                                                            shape_support_radius<ShapeKernel<ST>::weight>());
     check::require(path.tail && path.crossing.face == Face::CYLINDER, "absorption on the cylinder ends in a tail");
+    // The hit can round just inside the cylinder. If the shape already clears
+    // all solved nodes, the tail has zero length and ends at that same hit.
+    const Vector3R hit = path.crossing.point - center;
+    const double hit_radius = std::hypot(hit.x(), hit.y());
+    check::near(hit_radius, radius, 4 * std::numeric_limits<double>::epsilon() * radius, "hit on the cylinder");
     const Vector3R tail = path.end - center;
-    check::require(std::hypot(tail.x(), tail.y()) >= radius, "tail ends beyond the wall");
+    check::require(std::hypot(tail.x(), tail.y()) >= hit_radius, "absorption tail must not move inward");
 
     Field3d before(domain.size(), 1);
     coupling::deposit_density<ST>(sp, before);
