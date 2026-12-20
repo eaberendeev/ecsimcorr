@@ -85,6 +85,15 @@ class ParticleBoundaryEvents {
         }
         return count;
     }
+
+    template <typename Visitor>
+    void for_each(Visitor&& visitor) const {
+        for (const std::vector<Entry>& entries : threads_) {
+            for (const Entry& entry : entries) {
+                visitor(*entry.particle, entry.fate);
+            }
+        }
+    }
 };
 
 // Грани, условие на которых удаляет частицы: депозит Esirkepov-тока должен

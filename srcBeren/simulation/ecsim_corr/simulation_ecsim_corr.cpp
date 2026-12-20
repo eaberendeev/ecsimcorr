@@ -24,7 +24,21 @@
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
+#include "split_local_correction.h"
 #include "utils/containers.h"
+
+void SimulationEcsimCorr::init() {
+    const std::string correction = system_config.value("EnergyCorrection", std::string("global"));
+    if (correction != "global" && correction != "split_local") {
+        throw std::invalid_argument("EnergyCorrection must be global or split_local");
+    }
+    split_local_correction_ = (correction == "split_local");
+    local_correction_block_size_ = system_config.value("LocalCorrectionBlockSize", 4);
+    if (local_correction_block_size_ < 1) {
+        throw std::invalid_argument("LocalCorrectionBlockSize must be at least 1");
+    }
+    SimulationEcsimBase::init();
+}
 
 void SimulationEcsimCorr::init_fields() {
     SimulationEcsimBase::init_fields();
@@ -137,6 +151,15 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
         ParticleBoundaryEvents events;
         coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid,
                                                       bc_handler.path_policy(sp, domain, &events));
+        if (split_local_correction_) {
+            std::vector<AbsorbedPath>& absorbed = absorbed_first_half_[sp.name()];
+            absorbed.clear();
+            events.for_each([&](const Particle& p, const ParticleFateResult& fate) {
+                if (fate.fate == ParticleFate::Removed) {
+                    absorbed.push_back({p, fate.face});
+                }
+            });
+        }
         // Apply the x^n -> x^{n+1/2} decisions before redistribution changes
         // particle addresses. The snapshots are not used after this call.
         bc_handler.apply_to_particles(sp, species, domain, &events);
@@ -153,18 +176,96 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
 }
 
+void SimulationEcsimCorr::correct_energy_split_local(ParticlesArray& sort, double dt, double predictor_power,
+                                                     const Field3d& corrected, const Field3d& predictor,
+                                                     const Field3d& work_field, const Field3d& field_diff) {
+    RECORD_TIMER;
+    if (sort.is_neutral()) {
+        return;
+    }
+
+    const double target =
+        dt * (dot_product_sum(corrected, sort.currentOnGrid, bc_handler.active_range(domain.grid)) - predictor_power);
+    const PathPolicy policy = bc_handler.path_policy(sort, domain);
+    const ecsimCorrSplitLocal::Result result = ecsimCorrSplitLocal::correct_with_diff<ShapeKernel<SHAPE_CH>::weight>(
+        sort, predictor, fieldBFull, field_diff, dt, policy, bc_handler, local_correction_block_size_,
+        current_timestep_);
+
+    // First-half absorbed particles: attribute the work on their x^n -> wall
+    // half-path to that wall's lost energy so it does not pollute survivors.
+    double absorbed_work = 0.0;
+    const double half_dt = 0.5 * dt;
+    const Vector3R charge_factors = sort.charge() * domain.cell_size() / (6.0 * half_dt) * sort.mpw();
+    std::vector<AbsorbedPath>& absorbed = absorbed_first_half_[sort.name()];
+    for (const AbsorbedPath& path : absorbed) {
+        const Vector3R start = path.particle.coord - half_dt * path.particle.velocity;
+        const double work = 0.5 * dt *
+                            ecsimCorrSplitLocal::single_path_work<ShapeKernel<SHAPE_CH>::weight>(
+                                work_field, start, path.particle, domain, policy, charge_factors);
+        sort.step_state.add_loss_energy(path.face, work);
+        absorbed_work += work;
+    }
+    absorbed.clear();
+
+    const double desired_kinetic = result.kinetic_before + target - absorbed_work;
+    const double remainder = desired_kinetic - result.kinetic_after;
+    if (result.kinetic_after > 0.0 && remainder != 0.0) {
+        const double ratio = 1.0 + remainder / result.kinetic_after;
+        if (!std::isfinite(ratio) || ratio <= 0.0) {
+            throw std::runtime_error("Invalid split-local remainder factor for " + sort.name() +
+                                     ": ratio=" + std::to_string(ratio));
+        }
+        const double lambda = std::sqrt(ratio);
+#pragma omp parallel for schedule(dynamic, sort.omp_granularity())
+        for (int cell = 0; cell < sort.size(); ++cell) {
+            std::vector<Particle>& particles = sort(cell);
+            for (Particle& p : particles) {
+                p.velocity = lambda * p.velocity;
+            }
+        }
+    }
+
+    local_statistics_.target += target;
+    local_statistics_.path_local += result.path_local + absorbed_work;
+    local_statistics_.block_local += result.block_local;
+    local_statistics_.remainder += remainder;
+    local_statistics_.pooled += result.pooled;
+    LOG_STEP("  split_local " << sort.name() << ": target=" << target << " path=" << result.path_local
+                              << " absorbed=" << absorbed_work << " block=" << result.block_local << " rem=" << remainder
+                              << " pooled=" << result.pooled << "\n");
+}
+
 // The deposited paths already fixed absorption/reflection. Rescale first,
 // then apply those saved decisions before redistributing particles.
 void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step) {
     RECORD_TIMER;
     const double dt = dt_;
+    local_statistics_ = {};
+    Field3d corrected;
+    Field3d predictor;
+    Field3d work_field;
+    Field3d field_diff;
+    if (split_local_correction_) {
+        corrected = 0.5 * (fieldE + fieldEn) + fieldE_external;
+        // Only path work sees the current mask. The inverse Boris push
+        // needs exactly the unmasked field used by the final committed push.
+        work_field.resize(domain.size(), 3);
+        work_field = corrected;
+        bc_handler.prepare_current_work_field(work_field, domain);
+        predictor = fieldEp + fieldE_external;
+        field_diff = work_field - predictor;
+    }
 
-    for (auto& kv : charged_species) {
-        auto& sp = kv.second.get();
-        auto& result = second_half_step.at(sp.name());
+    for (std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
+        ParticlesArray& sp = kv.second.get();
+        SpeciesSecondHalfStep& result = second_half_step.at(sp.name());
         // Only velocities may change here. Apply the decisions made at the
         // crossing velocity before discarding the address snapshots.
-        rescale_velocities_for_energy_balance(sp, dt, result.predictor_power);
+        if (split_local_correction_) {
+            correct_energy_split_local(sp, dt, result.predictor_power, corrected, predictor, work_field, field_diff);
+        } else {
+            rescale_velocities_for_energy_balance(sp, dt, result.predictor_power);
+        }
         bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
         second_half_step.erase(sp.name());
         sp.update_cells(domain);
@@ -173,6 +274,7 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
 
 void SimulationEcsimCorr::make_step(const int timestep) {
     RECORD_TIMER_PARAMS(timestep);
+    current_timestep_ = timestep;
 
     const double dt = dt_;
     // rho^n is sampled after this step's injection, before either half-drift.
@@ -269,4 +371,11 @@ void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     diagnostic.charge_continuity = continuity_;
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
                         filtered_current_power_, birth_field_energy_);
+    if (split_local_correction_) {
+        diagnostic.addValue("corrTarget", local_statistics_.target);
+        diagnostic.addValue("corrPathLocal", local_statistics_.path_local);
+        diagnostic.addValue("corrBlockLocal", local_statistics_.block_local);
+        diagnostic.addValue("corrRemainder", local_statistics_.remainder);
+        diagnostic.addValue("corrPooled", static_cast<double>(local_statistics_.pooled));
+    }
 }
