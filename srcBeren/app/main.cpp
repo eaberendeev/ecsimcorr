@@ -21,7 +21,8 @@ int main(int argc, char** argv) {
     system_config_file >> system_config;
     particles_config_file >> particles_config;
 
-    auto simulation = build_simulation(system_config, particles_config, argc, argv);
+    std::unique_ptr<Simulation> simulation =
+        build_simulation(system_config, particles_config, argc, argv, ResidentParticleSnapshots::OnDemand);
 
     simulation->init();
     simulation->calculate();

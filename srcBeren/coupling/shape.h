@@ -17,7 +17,7 @@ inline double Shape(const double& dist) {
     }
 }
 
-inline double Shape2(const double& dist) {
+BEREN_HOST_DEVICE inline double Shape2(const double& dist) {
     double d = fabs(dist);
     if (d <= 0.5) {
         return (0.75 - d * d);

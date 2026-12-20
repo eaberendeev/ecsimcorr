@@ -328,7 +328,7 @@ void deposit_wall_tail(const Domain& domain, const Vector3R& hit, const Vector3R
         decompose_esirkepov_current(start, finish, scale.x(), scale.y(), scale.z(), tail);
         flush_patch(tail, to_storage_index(start.origin), current);
     };
-    deposit_absorption_tail<Shape, PATCH_SIZE>(hit, end, domain, deposit);
+    deposit_split_segment<Shape, PATCH_SIZE>(hit, end, domain, deposit);
 }
 
 // One flow of a particle near open walls: the path ends at the first wall hit, and

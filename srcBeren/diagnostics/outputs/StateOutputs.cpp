@@ -20,6 +20,12 @@ RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, c
     ensure_directory(".//Recovery//Particles");
 }
 
+void RecoveryOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
+    if (timestep % interval_ == 0) {
+        measured.request_particle_snapshot();
+    }
+}
+
 void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measurements) {
     RECORD_TIMER;
     if (timestep == 0) {

@@ -34,13 +34,19 @@ struct EcsimFieldSystem {
 
     std::vector<int> unknown_index;   // stored E component -> unknown, -1 if fixed
     std::vector<int> storage_index;   // unknown -> stored E component of the owner
+    static std::vector<int> periodic_storage_owners(const Domain& domain, const FieldBoundaryConditions& boundaries);
+
+    const Operator& fixed_columns() const {
+        return fixed_columns_;
+    }
 
     Operator M;    // -dt^2/4 curlB curlE on storage, for right-hand sides
     Operator IM;   // I-M on the unknowns, prescribed electric rows pinned to identity
-    // Sum of species responses on the unknowns, zeroed before each predictor
+    // Sum of species responses on the unknowns, cleared before each predictor
     // assembly. Its pattern is that of I-M, united with the couplings of one particle
-    // in the rows near the covered cells (cover_cells()). All matrices are
-    // reconstructed on restart, never checkpointed.
+    // in the rows near the covered cells (cover_cells()). Resident CUDA uses
+    // this host pattern and keeps its numeric response on the device.
+    // All matrices are reconstructed on restart, never checkpointed.
     Operator L;
     // Positions of the cell-block couplings in the rows of L.
     ecsim_response::ResponseLayout response_layout;
@@ -63,6 +69,24 @@ struct EcsimFieldSystem {
     // response reduce to the compact I-M row. Assembled into a member matrix on
     // each call: the reference stays valid until the next call.
     const Operator& predictor_matrix();
+
+    // The matrix of the last predictor_matrix() call, and the nonzero I-M entries by
+    // their positions in L, for the resident CUDA assembly of the same matrix.
+    const Operator& prepared_predictor_matrix() const {
+        return predictor_;
+    }
+
+    const int* predictor_fixed_positions() const {
+        return im_position_.get();
+    }
+
+    const double* predictor_fixed_values() const {
+        return im_value_.get();
+    }
+
+    int predictor_fixed_count() const {
+        return static_cast<int>(im_position_.size);
+    }
 
    private:
     void build_response(const std::vector<int8_t>& active_rows);
