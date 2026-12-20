@@ -212,6 +212,9 @@ For non-periodic walls:
 This experiment assumes weak, slowly changing magnetic perturbations.
 It has no adaptive switching, subcycling, reflecting walls, damping or collisions.
 Only the full-orbit species resolve gyromotion, subject to timestep accuracy.
+Wall tests cover absorption with no secondary emission. The shared wall handler
+accepts `second_emission`, but guiding-center birth velocities and energy accounting
+have not been validated for that combination. Leave it disabled for these cases.
 
 OpenMP distributes occupied cells across threads. Each cell accumulates
 ordinary paths in one buffer. Rebased segments use their own stencil and

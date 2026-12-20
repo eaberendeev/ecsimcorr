@@ -75,6 +75,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void advance_magnetic_field();
     void advance_guiding_centers();
     void advance_full_orbits();
+    void drift_first_half(ParticlesArray& sp);
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
     Field3d quadratic_point_residual();

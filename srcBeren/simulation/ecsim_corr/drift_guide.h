@@ -21,6 +21,12 @@ struct MagneticAxis {
     std::array<std::array<double, 3>, 2> derivative{};
 };
 
+// S2 on the three nodes around the nearest node, with |d| <= 1/2.
+// Use the same polynomial for face gathers, secant endpoints and deposits.
+inline std::array<double, 3> face_weights(double d) {
+    return {0.5 * (0.5 - d) * (0.5 - d), 0.75 - d * d, 0.5 * (0.5 + d) * (0.5 + d)};
+}
+
 struct MagneticPoint {
     std::array<MagneticAxis, 3> axis;
 };
@@ -108,9 +114,7 @@ class Guide {
                     a.index[shift][m] = clamp_nonperiodic ? std::clamp(raw, 0, size_[axis] - 1) : raw;
                 }
             }
-            a.weight[shift][0] = 0.5 * (0.5 - d) * (0.5 - d);
-            a.weight[shift][1] = 0.75 - d * d;
-            a.weight[shift][2] = 0.5 * (0.5 + d) * (0.5 + d);
+            a.weight[shift] = face_weights(d);
             a.derivative[shift][0] = (d - 0.5) * inv_h;
             a.derivative[shift][1] = (-2.0 * d) * inv_h;
             a.derivative[shift][2] = (0.5 + d) * inv_h;
@@ -280,12 +284,10 @@ class Guide {
     }
 
     // Cancellation-free secant (|B(to)| - |B(from)|) / delta along one axis,
-    // fusing start and end field evaluations when time-varying. When `p_to_out`
-    // is provided, evaluates the endpoint B pair on the same stencil pass so
-    // callers avoid reading the 3D slice twice for each Itoh-Abe edge.
+    // fusing start and end field evaluations when time-varying. Evaluate the endpoint
+    // in the same pass unless the other path already computed that corner.
     double edge_secant(double from_coord, const MagneticPoint& from_pt, int axis, double delta,
-                       const StrengthPair& p_from, const StrengthPair* p_to_in,
-                       StrengthPair* p_to_out = nullptr) const {
+                       const StrengthPair& p_from, StrengthPair& p_to, bool reuse_endpoint = false) const {
         const double h = domain_.cell_size(axis);
         const double inv_h = 1.0 / h;
         const double du = delta * inv_h;
@@ -321,15 +323,13 @@ class Guide {
             if (std::abs(c1 - c0) > max_knot_steps) {
                 throw std::runtime_error("DriftKinetic trial displacement exceeds knot bound, reduce Dt");
             }
-            const auto add_piece = [&](int center, double d_mid, double theta, bool eval_end) {
+            const auto add_piece = [&](int center, double d_mid, double theta, bool eval_end) -> void {
                 const std::array<double, 3> dw{theta * (d_mid - 0.5) * inv_h, theta * (-2.0 * d_mid) * inv_h,
                                                theta * (0.5 + d_mid) * inv_h};
                 std::array<double, 3> w_end{};
                 if (eval_end) {
                     const double d1 = u1 - center;
-                    w_end[0] = 0.5 * (0.5 - d1) * (0.5 - d1);
-                    w_end[1] = 0.75 - d1 * d1;
-                    w_end[2] = 0.5 * (0.5 + d1) * (0.5 + d1);
+                    w_end = face_weights(d1);
                 }
                 std::array<int, 3> idx_a;
                 for (int m = 0; m < 3; ++m) {
@@ -385,7 +385,7 @@ class Guide {
                 }
             };
             if (c0 == c1) {
-                add_piece(c0, 0.5 * (u0 + u1) - c0, 1.0, p_to_out != nullptr);
+                add_piece(c0, 0.5 * (u0 + u1) - c0, 1.0, !reuse_endpoint);
             } else {
                 const int dir = c1 > c0 ? 1 : -1;
                 double pos = u0;
@@ -393,7 +393,7 @@ class Guide {
                     const bool is_last = center == c1;
                     const double next_pos = is_last ? u1 : center + 0.5 * dir;
                     const double theta = (next_pos - pos) / du;
-                    add_piece(center, 0.5 * (pos + next_pos) - center, theta, is_last && p_to_out != nullptr);
+                    add_piece(center, 0.5 * (pos + next_pos) - center, theta, is_last && !reuse_endpoint);
                     pos = next_pos;
                     if (is_last) {
                         break;
@@ -401,8 +401,7 @@ class Guide {
                 }
             }
         }
-        StrengthPair p_to;
-        if (p_to_out != nullptr) {
+        if (!reuse_endpoint) {
             check(to_start);
             if (two_levels) {
                 check(to_end);
@@ -410,9 +409,6 @@ class Guide {
             } else {
                 p_to = {to_start, to_start};
             }
-            *p_to_out = p_to;
-        } else {
-            p_to = *p_to_in;
         }
         if (two_levels) {
             return 0.5 * (betatron_direction(p_from.start, p_to.start).dot(d_start) +
@@ -621,8 +617,7 @@ class Guide {
         if (varying == 1) {
             const int axis = std::find(axis_constant_.begin(), axis_constant_.end(), false) - axis_constant_.begin();
             StrengthPair endpoint;
-            result.grad_strength[axis] =
-                edge_secant(start_r[axis], pt000, axis, displacement[axis], p000, nullptr, &endpoint);
+            result.grad_strength[axis] = edge_secant(start_r[axis], pt000, axis, displacement[axis], p000, endpoint);
             return result;
         }
         const MagneticPoint end = magnetic_point(start + displacement);
@@ -639,8 +634,8 @@ class Guide {
                 const bool last = --remaining == 0;
                 const bool reuse = last && direction < 0;
                 StrengthPair next;
-                const double slope = edge_secant(start_r[axis], corner, axis, displacement[axis], field,
-                                                 reuse ? &endpoint : nullptr, reuse ? nullptr : &next);
+                const double slope =
+                    edge_secant(start_r[axis], corner, axis, displacement[axis], field, last ? endpoint : next, reuse);
                 if (direction > 0) {
                     result.grad_strength[axis] = slope;
                 } else {
@@ -649,8 +644,6 @@ class Guide {
                 if (!last) {
                     corner.axis[axis] = end.axis[axis];
                     field = next;
-                } else if (!reuse) {
-                    endpoint = next;
                 }
             }
         }

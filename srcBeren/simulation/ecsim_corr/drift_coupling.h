@@ -118,9 +118,7 @@ inline bool try_accumulate_moment_buffer(MomentBuffer& buffer, const Vector3I& b
             local_idx[axis][shift][0] = first;
             local_idx[axis][shift][1] = first + 1;
             local_idx[axis][shift][2] = first + 2;
-            weight[axis][shift][0] = 0.5 * (0.5 - d) * (0.5 - d);
-            weight[axis][shift][1] = 0.75 - d * d;
-            weight[axis][shift][2] = 0.5 * (0.5 + d) * (0.5 + d);
+            weight[axis][shift] = face_weights(d);
         }
     }
     for (int c = 0; c < 3; ++c) {
@@ -268,7 +266,7 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
             // Start the next fixed-point solve at the previous trial endpoint.
             Endpoint& cached = paths.endpoints[index++];
             const Orbit guess = first_pass ? Orbit{{}, u} : Orbit{cached.position - start_coord, cached.parallel};
-            const auto sample = [&](const Vector3R& start_pos, const Vector3R& displacement) {
+            const auto sample = [&](const Vector3R& start_pos, const Vector3R& displacement) -> Fields {
                 return guide.sample_step(electric, start_pos, displacement, start_r, start_pt, start_pair);
             };
             const Orbit orbit = push(start_coord, u, mu, sp.charge(), sp.mass(), dt, sample, &guess, &cell_size);
@@ -279,27 +277,14 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
             }
             const Vector3R end_coord = start_coord + orbit.displacement;
             const Stencil3D<4> start = make_stencil_at<shape, 4>(domain.to_cell_coordinates(start_coord), origin);
-            const auto deposit_cb = [&](const Stencil3D<4>& a, const Stencil3D<4>& z, bool local) {
-                if (local) {
-                    decompose_esirkepov_current(a, z, scale.x(), scale.y(), scale.z(), buffer);
-                } else {
-                    CurrentBuffer<4> scratch;
-                    scratch.zero();
-                    decompose_esirkepov_current(a, z, scale.x(), scale.y(), scale.z(), scratch);
-                    flush_current_buffer(sp.currentOnGrid, scratch, to_storage_index(a.origin), domain.grid,
-                                         policy.periodic);
-                }
-            };
+            Particle trial = p;
+            trial.coord = end_coord;
             if (commit) {
-                // Record wall-crossing events against the stored particle address
-                // so BoundaryConditionHandler::apply_to_particles finds them.
+                // Wall events use the stored particle address until boundary application.
                 p.coord = end_coord;
-                visit_current_path<shape>(start, start_coord, p, domain, policy, deposit_cb);
-            } else {
-                Particle trial_end = p;
-                trial_end.coord = end_coord;
-                visit_current_path<shape>(start, start_coord, trial_end, domain, policy, deposit_cb);
             }
+            deposit_current_path<shape>(start, start_coord, commit ? p : trial, domain, policy, scale, buffer,
+                                        sp.currentOnGrid);
             if (moment && mu > 0.0) {
                 // Endpoint-averaged magnetization with exact betatron direction
                 // b_hat . (B^{n+1} - B^n) = |B^{n+1}| - |B^n| matches the temporal

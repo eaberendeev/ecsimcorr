@@ -3,6 +3,8 @@
 #include <omp.h>
 
 #include <Eigen/Dense>
+#include <cassert>
+#include <limits>
 
 #include "runtime/profiler.h"
 

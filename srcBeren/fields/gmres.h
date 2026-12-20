@@ -4,6 +4,7 @@
 #include <Eigen/IterativeLinearSolvers>
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 #include "runtime/profiler.h"
@@ -34,13 +35,19 @@ inline GmresResult solve_gmres(const Operator& matrix, const Eigen::DiagonalPrec
     using Vector = Eigen::VectorXd;
     RECORD_TIMER;
     const int n = static_cast<int>(rhs.size());
+    if (matrix.rows() != n || matrix.cols() != n || diagonal.rows() != n) {
+        throw std::invalid_argument("GMRES matrix, diagonal and RHS dimensions must agree");
+    }
+    if (!std::isfinite(tolerance) || tolerance <= 0.0 || max_iterations <= 0) {
+        throw std::invalid_argument("GMRES requires a positive finite tolerance and iteration budget");
+    }
     const int m = std::min({n, 100, max_iterations});
     x.setZero(n);
     const double initial_beta = std::sqrt(blas::squaredNorm(rhs));
     if (initial_beta == 0) {
         return {0, true, 0.0};
     }
-    if (!std::isfinite(initial_beta) || m <= 0) {
+    if (!std::isfinite(initial_beta)) {
         return {0, false, 1.0};
     }
     const auto multiply = [&matrix](const Vector& v, Vector& out) -> void {
@@ -51,14 +58,22 @@ inline GmresResult solve_gmres(const Operator& matrix, const Eigen::DiagonalPrec
             spmv(matrix, v, out, 128);
         }
     };
+    // Short Krylov vectors occur on thin periodic grids. Even a serialized
+    // OpenMP region per Arnoldi projection costs more than the vector update.
+    const auto add_scaled = [n](double alpha, const Vector& v, Vector& out) -> void {
+        if (blas::useOmp(n)) {
+            blas::axpby(alpha, v, 1.0, out);
+        } else {
+            out += alpha * v;
+        }
+    };
     double beta = initial_beta;
     const double target = tolerance * initial_beta;
     int iterations = 0;
     Vector& r = work.residual;
     Vector& w = work.product;
-    r.resize(n);
+    r = rhs;
     w.resize(n);
-    blas::copy(rhs, r);
     if (std::ssize(work.basis) < m) {
         work.basis.resize(m);
     }
@@ -66,8 +81,7 @@ inline GmresResult solve_gmres(const Operator& matrix, const Eigen::DiagonalPrec
     Eigen::VectorXd g(m + 1);
     std::vector<Eigen::JacobiRotation<double>> rotations(m);
     while (iterations < max_iterations) {
-        work.basis[0].resize(n);
-        blas::sum(1.0 / beta, r, 0.0, r, work.basis[0]);
+        work.basis[0] = (1.0 / beta) * r;
         g.setZero();
         g[0] = beta;
         int k = 0;
@@ -81,7 +95,7 @@ inline GmresResult solve_gmres(const Operator& matrix, const Eigen::DiagonalPrec
             h.col(j).setZero();
             for (int i = 0; i <= j; ++i) {
                 h(i, j) = blas::dot(w, work.basis[i]);
-                blas::axpby(-h(i, j), work.basis[i], 1.0, w);
+                add_scaled(-h(i, j), work.basis[i], w);
             }
             const double norm = std::sqrt(blas::squaredNorm(w));
             h(j + 1, j) = norm;
@@ -102,21 +116,20 @@ inline GmresResult solve_gmres(const Operator& matrix, const Eigen::DiagonalPrec
             if (std::abs(g[k]) <= target || basis_complete || k == m || iterations == max_iterations) {
                 break;
             }
-            work.basis[k].resize(n);
-            blas::sum(1.0 / norm, w, 0.0, w, work.basis[k]);
+            work.basis[k] = (1.0 / norm) * w;
         }
 
         const Vector y = h.topLeftCorner(k, k).triangularView<Eigen::Upper>().solve(g.head(k));
-        blas::fill(w, 0.0);
+        w.setZero();
         for (int i = 0; i < k; ++i) {
-            blas::axpby(y[i], work.basis[i], 1.0, w);
+            add_scaled(y[i], work.basis[i], w);
         }
         work.correction = diagonal.solve(w);
-        blas::axpby(1.0, work.correction, 1.0, x);
+        x += work.correction;
 
         // Always report the true residual, including at the iteration limit.
         multiply(x, w);
-        blas::sum(1.0, rhs, -1.0, w, r);
+        r = rhs - w;
         beta = std::sqrt(blas::squaredNorm(r));
         if (!std::isfinite(beta) || beta <= target || basis_complete) {
             break;

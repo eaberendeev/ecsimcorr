@@ -343,6 +343,25 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
     }
 }
 
+// Accumulate paths in the cell buffer. Only segments outside its stencil
+// need a separate buffer and an immediate scatter to the shared grid.
+template <ShapeFunction ShapeFn>
+inline void deposit_current_path(const Stencil3D<4>& start_shape, const Vector3R& start, const Particle& end,
+                                 const Domain& domain, const PathPolicy& policy, const Vector3R& scale,
+                                 CurrentBuffer<4>& buffer, Field3d& current) {
+    visit_current_path<ShapeFn>(
+        start_shape, start, end, domain, policy, [&](const Stencil3D<4>& a, const Stencil3D<4>& b, bool local) -> void {
+            if (local) {
+                decompose_esirkepov_current(a, b, scale.x(), scale.y(), scale.z(), buffer);
+            } else {
+                CurrentBuffer<4> scratch;
+                scratch.zero();
+                decompose_esirkepov_current(a, b, scale.x(), scale.y(), scale.z(), scratch);
+                flush_current_buffer(current, scratch, to_storage_index(a.origin), domain.grid, policy.periodic);
+            }
+        });
+}
+
 template <ShapeFunction ShapeFn, int ShapeSize>
 inline void move_and_calc_current_impl_reference(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
                                                  double charge, double mpw, const double dt, Field3d& fieldJ,
@@ -404,6 +423,7 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
     const double qy = charge * domain.cell_size().y() / (6 * dt) * mpw;
     const double qz = charge * domain.cell_size().z() / (6 * dt) * mpw;
 
+    const Vector3R scale(qx, qy, qz);
     const int sizeX = particlesData.size().x();
     const int sizeY = particlesData.size().y();
     const int sizeZ = particlesData.size().z();
@@ -434,19 +454,8 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
                             make_stencil_at<ShapeFn, SMAX>(domain.to_cell_coordinates(start), cell_origin);
                         particle.move(dt);
 
-                        visit_current_path<ShapeFn>(
-                            start_shape, start, particle, domain, policy,
-                            [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
-                                if (cell_local) {
-                                    decompose_esirkepov_current(a, b, qx, qy, qz, cellBuf);
-                                } else {
-                                    CurrentBuffer<SMAX> scratch;
-                                    scratch.zero();
-                                    decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                    flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid,
-                                                         policy.periodic);
-                                }
-                            });
+                        deposit_current_path<ShapeFn>(start_shape, start, particle, domain, policy, scale, cellBuf,
+                                                      fieldJ);
                     }
                     flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
                 }

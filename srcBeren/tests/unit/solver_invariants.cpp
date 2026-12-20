@@ -196,6 +196,16 @@ void gmres_and_diagonal_scaling_solve_skew_and_boundary_systems() {
     solvers::GmresWorkspace workspace;
     Eigen::DiagonalPreconditioner<double> diagonal(hall_matrix);
     Eigen::VectorXd actual;
+    const Eigen::VectorXd zero = Eigen::VectorXd::Zero(n);
+    for (double invalid : {-1.0, std::numeric_limits<double>::quiet_NaN()}) {
+        bool rejected = false;
+        try {
+            solvers::solve_gmres(hall_matrix, diagonal, zero, actual, invalid, 80, workspace);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check::require(rejected, "GMRES must validate tolerance even on a zero RHS");
+    }
     const solvers::GmresResult res = solvers::solve_gmres(hall_matrix, diagonal, rhs, actual, 1e-12, 80, workspace);
     const double rel = (hall_matrix * actual - rhs).norm() / rhs.norm();
     check::require(res.converged, "preconditioned GMRES must converge on Hall-like matrix");

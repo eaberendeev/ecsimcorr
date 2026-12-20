@@ -4,8 +4,8 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <map>
+#include <stdexcept>
 #include <vector>
 
 #include "drift_guide.h"
@@ -146,10 +146,10 @@ inline void scatter_response(const ResponseBlock& block, const Vector3I& node, c
                 continue;
             }
             const int* p = std::lower_bound(begin, end, col);
-            assert(p != end && *p == col);
-            if (p != end && *p == col) {
-                L.valuePtr()[p - L.innerIndexPtr()] += block[i][j];
+            if (p == end || *p != col) {
+                throw std::logic_error("Drift response entry outside the fixed sparsity pattern");
             }
+            L.valuePtr()[p - L.innerIndexPtr()] += block[i][j];
         }
     }
 }

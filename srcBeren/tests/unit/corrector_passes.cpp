@@ -354,7 +354,7 @@ void grid_mirror() {
                 if (p.velocity.z() <= 0) {
                     const double crossing = step - 1 + previous / (previous - p.velocity.z());
                     // Resolve the bounce to one slow step and the turning
-                    // position to the order of linear interpolation in B.
+                    // position to the O((k dx)^2) accuracy of the quadratic B-spline gather.
                     check::near(crossing, time, 1.0, "mirror time");
                     check::near(p.coord.z(), turn, turn * std::pow(k * 0.25, 2), "mirror position");
                     std::cout << "DK mirror time " << crossing << " expected " << time << "\n";
@@ -506,7 +506,7 @@ void nonlinear_gradient() {
         }
         const double relative = (point.y() - 1) / expected - 1;
         std::cout << "grad B cells " << cells << " relative error " << relative << "\n";
-        // Centered cell difference and linear interpolation both have O((k dx)^2) error.
+        // The derivative of the quadratic B-spline gather has O((k dx)^2) error here.
         check::near(relative, 0, std::pow(k * 20 / cells, 2), "nonlinear magnetic drift");
     }
 }
@@ -868,7 +868,7 @@ void discrete_gradient_and_betatron() {
                                (-0.5 * mu) * corr_drift::betatron_direction(p0.start, p0.end));
     corr_drift::deposit_moment(moment, guide.deposit_point(end),
                                (-0.5 * mu) * corr_drift::betatron_direction(p1.start, p1.end));
-    corr.bc_handler.apply_to_fields(moment, FieldType::CURRENT, domain);
+    corr.bc_handler.copy_periodic_nodes(moment, domain);
     const Field3d curl_m = corr.maxwell.curlB * moment;
     const IndexRange active = corr.bc_handler.active_range(domain.grid);
     const double work_e = dt * dot_product_sum(e_mid, curl_m, active);

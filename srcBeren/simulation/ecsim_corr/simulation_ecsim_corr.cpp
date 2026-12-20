@@ -195,21 +195,24 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A,
 }
 
 // First half: x^n -> x^{n+1/2}; v^n is unchanged except at walls.
+void SimulationEcsimCorr::drift_first_half(ParticlesArray& sp) {
+    ParticleBoundaryEvents events;
+    coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt_, sp.currentOnGrid,
+                                                  bc_handler.path_policy(sp, domain, &events));
+    // Apply the x^n -> x^{n+1/2} decisions before redistribution changes
+    // particle addresses. The snapshots are not used after this call.
+    bc_handler.apply_to_particles(sp, species, domain, &events);
+    sp.update_cells(domain);
+}
+
 void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     RECORD_TIMER;
     const double dt = dt_;
 
     fieldBFull = fieldB + fieldBInit;
 
-    for (auto& kv : charged_species) {
-        auto& sp = kv.second.get();
-        ParticleBoundaryEvents events;
-        coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid,
-                                                      bc_handler.path_policy(sp, domain, &events));
-        // Apply the x^n -> x^{n+1/2} decisions before redistribution changes
-        // particle addresses. The snapshots are not used after this call.
-        bc_handler.apply_to_particles(sp, species, domain, &events);
-        sp.update_cells(domain);
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
+        drift_first_half(entry.second.get());
     }
 
     // L and the predicted current J(x_{n+1/2}, v_n) in one pass.
@@ -336,11 +339,7 @@ void SimulationEcsimCorr::advance_guiding_centers() {
             continue;
         }
         // Keep the first half current unchanged until the last pass.
-        ParticleBoundaryEvents events;
-        coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt_, sp.currentOnGrid,
-                                                      bc_handler.path_policy(sp, domain, &events));
-        bc_handler.apply_to_particles(sp, species, domain, &events);
-        sp.update_cells(domain);
+        drift_first_half(sp);
         kinetic.try_emplace(entry.first);
     }
     corr_drift::assemble_response(field_system, species, drift_paths_, domain, start_guide, dt_,
