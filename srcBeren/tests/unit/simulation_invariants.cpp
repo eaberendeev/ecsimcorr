@@ -565,6 +565,154 @@ void corr_acceleration_matches_trajectory_current() {
     }
 }
 
+void split_local_conserves_energy_charge_and_absorbs_target(bool open_z, bool with_cylinder, bool reflect_z = false) {
+    nlohmann::json config = settings("ecsim_corr");
+    config["Dt"] = 0.5;
+    config["NumCellsX"] = 6;
+    config["NumCellsY"] = 6;
+    config["NumCellsZ"] = 6;
+    config["EnergyCorrection"] = "split_local";
+    config["LocalCorrectionBlockSize"] = 2;
+    config["QuadraticPointPredictor"] = true;
+    if (with_cylinder) {
+        config["CylinderDomain"] = {{"radius", 2.5}, {"center", {3.0, 3.0}}};
+        config["Boundary_conditions"] = nlohmann::json::parse(
+            R"([{"open":[{"face":"XMIN"},{"face":"XMAX"},{"face":"YMIN"},{"face":"YMAX"},{"face":"ZMIN"},{"face":"ZMAX"},{"face":"CYLINDER"}]}])");
+    } else if (reflect_z) {
+        config["Boundary_conditions"] = nlohmann::json::parse(
+            R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"}]},{"electron_reflection":{"face":"ZMAX","radius":10,"energy_threshold":100}}])");
+    } else if (open_z) {
+        config["Boundary_conditions"] = nlohmann::json::parse(
+            R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+    } else {
+        config["Boundary_conditions"] = nlohmann::json::parse(
+            R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])");
+    }
+    const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1.0, 4),
+                                                                           check::species("Ions", 1, 100, 1.0, 4)})}};
+    char program[] = "split_local_invariants";
+    char* argv[] = {program};
+    SimulationEcsimCorr simulation(config, particles, 1, argv);
+    simulation.init();
+
+    // Seed magnetized 3D plasma (including near-wall particles for open/cylinder absorption).
+    ParticlesArray& electrons = *simulation.species.at("Electrons");
+    ParticlesArray& ions = *simulation.species.at("Ions");
+    for (int ix = 0; ix < 6; ++ix) {
+        for (int iy = 0; iy < 6; ++iy) {
+            for (int iz = 0; iz < 6; ++iz) {
+                const Vector3R pos(ix + 0.5, iy + 0.5, iz + 0.5);
+                if (with_cylinder) {
+                    const double dx = pos.x() - 3.0;
+                    const double dy = pos.y() - 3.0;
+                    if (dx * dx + dy * dy >= 2.2 * 2.2)
+                        continue;
+                }
+                for (int p = 0; p < 4; ++p) {
+                    const double s1 = (p % 2 == 0) ? 1.0 : -1.0;
+                    const double s2 = (p < 2) ? 1.0 : -1.0;
+                    const Vector3R ve(0.12 * s1 + 0.02 * (ix - 2), 0.10 * s2, 0.08 * s1 * s2);
+                    const Vector3R vi(-0.01 * s1, 0.01 * s2, -0.01 * s1 * s2);
+                    electrons.add_particle(Particle(pos, ve));
+                    ions.add_particle(Particle(pos, vi));
+                }
+            }
+        }
+    }
+    const Grid& grid = simulation.domain.grid;
+    for (int i = 0; i < grid.size().x(); ++i) {
+        for (int j = 0; j < grid.size().y(); ++j) {
+            for (int k = 0; k < grid.size().z(); ++k) {
+                simulation.fieldBInit(i, j, k, 2) = 0.4;
+                simulation.fieldBInit(i, j, k, 0) = 0.1;
+                if (!open_z && !with_cylinder) {
+                    const double phase = 2.0 * M_PI * static_cast<double>(i) / 6.0;
+                    simulation.fieldEn(i, j, k, 0) = 0.05 * std::sin(phase);
+                    simulation.fieldEn(i, j, k, 2) = 0.03 * std::cos(phase);
+                }
+            }
+        }
+    }
+    simulation.bc_handler.apply_to_fields(simulation.fieldEn, FieldType::ELECTRIC, simulation.domain);
+
+    for (int step = 1; step <= 6; ++step) {
+        simulation.prepare_step(step);
+        simulation.make_step(step);
+        Diagnostics diag(simulation.species);
+        simulation.diagnostic_values(diag);
+        check::require(diag.values.at("energyConserve") < 1e-11,
+                       "split_local exact step energy balance at step " + std::to_string(step));
+        if (!open_z && !with_cylinder) {
+            const double target = std::abs(diag.values.at("corrTarget"));
+            const double rem = std::abs(diag.values.at("corrRemainder"));
+            check::require(rem <= 1e-11 * std::max(target, 1.0),
+                           "split_local absorbs virtually all periodic target locally");
+        }
+    }
+    simulation.finalize();
+}
+
+void split_local_handles_sparse_cold_and_invalid_config() {
+    // Invalid option rejection
+    {
+        nlohmann::json bad = settings("ecsim_corr");
+        bad["EnergyCorrection"] = "bogus";
+        const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("e", -1, 1, 1.0, 1)})}};
+        char program[] = "split_local_bad";
+        char* argv[] = {program};
+        SimulationEcsimCorr sim(bad, particles, 1, argv);
+        bool threw = false;
+        try {
+            sim.init();
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check::require(threw, "reject unknown EnergyCorrection");
+    }
+    {
+        nlohmann::json bad = settings("ecsim_corr");
+        bad["EnergyCorrection"] = "split_local";
+        bad["LocalCorrectionBlockSize"] = 0;
+        const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("e", -1, 1, 1.0, 1)})}};
+        char program[] = "split_local_bad_block";
+        char* argv[] = {program};
+        SimulationEcsimCorr sim(bad, particles, 1, argv);
+        bool threw = false;
+        try {
+            sim.init();
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check::require(threw, "reject nonpositive LocalCorrectionBlockSize");
+    }
+    // Single cold particle in a 4x4x4 box (K_th == 0, count == 1): must run cleanly and conserve energy.
+    {
+        nlohmann::json config = settings("ecsim_corr");
+        config["Dt"] = 0.25;
+        config["EnergyCorrection"] = "split_local";
+        config["LocalCorrectionBlockSize"] = 2;
+        const nlohmann::json particles = {
+            {"particles", nlohmann::json::array({check::species("Beam", -1, 1, 0.01, 1)})}};
+        char program[] = "split_local_sparse";
+        char* argv[] = {program};
+        SimulationEcsimCorr sim(config, particles, 1, argv);
+        sim.init();
+        sim.species.at("Beam")->add_particle(Particle(Vector3R(1.5, 1.5, 1.5), Vector3R(0.2, 0.0, 0.0)));
+        const Grid& grid = sim.domain.grid;
+        for (int i = 0; i < grid.size().x(); ++i)
+            for (int j = 0; j < grid.size().y(); ++j)
+                for (int k = 0; k < grid.size().z(); ++k) sim.fieldEn(i, j, k, 0) = 0.05;
+        for (int step = 1; step <= 4; ++step) {
+            sim.prepare_step(step);
+            sim.make_step(step);
+            Diagnostics diag(sim.species);
+            sim.diagnostic_values(diag);
+            check::near(diag.values.at("energyConserve"), 0.0, 1e-12, "sparse single-particle split_local balance");
+        }
+        sim.finalize();
+    }
+}
+
 int main() {
     return check::run([] {
         Simulation default_simulation;
@@ -605,5 +753,15 @@ int main() {
                         velocity_correction_adds_current_work_and_rejects_invalid_energy);
         check::scenario("Corr acceleration matches the instantaneous trajectory current for all Yee components",
                         corr_acceleration_matches_trajectory_current);
+        check::scenario("Corr split_local: periodic energy balance and local target absorption",
+                        [] { split_local_conserves_energy_charge_and_absorbs_target(false, false); });
+        check::scenario("Corr split_local: open Z walls energy balance",
+                        [] { split_local_conserves_energy_charge_and_absorbs_target(true, false); });
+        check::scenario("Corr split_local: open cylinder wall energy balance",
+                        [] { split_local_conserves_energy_charge_and_absorbs_target(true, true); });
+        check::scenario("Corr split_local: reflecting Z wall energy balance",
+                        [] { split_local_conserves_energy_charge_and_absorbs_target(true, false, true); });
+        check::scenario("Corr split_local: sparse cold beam and invalid config rejection",
+                        split_local_handles_sparse_cold_and_invalid_config);
     });
 }

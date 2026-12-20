@@ -78,8 +78,14 @@ class ParticleBoundaryEvents {
 
     size_t size() const {
         size_t count = 0;
-        for (const auto& entries : threads_) count += entries.size();
+        for (const std::vector<Entry>& entries : threads_) count += entries.size();
         return count;
+    }
+
+    template <typename Visitor>
+    void for_each(Visitor&& visitor) const {
+        for (const std::vector<Entry>& entries : threads_)
+            for (const Entry& entry : entries) visitor(*entry.particle, entry.fate);
     }
 };
 
