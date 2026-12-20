@@ -68,12 +68,15 @@ double reference_radial(double rr, const Er0Params& p) {
             return ring * cosine_ring(p.r0);
         case Er0Profile::Plateau: {
             const double plateau = -p.potential_drop / p.r0;
-            if (rr < p.width)
+            if (rr < p.width) {
                 return 0.5 * plateau * (1.0 - std::cos(kPi * rr / p.width));
-            if (rr <= p.r0)
+            }
+            if (rr <= p.r0) {
                 return plateau;
-            if (rr < p.r0 + p.width)
+            }
+            if (rr < p.r0 + p.width) {
                 return 0.5 * plateau * (1.0 + std::cos(kPi * (rr - p.r0) / p.width));
+            }
             return 0.0;
         }
         case Er0Profile::Reversed:
@@ -274,8 +277,8 @@ void check_profile_zmin(const std::string& name, const std::string& er0_json, co
                         double expected_drop) {
     Domain domain = make_domain();
     BoundaryConditionHandler handler;
-    handler = boundary_conditions_from_config(
-        bc_json(R"([{"open": [{"face": "ZMAX"}]}, {"er0": )" + er0_json + "}]"), domain);
+    handler = boundary_conditions_from_config(bc_json(R"([{"open": [{"face": "ZMAX"}]}, {"er0": )" + er0_json + "}]"),
+                                              domain);
     const std::vector<ElectricDirichletEntry>& entries = handler.electric_dirichlet(domain);
     check_mask_matches(entries, build_expected(domain, Face::ZMIN, p), "ZMIN " + name);
 
@@ -313,8 +316,9 @@ void test_mask_zmin_cosine() {
     p.profile = Er0Profile::Cosine;
     p.r0 = 1.0;
     p.width = 1.0;
-    check_profile_zmin("cosine", R"({"face": "ZMIN", "profile": "cosine", "r0": 1.0, "width": 1.0, )"
-                                 R"("potential_drop": 0.1, "mode": "solv"})",
+    check_profile_zmin("cosine",
+                       R"({"face": "ZMIN", "profile": "cosine", "r0": 1.0, "width": 1.0, )"
+                       R"("potential_drop": 0.1, "mode": "solv"})",
                        p, -p.potential_drop);
 }
 
@@ -323,8 +327,9 @@ void test_mask_zmin_plateau() {
     p.profile = Er0Profile::Plateau;
     p.r0 = 2.5;
     p.width = 1.0;
-    check_profile_zmin("plateau", R"({"face": "ZMIN", "profile": "plateau", "r0": 2.5, "width": 1.0, )"
-                                  R"("potential_drop": 0.1, "mode": "solv"})",
+    check_profile_zmin("plateau",
+                       R"({"face": "ZMIN", "profile": "plateau", "r0": 2.5, "width": 1.0, )"
+                       R"("potential_drop": 0.1, "mode": "solv"})",
                        p, -p.potential_drop);
 }
 
@@ -334,8 +339,9 @@ void test_mask_zmin_reversed() {
     p.profile = Er0Profile::Reversed;
     p.r0 = 2.0;
     p.width = 1.0;
-    check_profile_zmin("reversed", R"({"face": "ZMIN", "profile": "reversed", "r0": 2.0, "width": 1.0, )"
-                                   R"("potential_drop": 0.1, "mode": "solv"})",
+    check_profile_zmin("reversed",
+                       R"({"face": "ZMIN", "profile": "reversed", "r0": 2.0, "width": 1.0, )"
+                       R"("potential_drop": 0.1, "mode": "solv"})",
                        p, 0.0);
 }
 
@@ -428,9 +434,10 @@ void test_mask_with_actual_halo_and_anisotropic_cells() {
         Field3d rhs(domain.size(), 3);
         rhs.data().setConstant(17);
         impose_dirichlet_rhs(rhs, entries, domain);
-        for (const auto& entry : entries)
+        for (const auto& entry : entries) {
             check::near(rhs[entry.row], entry.value, kEps,
                         "prescribed value reaches the same raw RHS degree of freedom");
+        }
     }
 }
 
@@ -508,7 +515,8 @@ int main() {
     return check::run([] {
         check::scenario("ZMIN prescribed Yee values and extra ghost-plane zeros", test_mask_zmin);
         check::scenario("ZMAX prescribed Yee values and extra ghost-plane zeros", test_mask_zmax);
-        check::scenario("Cosine radial profile: independent edge integrals, zero curl and the full drop", test_mask_zmin_cosine);
+        check::scenario("Cosine radial profile: independent edge integrals, zero curl and the full drop",
+                        test_mask_zmin_cosine);
         check::scenario("Plateau radial profile: independent edge integrals, zero curl and the full drop",
                         test_mask_zmin_plateau);
         check::scenario("Reversed radial profile: independent edge integrals, zero curl and no net drop",

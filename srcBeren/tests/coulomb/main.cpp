@@ -37,24 +37,28 @@ struct Stats {
 Stats compute_stats(ParticlesArray& sp) {
     Vector3R mean_velocity(0.0, 0.0, 0.0);
     size_t count = 0;
-    for (int cell = 0; cell < sp.size(); ++cell)
+    for (int cell = 0; cell < sp.size(); ++cell) {
         for (const Particle& particle : sp(cell)) {
             mean_velocity += particle.velocity;
             ++count;
         }
-    if (count == 0)
+    }
+    if (count == 0) {
         return {0, 0, 0, 0};
+    }
     mean_velocity /= static_cast<double>(count);
 
     Vector3R thermal_second_moment(0.0, 0.0, 0.0);
     double kinetic_second_moment = 0;
-    for (int cell = 0; cell < sp.size(); ++cell)
+    for (int cell = 0; cell < sp.size(); ++cell) {
         for (const Particle& particle : sp(cell)) {
             const Vector3R thermal_velocity = particle.velocity - mean_velocity;
-            for (int axis = 0; axis < 3; ++axis)
+            for (int axis = 0; axis < 3; ++axis) {
                 thermal_second_moment[axis] += thermal_velocity[axis] * thermal_velocity[axis];
+            }
             kinetic_second_moment += particle.velocity.squaredNorm();
         }
+    }
     const double mass = sp.mass();
     const double parallel = mass * thermal_second_moment.x() / count;
     const double perpendicular = 0.5 * mass * (thermal_second_moment.y() + thermal_second_moment.z()) / count;
@@ -156,8 +160,9 @@ void run_test_isotropization(const std::string& test_name, double charge, double
 
     std::string fname = test_name + ".csv";
     std::ofstream out(fname);
-    if (!out)
+    if (!out) {
         throw std::runtime_error("Cannot write relaxation data: " + fname);
+    }
     out << std::setprecision(17);
     out << "step,time,T_par,T_perp,T_total,Etotal,Etotal_rel_err\n";
     out << "0,0," << s0.T_par << "," << s0.T_perp << "," << s0.T_total << "," << s0.Etotal << ",0\n";
@@ -236,8 +241,9 @@ void run_test_equilibration(const std::string& test_name, double charge1, double
 
     std::string fname = test_name + ".csv";
     std::ofstream out(fname);
-    if (!out)
+    if (!out) {
         throw std::runtime_error("Cannot write relaxation data: " + fname);
+    }
     out << std::setprecision(17);
     out << "step,time,T1,T2,Etotal,Etotal_rel_err\n";
     out << "0,0," << s0_1.T_total << "," << s0_2.T_total << "," << E0 << ",0\n";
@@ -334,8 +340,9 @@ void run_test_multispecies(const std::string& test_name, const std::vector<Speci
         fill_maxwellian(*species.back(), spec.count, sigma, sigma, sigma, spec.seed);
     }
     std::vector<double> initial_temperatures;
-    for (const std::unique_ptr<ParticlesArray>& sp : species)
+    for (const std::unique_ptr<ParticlesArray>& sp : species) {
         initial_temperatures.push_back(compute_stats(*sp).T_total);
+    }
     std::vector<std::unique_ptr<CoulombCollisionOperator>> same, different;
     std::vector<std::pair<int, int>> pairs;
     for (size_t a = 0; a < specs.size(); ++a) {
@@ -348,18 +355,25 @@ void run_test_multispecies(const std::string& test_name, const std::vector<Speci
     }
 
     std::ofstream out(test_name + ".csv");
-    if (!out)
+    if (!out) {
         throw std::runtime_error("Cannot write relaxation data: " + test_name + ".csv");
+    }
     out << std::setprecision(17) << "step,time";
-    for (size_t k = 0; k < specs.size(); ++k) out << ",T" << k;
+    for (size_t k = 0; k < specs.size(); ++k) {
+        out << ",T" << k;
+    }
     out << ",Etotal,Etotal_rel_err\n";
     const double E0 = write_temperatures(out, 0, dt, species, 0);
     for (int step = 1; step <= num_steps; ++step) {
-        for (size_t a = 0; a < specs.size(); ++a) same[a]->collide_same_type(*species[a], dt);
-        for (size_t k = 0; k < pairs.size(); ++k)
+        for (size_t a = 0; a < specs.size(); ++a) {
+            same[a]->collide_same_type(*species[a], dt);
+        }
+        for (size_t k = 0; k < pairs.size(); ++k) {
             different[k]->collide_diff_type(*species[pairs[k].first], *species[pairs[k].second], dt);
-        if (step % diag_interval == 0)
+        }
+        if (step % diag_interval == 0) {
             write_temperatures(out, step, dt, species, E0);
+        }
     }
 
     nlohmann::json params;
@@ -369,10 +383,11 @@ void run_test_multispecies(const std::string& test_name, const std::vector<Speci
     params["dt"] = dt;
     params["num_steps"] = num_steps;
     params["diag_interval"] = diag_interval;
-    if (!reference.empty())
+    if (!reference.empty()) {
         params["reference"] = reference;
+    }
     params["species"] = nlohmann::json::array();
-    for (size_t k = 0; k < specs.size(); ++k)
+    for (size_t k = 0; k < specs.size(); ++k) {
         params["species"].push_back({{"name", specs[k].name},
                                      {"charge", specs[k].charge},
                                      {"mass", specs[k].mass},
@@ -380,6 +395,7 @@ void run_test_multispecies(const std::string& test_name, const std::vector<Speci
                                      {"N", specs[k].count},
                                      {"n_density", static_cast<double>(specs[k].count) / specs[k].npc},
                                      {"T0", initial_temperatures[k]}});
+    }
     std::ofstream(test_name + "_params.json") << params.dump(2);
     std::cout << "  " << specs.size() << " species, " << pairs.size() << " interspecies channels, output " << test_name
               << ".csv\n";

@@ -19,8 +19,9 @@ namespace {
 int decimals_of(double dt) {
     int decimals = 0;
     for (double scaled = dt; decimals < 12 && std::abs(scaled - std::round(scaled)) > 1e-9 * std::max(1.0, scaled);
-         scaled *= 10)
+         scaled *= 10) {
         ++decimals;
+    }
     return decimals;
 }
 }   // namespace
@@ -28,17 +29,20 @@ int decimals_of(double dt) {
 ChargeContinuityOutput::ChargeContinuityOutput(double dt, int interval)
     : file_("continuity.txt"), dt_(dt), interval_(interval) {
     RECORD_TIMER;
-    if (!file_.is_open())
+    if (!file_.is_open()) {
         throw std::runtime_error("Cannot open continuity.txt for writing");
+    }
     file_ << "Time L2 Linf\n";
 }
 
 void ChargeContinuityOutput::output(int timestep, const Diagnostics& values, const DiagnosticMeasurements&) {
     RECORD_TIMER;
-    if (!checks_charge_continuity(timestep))
+    if (!checks_charge_continuity(timestep)) {
         return;
-    if (!values.charge_continuity)
+    }
+    if (!values.charge_continuity) {
         throw std::logic_error("Charge continuity endpoints were not measured for this step");
+    }
     const auto& residual = *values.charge_continuity;
     file_ << std::setprecision(12) << timestep * dt_ << ' ' << residual.l2 << ' ' << residual.linf << '\n';
     file_.flush();
@@ -60,8 +64,9 @@ TableOutput::TableOutput(const std::string& filename, double dt, int interval)
 
 void TableOutput::output(int timestep, const Diagnostics& diag, const DiagnosticMeasurements&) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0)
+    if (timestep % interval_ != 0) {
         return;
+    }
 
     std::stringstream ss;
     if (!header_written_) {

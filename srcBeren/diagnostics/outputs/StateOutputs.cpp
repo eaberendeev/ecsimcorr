@@ -11,25 +11,23 @@
 // ============================================================
 //  RecoveryOutput
 // ============================================================
-RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval)
-    : fieldEn_(fieldEn), fieldBn_(fieldBn), species_(species), interval_(interval) {
+RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval,
+                               int initial_step)
+    : fieldEn_(fieldEn), fieldBn_(fieldBn), species_(species), interval_(interval), initial_step_(initial_step) {
     RECORD_TIMER;
     ensure_directory(".//Recovery");
     ensure_directory(".//Recovery//Fields");
     ensure_directory(".//Recovery//Particles");
-    for (const auto& kv : species_) {
-        ensure_directory(".//Recovery//Particles//" + kv.second->name());
-    }
 }
 
-void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
+void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measurements) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0)
-        return;
-    for (const auto& kv : species_) {
-        write_particles_to_recovery(kv.second.get(), timestep, interval_);
+    if (timestep == 0) {
+        timestep = initial_step_;
     }
-    write_fields_to_recovery(fieldEn_, fieldBn_, timestep, interval_);
+    if (timestep % interval_ == 0) {
+        write_recovery(fieldEn_, fieldBn_, species_, timestep, measurements.pending_dt());
+    }
 }
 
 // ============================================================
@@ -44,8 +42,9 @@ Fields3DOutput::Fields3DOutput(const std::vector<OutputField>& fields, const std
 
 void Fields3DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
     RECORD_TIMER;
-    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end())
+    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end()) {
         return;
+    }
     for (const auto& selected : fields_) {
         const std::string filename =
             ".//Fields//Diag3D//" + std::string(selected.basename) + "_" + std::to_string(timestep) + ".3d";
@@ -73,18 +72,24 @@ Full3DAllOutput::Full3DAllOutput(const Field3d& fieldEn, const Field3d& fieldBn,
     ensure_directory(".//Full3D");
     ensure_directory(".//Full3D//Fields");
     ensure_directory(".//Full3D//Particles");
-    for (const auto& kv : species_) ensure_directory(".//Full3D//Particles//" + kv.second->name());
+    for (const auto& kv : species_) {
+        ensure_directory(".//Full3D//Particles//" + kv.second->name());
+    }
 }
 
 void Full3DAllOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
-    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) != timesteps_.end())
-        for (const auto& [name, species] : species_) measured.request_density(name);
+    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) != timesteps_.end()) {
+        for (const auto& [name, species] : species_) {
+            measured.request_density(name);
+        }
+    }
 }
 
 void Full3DAllOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
-    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end())
+    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end()) {
         return;
+    }
 
     std::string tstr = std::to_string(timestep);
 

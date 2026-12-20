@@ -78,6 +78,9 @@ class Simulation {
 
     // Collisions
     CollisionManager collision_manager;
+
+   protected:
+    nlohmann::json recovery_manifest_ = nlohmann::json::object();
 };
 
 std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config,

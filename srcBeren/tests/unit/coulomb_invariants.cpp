@@ -19,12 +19,13 @@ Moments moments(const Species& species) {
     Moments result;
     for (const auto& entry : species) {
         const auto& sp = *entry.second;
-        for (int cell = 0; cell < sp.size(); ++cell)
+        for (int cell = 0; cell < sp.size(); ++cell) {
             for (const Particle& p : sp(cell)) {
                 result.momentum += sp.mpw() * sp.mass() * p.velocity;
                 result.momentum_scale += sp.mpw() * sp.mass() * p.velocity.norm();
                 result.energy += 0.5 * sp.mpw() * sp.mass() * p.velocity.dot(p.velocity);
             }
+        }
     }
     return result;
 }
@@ -35,12 +36,13 @@ Species mixture(const Domain& domain, int n1, int n2, double density = 1, int io
         auto cfg = check::species(name, name == "e" ? -1 : 1, name == "e" ? 1 : 7, density, name == "e" ? 8 : ion_ppc);
         auto sp = std::make_unique<ParticlesArray>(cfg, domain);
         const int n = name == "e" ? n1 : n2;
-        for (int cell = 0; cell < 3; ++cell)
+        for (int cell = 0; cell < 3; ++cell) {
             for (int i = 0; i < n; ++i) {
                 const double t = i + cell * 0.7 + (name == "e" ? 0.1 : 0.6);
                 sp->add_particle(Particle(Vector3R(0.5 + cell, 0.5, 0.5),
                                           Vector3R(0.01 * std::sin(t), 0.02 * std::cos(t), 0.01 * (i - 2))));
             }
+        }
         species.emplace(name, std::move(sp));
     }
     return species;
@@ -50,8 +52,11 @@ std::vector<Vector3R> velocities(const Species& species) {
     std::vector<Vector3R> result;
     for (const std::string name : {"e", "i"}) {
         const auto& sp = *species.at(name);
-        for (int cell = 0; cell < sp.size(); ++cell)
-            for (const Particle& p : sp(cell)) result.push_back(p.velocity);
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            for (const Particle& p : sp(cell)) {
+                result.push_back(p.velocity);
+            }
+        }
     }
     return result;
 }
@@ -84,16 +89,19 @@ void axial_relative_velocity() {
             check::vector(final.momentum, initial.momentum, 1e-15, "elastic scattering changed total momentum");
             for (const auto& entry : species) {
                 const auto& sp = *entry.second;
-                for (int cell = 0; cell < sp.size(); ++cell)
+                for (int cell = 0; cell < sp.size(); ++cell) {
                     for (const Particle& p : sp(cell)) {
                         check::vector(p.coord, position, 0, "collision moved particle position");
-                        for (int d = 0; d < 3; ++d)
+                        for (int d = 0; d < 3; ++d) {
                             check::require(std::isfinite(p.velocity[d]), "collision produced nonfinite velocity");
+                        }
                     }
+                }
             }
             if (relative_z == 0) {
-                for (size_t i = 0; i < after.size(); ++i)
+                for (size_t i = 0; i < after.size(); ++i) {
                     check::vector(after[i], before[i], 0, "zero relative speed changed velocities");
+                }
             } else {
                 check::require((after[0] - before[0]).norm() > 1e-14,
                                "positive collision rate did not scatter the axial pair");
@@ -106,7 +114,7 @@ void conservation_and_random_streams() {
     Domain domain;
     domain.init(Vector3I(4, 2, 2), Vector3R(1, 1, 1));
     // Ion weight 1/8, then 1/2 and 1/32 of the electron weight: the moment correction must keep both exact.
-    for (int ion_ppc : {8, 2, 32})
+    for (int ion_ppc : {8, 2, 32}) {
         for (int n : {0, 1, 2, 3, 5, 8}) {
             auto species = mixture(domain, n, 7, 1, ion_ppc);
             const auto initial = moments(species);
@@ -122,6 +130,7 @@ void conservation_and_random_streams() {
             check::near(final.energy, initial.energy, 1e-14, "Coulomb energy conservation: odd/even/unequal counts");
             check::vector(final.momentum, initial.momentum, 1e-13, "Coulomb momentum conservation");
         }
+    }
     auto one = mixture(domain, 5, 3), four = mixture(domain, 5, 3);
     const auto before = velocities(one);
     CoulombCollisionOperator c1("e", "i", 1e10), c4("e", "i", 1e10);
@@ -131,9 +140,13 @@ void conservation_and_random_streams() {
     c4.apply(four, 0.03);
     auto a = velocities(one), b = velocities(four);
     bool changed = false;
-    for (size_t i = 0; i < a.size(); ++i) changed |= (a[i] - before[i]).norm() > 1e-14;
+    for (size_t i = 0; i < a.size(); ++i) {
+        changed |= (a[i] - before[i]).norm() > 1e-14;
+    }
     check::require(changed, "positive collision rate must actually scatter particles");
-    for (size_t i = 0; i < a.size(); ++i) check::vector(a[i], b[i], 0, "Coulomb RNG depends on thread count");
+    for (size_t i = 0; i < a.size(); ++i) {
+        check::vector(a[i], b[i], 0, "Coulomb RNG depends on thread count");
+    }
     // Density and dt enter only through n*dt: same stream must give the same collision.
     auto base = mixture(domain, 5, 3, 1), dense = mixture(domain, 5, 3, 2);
     CoulombCollisionOperator cb("e", "i", 1e10), cd("e", "i", 1e10);
@@ -141,10 +154,14 @@ void conservation_and_random_streams() {
     cd.apply(dense, 0.015);
     a = velocities(base);
     b = velocities(dense);
-    for (size_t i = 0; i < a.size(); ++i) check::vector(a[i], b[i], 1e-15, "Coulomb rate ignores species density");
+    for (size_t i = 0; i < a.size(); ++i) {
+        check::vector(a[i], b[i], 1e-15, "Coulomb rate ignores species density");
+    }
     cb.apply(base, 0);
     const auto after_zero = velocities(base);
-    for (size_t i = 0; i < a.size(); ++i) check::vector(a[i], after_zero[i], 0, "zero timestep changed velocities");
+    for (size_t i = 0; i < a.size(); ++i) {
+        check::vector(a[i], after_zero[i], 0, "zero timestep changed velocities");
+    }
 }
 
 // Cold electrons, hot electrons at weights 1/10 and 1/100 of them, and ions; every intra- and interspecies
@@ -162,19 +179,26 @@ void electron_populations_of_unequal_weight_conserve_moments() {
     for (size_t k = 0; k < names.size(); ++k) {
         auto sp =
             std::make_unique<ParticlesArray>(check::species(names[k], k == 3 ? 1 : -1, mass[k], 1, ppc[k]), domain);
-        for (int cell = 0; cell < 3; ++cell)
-            for (int i = 0; i < 2 + 3 * cell + static_cast<int>(k); ++i)
+        for (int cell = 0; cell < 3; ++cell) {
+            for (int i = 0; i < 2 + 3 * cell + static_cast<int>(k); ++i) {
                 sp->add_particle(Particle(Vector3R(0.5 + cell, 0.5, 0.5),
                                           thermal[k] * Vector3R(normal(engine), normal(engine), normal(engine))));
+            }
+        }
         species.emplace(names[k], std::move(sp));
     }
     std::vector<std::unique_ptr<CoulombCollisionOperator>> channels;
-    for (size_t a = 0; a < names.size(); ++a)
-        for (size_t b = a; b < names.size(); ++b)
+    for (size_t a = 0; a < names.size(); ++a) {
+        for (size_t b = a; b < names.size(); ++b) {
             channels.push_back(std::make_unique<CoulombCollisionOperator>(names[a], names[b], 1e13));
+        }
+    }
     const Moments initial = moments(species);
-    for (int step = 0; step < 20; ++step)
-        for (const std::unique_ptr<CoulombCollisionOperator>& channel : channels) channel->apply(species, 0.5);
+    for (int step = 0; step < 20; ++step) {
+        for (const std::unique_ptr<CoulombCollisionOperator>& channel : channels) {
+            channel->apply(species, 0.5);
+        }
+    }
     const Moments final = moments(species);
     std::cout << "Coulomb electron populations 1 : 1/10 : 1/100: |delta E|/E="
               << std::abs(final.energy / initial.energy - 1)
@@ -188,11 +212,12 @@ double temperature(const Species& species, const std::string& name) {
     const ParticlesArray& sp = *species.at(name);
     double sum = 0;
     int count = 0;
-    for (int cell = 0; cell < sp.size(); ++cell)
+    for (int cell = 0; cell < sp.size(); ++cell) {
         for (const Particle& p : sp(cell)) {
             sum += p.velocity.dot(p.velocity);
             ++count;
         }
+    }
     return sp.mass() * sum / (3.0 * count);
 }
 
@@ -214,9 +239,10 @@ void unequal_weights_relax_like_equal_weights() {
             auto sp = std::make_unique<ParticlesArray>(
                 check::species(name, electron ? -1 : 1, electron ? 1 : 4, 1000, ppc), domain);
             const double thermal = electron ? 0.02 : 0.002;
-            for (int i = 0; i < ppc; ++i)
+            for (int i = 0; i < ppc; ++i) {
                 sp->add_particle(Particle(Vector3R(0.5, 0.5, 0.5),
                                           thermal * Vector3R(normal(engine), normal(engine), normal(engine))));
+            }
             species.emplace(name, std::move(sp));
         }
         const double t0 = temperature(species, "i");
@@ -224,7 +250,9 @@ void unequal_weights_relax_like_equal_weights() {
         ion_temperature = t0;
         const auto initial = moments(species);
         CoulombCollisionOperator collisions("e", "i", 1e13);
-        for (int step = 0; step < 400; ++step) collisions.apply(species, 0.5);
+        for (int step = 0; step < 400; ++step) {
+            collisions.apply(species, 0.5);
+        }
         const auto final = moments(species);
         check::near(final.energy, initial.energy, 1e-13 * initial.energy, "weighted relaxation energy");
         std::cout << "weighted relaxation: run " << run

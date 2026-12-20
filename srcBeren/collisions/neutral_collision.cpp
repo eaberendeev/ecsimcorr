@@ -21,8 +21,9 @@ namespace {
 int macro_count(double events, double weight, std::uniform_real_distribution<double>& uniform, LehmerEngine& engine) {
     const double expected = events / weight;
     const double whole = std::floor(expected);
-    if (expected == whole)
+    if (expected == whole) {
         return static_cast<int>(whole);
+    }
     return static_cast<int>(whole) + (uniform(engine) < expected - whole ? 1 : 0);
 }
 
@@ -84,8 +85,9 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
         for (int pk = 0; pk < charged->size(); pk++) {
             int pInCell = (*charged)(pk).size();
             int nInCell = (*neutrals)(pk).size();
-            if (pInCell == 0 || nInCell == 0)
+            if (pInCell == 0 || nInCell == 0) {
                 continue;
+            }
 
             LehmerEngine rndEng = baseRndEng_;
             rndEng.discard(static_cast<int64_t>(pk) * collisionStreamStride);
@@ -107,19 +109,22 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
                     collider.collision_with_neutral(v1, v2, m1, m2, n_neutrals, dt, 1.0 / dt);
                 (*charged)(pk)[i].velocity = v1;
                 const bool exchanged = !is_collided && v2 != neutral_velocity;
-                if (!is_collided && !exchanged)
+                if (!is_collided && !exchanged) {
                     continue;
+                }
 
                 const int neutrals_hit =
                     std::min(current_neutral_count, macro_count(w_charged, w_neutral, uniform, rndEng));
                 if (exchanged) {
                     // Charge exchange: distinct hit neutrals take the former projectile velocity. Extra hits are
                     // drawn without repetition by moving the chosen neutrals behind the drawing range.
-                    if (neutrals_hit > 0)
+                    if (neutrals_hit > 0) {
                         neutrals_data[randomIndex].velocity = v2;
+                    }
                     int range = current_neutral_count;
-                    if (neutrals_hit > 1)
+                    if (neutrals_hit > 1) {
                         std::swap(neutrals_data[randomIndex], neutrals_data[--range]);
+                    }
                     for (int extra = 1; extra < neutrals_hit; ++extra) {
                         std::swap(neutrals_data[std::uniform_int_distribution<>(0, range - 1)(rndEng)],
                                   neutrals_data[range - 1]);
@@ -130,13 +135,19 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
                 const Vector3R coord = neutrals_data[randomIndex].coord;
                 const int new_electrons = macro_count(w_charged, w_electron, uniform, rndEng);
                 const int new_ions = paired_products ? new_electrons : macro_count(w_charged, w_ion, uniform, rndEng);
-                for (int k = 0; k < new_electrons; ++k) electrons->add_particle(Particle(coord, ve));
-                for (int k = 0; k < new_ions; ++k) ions->add_particle(Particle(coord, vi));
-                if (neutrals_hit > 0)
+                for (int k = 0; k < new_electrons; ++k) {
+                    electrons->add_particle(Particle(coord, ve));
+                }
+                for (int k = 0; k < new_ions; ++k) {
+                    ions->add_particle(Particle(coord, vi));
+                }
+                if (neutrals_hit > 0) {
                     remove_neutral(neutrals_data, randomIndex, current_neutral_count);
-                for (int extra = 1; extra < neutrals_hit; ++extra)
+                }
+                for (int extra = 1; extra < neutrals_hit; ++extra) {
                     remove_neutral(neutrals_data, std::uniform_int_distribution<>(0, current_neutral_count - 1)(rndEng),
                                    current_neutral_count);
+                }
             }
 
             if (current_neutral_count < static_cast<int>(neutrals_data.size())) {

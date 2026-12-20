@@ -24,8 +24,9 @@ inline Int parseIntegerEnv(const char* name, const char* rawValue) {
     const char* end = begin + raw.size();
 
     // std::stoll/std::stoul accepted a leading '+', while std::from_chars does not.
-    if (end - begin >= 2 && begin[0] == '+' && begin[1] >= '0' && begin[1] <= '9')
+    if (end - begin >= 2 && begin[0] == '+' && begin[1] >= '0' && begin[1] <= '9') {
         ++begin;
+    }
 
     Int parsed = 0;
     const auto result = std::from_chars(begin, end, parsed);

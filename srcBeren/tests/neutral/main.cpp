@@ -43,22 +43,28 @@ nlohmann::json species_config(const std::string& name, double charge, double mas
 
 double physical(const ParticlesArray& sp) {
     double total = 0;
-    for (int cell = 0; cell < sp.size(); ++cell) total += sp(cell).size();
+    for (int cell = 0; cell < sp.size(); ++cell) {
+        total += sp(cell).size();
+    }
     return total * sp.mpw();
 }
 
 int macroparticles(const ParticlesArray& sp) {
     int total = 0;
-    for (int cell = 0; cell < sp.size(); ++cell) total += sp(cell).size();
+    for (int cell = 0; cell < sp.size(); ++cell) {
+        total += sp(cell).size();
+    }
     return total;
 }
 
 // Ionization rate of one neutral: sum over beam macroparticles of w_p sigma(v_p) v_p (neutrals at rest).
 double neutral_ionization_rate(ColliderWithNeutrals& collider, const ParticlesArray& beam) {
     double rate = 0;
-    for (int cell = 0; cell < beam.size(); ++cell)
-        for (const Particle& p : beam(cell))
+    for (int cell = 0; cell < beam.size(); ++cell) {
+        for (const Particle& p : beam(cell)) {
             rate += collider.total_collision_frequency(p.velocity, Vector3R::Zero(), beam.mass(), beam.mpw());
+        }
+    }
     return rate;
 }
 
@@ -91,9 +97,10 @@ void run_case(const IonizationCase& c, int steps, double rate_dt, int diag_inter
         species.at("Beam")->add_particle(
             Particle(Vector3R(position(engine), position(engine), position(engine)), speed * dir));
     }
-    for (int i = 0; i < c.neutrals.count; ++i)
+    for (int i = 0; i < c.neutrals.count; ++i) {
         species.at("Neutrals")
             ->add_particle(Particle(Vector3R(position(engine), position(engine), position(engine)), Vector3R::Zero()));
+    }
 
     NeutralCollisionConfig config;
     config.charged_species = "Beam";
@@ -116,13 +123,15 @@ void run_case(const IonizationCase& c, int steps, double rate_dt, int diag_inter
     std::ofstream out(c.name + ".csv");
     out << std::setprecision(17) << "step,time,rate,neutrals,electrons,ions,electron_macros,ion_macros\n";
     for (int step = 0; step <= steps; ++step) {
-        if (step % diag_interval == 0)
+        if (step % diag_interval == 0) {
             out << step << "," << step * dt << "," << neutral_ionization_rate(rate_model, *species.at("Beam")) << ","
                 << physical(*species.at("Neutrals")) << "," << physical(*species.at("Electrons")) << ","
                 << physical(*species.at("Ions")) << "," << macroparticles(*species.at("Electrons")) << ","
                 << macroparticles(*species.at("Ions")) << "\n";
-        if (step < steps)
+        }
+        if (step < steps) {
             collisions.apply(species, dt);
+        }
     }
     nlohmann::json params = {{"case", c.name},
                              {"electron_beam", c.electron_beam},
@@ -173,6 +182,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     // nu dt = 0.01 at the start; 200 steps decay the neutrals by about e^-2.
-    for (const IonizationCase& c : cases(quick ? 4000 : 16000)) run_case(c, 200, 0.01, 5);
+    for (const IonizationCase& c : cases(quick ? 4000 : 16000)) {
+        run_case(c, 200, 0.01, 5);
+    }
     return 0;
 }

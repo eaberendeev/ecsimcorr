@@ -70,8 +70,9 @@ const bool collisionStatsEnabled = envOptions::getenvParsed<bool>("COLLISION_STA
 // timers, by contrast, include it).
 void log_collision_stats(const std::string& label, const std::vector<CoulombCollisionStats>& threadStats,
                          const std::vector<double>& threadTimes, int nthreads, int numCells) {
-    if (nthreads < 1)
+    if (nthreads < 1) {
         return;
+    }
 
     CoulombCollisionStats total;
     for (int t = 0; t < nthreads; ++t) {
@@ -137,8 +138,9 @@ double absorb_energy(std::vector<Particle>& cell, double mass, double excess, do
             Particle& b = cell[order[k + 1]];
             const Vector3R relative = a.velocity - b.velocity;
             const double cm_energy = 0.25 * mass * relative.dot(relative);   // reduced mass m/2
-            if (cm_energy == 0)
+            if (cm_energy == 0) {
                 continue;
+            }
             const double change = std::copysign(std::min(std::abs(excess), fraction * cm_energy), excess);
             const Vector3R shift = 0.5 * (std::sqrt(1.0 - change / cm_energy) - 1.0) * relative;
             a.velocity += shift;
@@ -146,8 +148,9 @@ double absorb_energy(std::vector<Particle>& cell, double mass, double excess, do
             excess -= change;
             changed = true;
         }
-        if (!changed)
+        if (!changed) {
             break;
+        }
     }
     return excess;
 }
@@ -160,13 +163,18 @@ void restore_moments(std::vector<Particle>& cell1, std::vector<Particle>& cell2,
     const CellMoments scattered = cell_moments(cell1, cell2, mass1, mass2);
     const double weighted_mass = std::ssize(cell1) * mass1 * w1 + std::ssize(cell2) * mass2 * w2;
     const Vector3R shift = (scattered.momentum - before.momentum) / weighted_mass;
-    for (Particle& p : cell1) p.velocity -= w1 * shift;
-    for (Particle& p : cell2) p.velocity -= w2 * shift;
+    for (Particle& p : cell1) {
+        p.velocity -= w1 * shift;
+    }
+    for (Particle& p : cell2) {
+        p.velocity -= w2 * shift;
+    }
     const CellMoments corrected = cell_moments(cell1, cell2, mass1, mass2);
     const double excess = corrected.energy1 + corrected.energy2 - before.energy1 - before.energy2;
     const double share1 = w1 * corrected.energy1, share2 = w2 * corrected.energy2;
-    if (excess == 0 || share1 + share2 == 0)
+    if (excess == 0 || share1 + share2 == 0) {
         return;
+    }
     const double excess1 = std::ssize(cell2) < 2   ? excess
                            : std::ssize(cell1) < 2 ? 0
                                                    : excess * share1 / (share1 + share2);
@@ -190,10 +198,12 @@ CoulombCollisionOperator::CoulombCollisionOperator(const std::string& species1, 
       coulomb_log_(coulomb_log),
       energy_correction_(energy_correction),
       stream_seed_(derive_stream_seed(envOptions::collisionSeed(), species1, species2)) {
-    if (!std::isfinite(n0_) || n0_ <= 0 || !std::isfinite(coulomb_log_) || coulomb_log_ < 0)
+    if (!std::isfinite(n0_) || n0_ <= 0 || !std::isfinite(coulomb_log_) || coulomb_log_ < 0) {
         throw std::invalid_argument("Coulomb collision requires n0 > 0 and finite nonnegative lnL");
-    if (!(energy_correction_ > 0 && energy_correction_ < 1))
+    }
+    if (!(energy_correction_ > 0 && energy_correction_ < 1)) {
         throw std::invalid_argument("Coulomb energy_correction_fraction must lie in (0, 1)");
+    }
 }
 
 std::string CoulombCollisionOperator::info() const {
@@ -229,8 +239,9 @@ Vector3R CoulombCollisionOperator::scatter(const Vector3R& v1, const Vector3R& v
         ++stats->pairs;
         stats->sum_var += variance;
         stats->max_var = std::max(stats->max_var, variance);
-        if (!(variance < 1.0))
+        if (!(variance < 1.0)) {
             ++stats->variance_ge1;
+        }
     }
 
     // Reuse one distribution object per thread.  param()/reset() reproduce the
@@ -279,10 +290,12 @@ Vector3R CoulombCollisionOperator::scatter(const Vector3R& v1, const Vector3R& v
 
 void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) {
     RECORD_TIMER;
-    if (!std::isfinite(dt) || dt < 0)
+    if (!std::isfinite(dt) || dt < 0) {
         throw std::invalid_argument("Coulomb timestep must be finite and nonnegative");
-    if (dt == 0)
+    }
+    if (dt == 0) {
         return;
+    }
     const double q = sp.charge();
     const double m1 = sp.mass();
     const int num_cells = sp.size();
@@ -322,8 +335,9 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
             std::vector<Particle>& cell = sp(pk);
             const int N = cell.size();
             if (N < 2) {
-                if (statsOn)
+                if (statsOn) {
                     ++threadStat.cells_skipped;
+                }
                 continue;
             }
 
@@ -398,8 +412,9 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
         }
     }
 
-    if (statsOn)
+    if (statsOn) {
         log_collision_stats(info(), threadStats, threadTimes, threadsUsed, num_cells);
+    }
 
     // No master advance: the per-cell seed already depends on apply_index_.
     ++apply_index_;
@@ -407,10 +422,12 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
 
 void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesArray& sp2, double dt) {
     RECORD_TIMER;
-    if (!std::isfinite(dt) || dt < 0)
+    if (!std::isfinite(dt) || dt < 0) {
         throw std::invalid_argument("Coulomb timestep must be finite and nonnegative");
-    if (sp1.cells().size() != sp2.cells().size())
+    }
+    if (sp1.cells().size() != sp2.cells().size()) {
         throw std::invalid_argument("Coulomb species must use the same grid");
+    }
     // Unequal weights (Angus et al. 2024): the density uses the larger weight, the heavier-weight particle
     // scatters with probability w_min / w_max, and each cell then restores momentum and energy exactly.
     const double w1 = sp1.mpw();
@@ -419,8 +436,9 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
     const double w_max = std::max(w1, w2);
     const double update1 = w1 > w2 ? w2 / w1 : 1.0;
     const double update2 = w2 > w1 ? w1 / w2 : 1.0;
-    if (dt == 0)
+    if (dt == 0) {
         return;
+    }
     const double q1 = sp1.charge();
     const double m1 = sp1.mass();
     const double q2 = sp2.charge();
@@ -465,8 +483,9 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
             const int N1 = cell1.size();
             const int N2 = cell2.size();
             if (N1 == 0 || N2 == 0) {
-                if (statsOn)
+                if (statsOn) {
                     ++threadStat.cells_skipped;
+                }
                 continue;
             }
 
@@ -477,8 +496,9 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
             const int N_large = sp1_is_larger ? N1 : N2;
             const int N_small = sp1_is_larger ? N2 : N1;
 
-            if (statsOn)
+            if (statsOn) {
                 threadStat.max_pairs_per_cell = std::max(threadStat.max_pairs_per_cell, int64_t{N_large});
+            }
 
             indices_large.resize(N_large);
             std::iota(indices_large.begin(), indices_large.end(), 0);
@@ -534,13 +554,16 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
                     continue;
                 }
                 const double draw = uniformDistr(rndEng);
-                if (update1 == 1.0 || draw < update1)
+                if (update1 == 1.0 || draw < update1) {
                     cell1[idx1].velocity += mu_over_m1 * du;
-                if (update2 == 1.0 || draw < update2)
+                }
+                if (update2 == 1.0 || draw < update2) {
                     cell2[idx2].velocity -= mu_over_m2 * du;
+                }
             }
-            if (weighted)
+            if (weighted) {
                 restore_moments(cell1, cell2, m1 * w1, m2 * w2, w1, w2, before, energy_correction_, rndEng);
+            }
         }
 
         if (statsOn) {
@@ -551,8 +574,9 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
         }
     }
 
-    if (statsOn)
+    if (statsOn) {
         log_collision_stats(info(), threadStats, threadTimes, threadsUsed, num_cells);
+    }
 
     // No master advance: the per-cell seed already depends on apply_index_.
     ++apply_index_;

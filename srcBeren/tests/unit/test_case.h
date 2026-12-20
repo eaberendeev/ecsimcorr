@@ -21,15 +21,17 @@ inline int& check_count() {
 
 inline void require(bool value, const std::string& message) {
     ++detail::check_count();
-    if (!value)
+    if (!value) {
         throw std::runtime_error(message);
+    }
 }
 
 inline void near(double actual, double expected, double tolerance, const std::string& message) {
     ++detail::check_count();
     if (std::isfinite(actual) && std::isfinite(expected) && std::isfinite(tolerance) && tolerance >= 0 &&
-        std::abs(actual - expected) <= tolerance)
+        std::abs(actual - expected) <= tolerance) {
         return;
+    }
     std::ostringstream details;
     details << std::scientific << std::setprecision(12) << message << ": actual=" << actual << ", expected=" << expected
             << ", tolerance=" << tolerance;
@@ -62,8 +64,9 @@ void scenario(const std::string& name, Test&& test) {
     } catch (const std::exception& error) {
         throw std::runtime_error(name + ": " + error.what());
     }
-    if (detail::check_count() == checks_before)
+    if (detail::check_count() == checks_before) {
         throw std::runtime_error(name + ": scenario performed no checks");
+    }
     std::cout << "[ PASS ] " << name << '\n';
 }
 
@@ -72,8 +75,9 @@ int run(Run&& test) {
     detail::check_count() = 0;
     try {
         test();
-        if (detail::check_count() == 0)
+        if (detail::check_count() == 0) {
             throw std::runtime_error("no checks executed");
+        }
         std::cout << "invariants passed\n";
         return 0;
     } catch (const std::exception& error) {

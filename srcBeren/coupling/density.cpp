@@ -38,12 +38,18 @@ struct Buffer3d {
 
     // Only zero stencil padding may be omitted when flushing a boundary block.
     bool padding_is_zero(const Vector3I& begin, const Vector3I& end) const {
-        for (int x = 0; x < size; ++x)
-            for (int y = 0; y < size; ++y)
-                for (int z = 0; z < size; ++z)
-                    if (x < begin.x() || x >= end.x() || y < begin.y() || y >= end.y() || z < begin.z() || z >= end.z())
-                        if ((*this)(x, y, z, 0) != 0.0)
+        for (int x = 0; x < size; ++x) {
+            for (int y = 0; y < size; ++y) {
+                for (int z = 0; z < size; ++z) {
+                    if (x < begin.x() || x >= end.x() || y < begin.y() || y >= end.y() || z < begin.z() ||
+                        z >= end.z()) {
+                        if ((*this)(x, y, z, 0) != 0.0) {
                             return false;
+                        }
+                    }
+                }
+            }
+        }
         return true;
     }
 
@@ -65,13 +71,15 @@ void flush_density_buffer(Field3d& density, const Buffer3d<Size>& buffer, const 
                        std::min(Size, sizes.z() - start.z()));
         assert(buffer.padding_is_zero(begin, end));
     }
-    for (int x = begin.x(); x < end.x(); ++x)
-        for (int y = begin.y(); y < end.y(); ++y)
+    for (int x = begin.x(); x < end.x(); ++x) {
+        for (int y = begin.y(); y < end.y(); ++y) {
             for (int z = begin.z(); z < end.z(); ++z) {
                 const Vector3I node = start + Vector3I(x, y, z);
 #pragma omp atomic update
                 density(node.x(), node.y(), node.z(), 0) += buffer(x, y, z, 0);
             }
+        }
+    }
 }
 
 template <ShapeFunction ShapeFn, int ShapeSize>
@@ -148,39 +156,46 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
                     Buffer3d<bufferSize> buffer;
                     buffer.zero();
                     bool empty = true;
-                    for (int x = 0; x < std::min(blockWidth, sizes.x() - i); ++x)
-                        for (int y = 0; y < std::min(blockWidth, sizes.y() - j); ++y)
+                    for (int x = 0; x < std::min(blockWidth, sizes.x() - i); ++x) {
+                        for (int y = 0; y < std::min(blockWidth, sizes.y() - j); ++y) {
                             for (int z = 0; z < std::min(blockWidth, sizes.z() - k); ++z) {
-                                if (!selected_cell(selected, i + x, j + y, k + z))
+                                if (!selected_cell(selected, i + x, j + y, k + z)) {
                                     continue;
+                                }
                                 const Vector3I cell_origin = origin + Vector3I(x, y, z);
                                 for (const Particle& particle : cells(i + x, j + y, k + z)) {
                                     empty = false;
                                     const Vector3R coord = domain.to_cell_coordinates(particle.coord);
                                     Stencil3D<N> stencil;
-                                    if constexpr (ST == ShapeType::Linear)
+                                    if constexpr (ST == ShapeType::Linear) {
                                         stencil = make_linear_stencil_at(coord, cell_origin);
-                                    else
+                                    } else {
                                         stencil = make_stencil_at<ShapeKernel<ST>::weight, N>(coord, cell_origin);
+                                    }
                                     for (int a = 0; a < N; ++a) {
                                         const double wx = stencil(a, Axis::X);
                                         for (int b = 0; b < N; ++b) {
                                             const double wxy = wx * stencil(b, Axis::Y);
-                                            for (int c = 0; c < N; ++c)
+                                            for (int c = 0; c < N; ++c) {
                                                 buffer(x + a, y + b, z + c, 0) += weight * wxy * stencil(c, Axis::Z);
+                                            }
                                         }
                                     }
                                 }
                             }
-                    if (empty)
+                        }
+                    }
+                    if (empty) {
                         continue;
+                    }
                     const bool isBoundaryBlock =
                         start.x() < 0 || start.y() < 0 || start.z() < 0 || start.x() + bufferSize > sizes.x() ||
                         start.y() + bufferSize > sizes.y() || start.z() + bufferSize > sizes.z();
-                    if (isBoundaryBlock)
+                    if (isBoundaryBlock) {
                         flush_density_buffer<true>(densityOnGrid, buffer, start);
-                    else
+                    } else {
                         flush_density_buffer<false>(densityOnGrid, buffer, start);
+                    }
                 }
             }
         }
@@ -196,7 +211,9 @@ void deposit_density(const ParticlesArray& species, Field3d& density) {
 
 template <ShapeType ST>
 void deposit_density(const ParticlesArray& species, Field3d& density, const CellLayers& cells) {
-    for (int axis = 0; axis < 3; ++axis) assert(std::ssize(cells[axis]) == species.cells().size()[axis]);
+    for (int axis = 0; axis < 3; ++axis) {
+        assert(std::ssize(cells[axis]) == species.cells().size()[axis]);
+    }
     deposit_density_impl<ST>(species, density, &cells);
 }
 

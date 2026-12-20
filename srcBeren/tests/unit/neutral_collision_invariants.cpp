@@ -117,8 +117,9 @@ void reaction_probability(bool electron, CollisionScheme scheme, ElectronIonizat
             max_energy_error = std::max(max_energy_error, error);
         } else {
             check::require(!ionized, "charge exchange must not create an electron-ion pair");
-            if ((projectile - incident).norm() == 0)
+            if ((projectile - incident).norm() == 0) {
                 continue;
+            }
             ++reacted;
             check::vector(projectile, stationary, 0, "CX projectile takes neutral velocity");
             check::vector(target, incident, 0, "CX neutral takes projectile velocity");
@@ -152,10 +153,12 @@ void charge_exchange_with_unequal_weights() {
         species.emplace("e", std::make_unique<ParticlesArray>(check::species("e", -1, 1, 1, 1), domain));
         species.emplace("p", std::make_unique<ParticlesArray>(check::species("p", 1, 1836, 1, 1), domain));
         const Vector3R beam_velocity(std::sqrt(2 * (1.0 / 511) / 1836), 0, 0);   // 1 keV protons
-        for (int i = 0; i < beam_count; ++i)
+        for (int i = 0; i < beam_count; ++i) {
             species.at("Beam")->add_particle(Particle(Vector3R(0.5, 0.5, 0.5), beam_velocity));
-        for (int i = 0; i < neutral_count; ++i)
+        }
+        for (int i = 0; i < neutral_count; ++i) {
             species.at("H")->add_particle(Particle(Vector3R(0.5, 0.5, 0.5), Vector3R::Zero()));
+        }
         const double w_beam = species.at("Beam")->mpw(), w_neutral = species.at("H")->mpw();
 
         NeutralCollisionConfig config;
@@ -178,8 +181,12 @@ void charge_exchange_with_unequal_weights() {
 
         int exchanged = 0, neutrals_hit = 0;
         for (int cell = 0; cell < species.at("Beam")->size(); ++cell) {
-            for (const Particle& p : (*species.at("Beam"))(cell)) exchanged += p.velocity.x() == 0;
-            for (const Particle& p : (*species.at("H"))(cell)) neutrals_hit += p.velocity.x() != 0;
+            for (const Particle& p : (*species.at("Beam"))(cell)) {
+                exchanged += p.velocity.x() == 0;
+            }
+            for (const Particle& p : (*species.at("H"))(cell)) {
+                neutrals_hit += p.velocity.x() != 0;
+            }
         }
         const double momentum_change = (neutrals_hit * w_neutral - exchanged * w_beam) * beam_velocity.x();
         // Sampling noise: the Bernoulli remainder of w_b/w_n per exchange, and hits on neutrals that already took
@@ -208,8 +215,9 @@ int main() {
         const auto original_model = get_electron_ionization_model();
         for (CollisionScheme scheme : {CollisionScheme::PHYSICAL_ONLY, CollisionScheme::NULL_COLLISION}) {
             reaction_probability(false, scheme, ElectronIonizationModel::Approximation);
-            for (auto model : {ElectronIonizationModel::Approximation, ElectronIonizationModel::Opal})
+            for (auto model : {ElectronIonizationModel::Approximation, ElectronIonizationModel::Opal}) {
                 reaction_probability(true, scheme, model);
+            }
         }
         set_electron_ionization_model(original_model);
         charge_exchange_with_unequal_weights();

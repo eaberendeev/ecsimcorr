@@ -8,8 +8,9 @@
 #include "collisions/neutral_collision.h"
 
 CollisionManager collisions_from_config(const nlohmann::json& config, double n0) {
-    if (config.contains("Collider"))
+    if (config.contains("Collider")) {
         throw std::invalid_argument("Collider is no longer supported; remove it and configure Collisions[]");
+    }
     std::vector<std::unique_ptr<CollisionOperator>> processes;
     if (!config.contains("Collisions")) {
         return CollisionManager(std::move(processes));
@@ -61,7 +62,9 @@ CollisionManager collisions_from_config(const nlohmann::json& config, double n0)
 
     if (!processes.empty()) {
         std::cout << "Collisions:\n";
-        for (const auto& process : processes) std::cout << "  " << process->info() << "\n";
+        for (const auto& process : processes) {
+            std::cout << "  " << process->info() << "\n";
+        }
     }
     return CollisionManager(std::move(processes));
 }

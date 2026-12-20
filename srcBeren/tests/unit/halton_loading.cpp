@@ -25,10 +25,12 @@ void halton_positions_are_deterministic_and_distinct() {
         const Particle p2 = distribution.sample_particle(i, second, second);
         check::vector(p1.coord, p2.coord, 0.0, "Halton position is deterministic");
         check::vector(p1.velocity, Vector3R(0, 0, 0), 0.0, "zero sigma gives zero velocity");
-        for (int d = 0; d < 3; ++d)
+        for (int d = 0; d < 3; ++d) {
             check::require(std::abs(p1.coord[d]) <= 2.0, "Halton position stays inside the rectangle");
-        for (size_t j = 0; j < positions.size(); ++j)
+        }
+        for (size_t j = 0; j < positions.size(); ++j) {
             check::require((p1.coord - positions[j]).length() > 1e-14, "Halton positions are distinct");
+        }
         positions.push_back(p1.coord);
     }
 }
@@ -42,8 +44,9 @@ void quiet_start_pairs() {
         const Particle positive = distribution.sample_particle(2 * pair, engine, engine);
         const Particle negative = distribution.sample_particle(2 * pair + 1, engine, engine);
         check::vector(positive.coord, negative.coord, 0.0, "quiet pair shares a coordinate");
-        for (int d = 0; d < 3; ++d)
+        for (int d = 0; d < 3; ++d) {
             check::near(positive.velocity[d], -negative.velocity[d], 1e-13, "quiet pair has antithetic velocity");
+        }
         check::near(positive.coord.z(), -0.75 + 0.5 * pair, 1e-13, "quiet stratification along z");
     }
 }
@@ -79,8 +82,9 @@ void halton_velocity_is_finite() {
     for (size_t i = 0; i < 32; ++i) {
         const Particle particle = distribution.sample_particle(i, engine, engine);
         bool finite = true;
-        for (int d = 0; d < 3; ++d)
+        for (int d = 0; d < 3; ++d) {
             finite = finite && std::isfinite(particle.coord[d]) && std::isfinite(particle.velocity[d]);
+        }
         check::require(finite, "Halton sample is finite");
     }
 }

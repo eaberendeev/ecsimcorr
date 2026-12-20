@@ -9,8 +9,9 @@ namespace {
 constexpr double tolerance = 1e-13;
 
 void vector_near(const Vector3R& actual, const Vector3R& expected, const std::string& name) {
-    for (int d = 0; d < 3; ++d)
+    for (int d = 0; d < 3; ++d) {
         check::near(actual[d], expected[d], tolerance, name + " component " + std::to_string(d));
+    }
 }
 
 template <ShapeType ST>
@@ -44,7 +45,9 @@ void shape_moments() {
     const auto wide = make_stencil_at<ShapeKernel<ST>::weight, 4>(Vector3R(0.25, 0.5, 0.75), Vector3I::Constant(-1));
     for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
         double sum = 0;
-        for (int local = 0; local < 4; ++local) sum += wide(local, axis);
+        for (int local = 0; local < 4; ++local) {
+            sum += wide(local, axis);
+        }
         check::near(sum, 1, tolerance, "four-node stencil preserves unity");
     }
     const auto fixed = make_stencil_at<ShapeKernel<ST>::weight, 4>(Vector3R::Constant(0.75), Vector3I::Constant(-1),
@@ -52,9 +55,11 @@ void shape_moments() {
     check::require(fixed.origin == Vector3I::Constant(-1), "explicit logical origin is preserved");
     const std::array<double, 4> expected = ST == ShapeType::Linear ? std::array<double, 4>{0, 0.75, 0.25, 0}
                                                                    : std::array<double, 4>{0.03125, 0.6875, 0.28125, 0};
-    for (int axis = 0; axis < 3; ++axis)
-        for (int n = 0; n < 4; ++n)
+    for (int axis = 0; axis < 3; ++axis) {
+        for (int n = 0; n < 4; ++n) {
             check::near(fixed(n, static_cast<Axis>(axis)), expected[n], tolerance, "given-origin polynomial weights");
+        }
+    }
 }
 
 double affine(const Vector3R& p, int component) {
@@ -65,8 +70,9 @@ double affine(const Vector3R& p, int component) {
 // B has half an interval in the other two directions.
 Vector3R yee_position(const Grid& grid, Vector3I node, int component, bool magnetic) {
     Vector3R p;
-    for (int a = 0; a < 3; ++a)
+    for (int a = 0; a < 3; ++a) {
         p[a] = (node[a] + ((magnetic ? a != component : a == component) ? 0.5 : 0.0)) * grid.cell_size(a);
+    }
     return p;
 }
 
@@ -77,8 +83,8 @@ void gather_fields() {
         const Grid grid(Vector3R(0.5, 1.25, 2), Vector3I(5, 6, 7));
         Field3d electric(grid.size(), 3), magnetic(grid.size(), 3);
         for (bool constant : {true, false}) {
-            for (int i = -ghost; i <= 5 + ghost; ++i)
-                for (int j = -ghost; j <= 6 + ghost; ++j)
+            for (int i = -ghost; i <= 5 + ghost; ++i) {
+                for (int j = -ghost; j <= 6 + ghost; ++j) {
                     for (int k = -ghost; k <= 7 + ghost; ++k) {
                         const auto raw = to_storage_index({i, j, k});
                         for (int d = 0; d < 3; ++d) {
@@ -88,15 +94,20 @@ void gather_fields() {
                                 constant ? d + 2.0 : affine(yee_position(grid, {i, j, k}, d, true), d);
                         }
                     }
+                }
+            }
             for (const Vector3R coord : {Vector3R(0.0, 0.0, 0.0), Vector3R(0.5, 0.5, 0.5), Vector3R(1.13, 2.72, 3.41),
                                          Vector3R(4.9, 5.8, 6.7), Vector3R(-0.2, 0.1, -0.1)}) {
-                if (ghost == 1 && coord.x() < 0)
+                if (ghost == 1 && coord.x() < 0) {
                     continue;
+                }
                 const auto no = make_point_stencil<ST>(coord);
                 const auto sh = make_point_stencil<ST>(coord, Vector3R::Constant(0.5));
                 Vector3R expected;
                 const Vector3R physical(coord.x() * 0.5, coord.y() * 1.25, coord.z() * 2);
-                for (int d = 0; d < 3; ++d) expected[d] = constant ? d + 2.0 : affine(physical, d);
+                for (int d = 0; d < 3; ++d) {
+                    expected[d] = constant ? d + 2.0 : affine(physical, d);
+                }
                 vector_near(interpolateE(electric, no, sh), expected, "electric affine reproduction");
                 vector_near(interpolateB(magnetic, no, sh), expected, "magnetic affine reproduction");
                 if constexpr (ST == ShapeType::Quadratic) {
@@ -117,19 +128,27 @@ void point_current_work() {
     {
         const Grid grid(Vector3R(0.5, 1.25, 2), Vector3I(5, 6, 7));
         Field3d field(grid.size(), 3), current(grid.size(), 3);
-        for (int i = 0; i < grid.size().x(); ++i)
-            for (int j = 0; j < grid.size().y(); ++j)
-                for (int k = 0; k < grid.size().z(); ++k)
-                    for (int d = 0; d < 3; ++d) field(i, j, k, d) = std::sin(0.3 * i - 0.4 * j + 0.17 * k + d);
+        for (int i = 0; i < grid.size().x(); ++i) {
+            for (int j = 0; j < grid.size().y(); ++j) {
+                for (int k = 0; k < grid.size().z(); ++k) {
+                    for (int d = 0; d < 3; ++d) {
+                        field(i, j, k, d) = std::sin(0.3 * i - 0.4 * j + 0.17 * k + d);
+                    }
+                }
+            }
+        }
         for (const Vector3R coord : {Vector3R(0.0, 0.0, 0.0), Vector3R(0.5, 0.5, 0.5), Vector3R(1.13, 2.72, 3.41),
                                      Vector3R(5, 6, 7), Vector3R(-0.2, 0.1, -0.1)}) {
-            if (ghost == 1 && coord.x() < 0)
+            if (ghost == 1 && coord.x() < 0) {
                 continue;
+            }
             current.setZero();
             const auto no = make_point_stencil<ST>(coord);
             const auto sh = make_point_stencil<ST>(coord, Vector3R::Constant(0.5));
             Vector3I origin;
-            for (int a = 0; a < 3; ++a) origin[a] = std::min(no.origin[a], sh.origin[a]);
+            for (int a = 0; a < 3; ++a) {
+                origin[a] = std::min(no.origin[a], sh.origin[a]);
+            }
             CurrentBuffer<N + 1> buffer;
             buffer.zero();
             const Vector3R value(0.7, -1.2, 2.3);
@@ -139,17 +158,22 @@ void point_current_work() {
             flush_current_buffer(current, buffer, to_storage_index(origin));
             Vector3R total(0.0, 0.0, 0.0);
             double grid_work = 0;
-            for (int i = 0; i < grid.size().x(); ++i)
-                for (int j = 0; j < grid.size().y(); ++j)
-                    for (int k = 0; k < grid.size().z(); ++k)
+            for (int i = 0; i < grid.size().x(); ++i) {
+                for (int j = 0; j < grid.size().y(); ++j) {
+                    for (int k = 0; k < grid.size().z(); ++k) {
                         for (int d = 0; d < 3; ++d) {
                             total[d] += current(i, j, k, d);
                             grid_work += current(i, j, k, d) * field(i, j, k, d);
                         }
+                    }
+                }
+            }
             vector_near(total, value, "total deposited current");
             const auto gathered = interpolateE(field, no, sh);
             double particle_work = 0;
-            for (int d = 0; d < 3; ++d) particle_work += value[d] * gathered[d];
+            for (int d = 0; d < 3; ++d) {
+                particle_work += value[d] * gathered[d];
+            }
             check::near(grid_work, particle_work, tolerance, "gather/scatter work equality");
             if constexpr (ST == ShapeType::Quadratic) {
                 // The compatible point current is the adjoint of the Corr force gather.
@@ -162,10 +186,15 @@ void point_current_work() {
                 current.setZero();
                 flush_current_buffer(current, compatible, to_storage_index(shape.origin));
                 double compatible_work = 0;
-                for (int i = 0; i < grid.size().x(); ++i)
-                    for (int j = 0; j < grid.size().y(); ++j)
-                        for (int k = 0; k < grid.size().z(); ++k)
-                            for (int d = 0; d < 3; ++d) compatible_work += current(i, j, k, d) * field(i, j, k, d);
+                for (int i = 0; i < grid.size().x(); ++i) {
+                    for (int j = 0; j < grid.size().y(); ++j) {
+                        for (int k = 0; k < grid.size().z(); ++k) {
+                            for (int d = 0; d < 3; ++d) {
+                                compatible_work += current(i, j, k, d) * field(i, j, k, d);
+                            }
+                        }
+                    }
+                }
                 check::near(compatible_work, value.dot(gather_quadratic_electric(field, shape, half)), tolerance,
                             "compatible point current is the adjoint of the compatible gather");
             }
@@ -183,8 +212,9 @@ void invalid_stencil_coordinates_are_rejected() {
     check::assertion_fails([&] { checked_floor_index(double(minimum) - 1, 1); });
     check::assertion_fails([&] { checked_floor_index(double(minimum), -1); });
     check::assertion_fails([&] { checked_floor_index(double(maximum), 1); });
-    for (double invalid : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), 1e300})
+    for (double invalid : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), 1e300}) {
         check::assertion_fails([&] { make_point_stencil<ShapeType::Linear>(Vector3R(invalid, 0, 0)); });
+    }
     check::assertion_fails(
         [] { make_stencil_at<Shape, 4>(Vector3R(0.0, 0.0, 0.0), Vector3I(std::numeric_limits<int>::max(), 0, 0)); });
 }
@@ -207,7 +237,7 @@ void deposition_envelopes_contain_support() {
         point[axis] = std::nextafter(upper, INFINITY);
         check::require(!stencil_support_fits<ShapeFn>(stencil, point), "nonzero upper support cannot be clipped");
     }
-    for (double start : {-1.75, -0.5, -0.01, 0.0, 0.5, 1.75})
+    for (double start : {-1.75, -0.5, -0.01, 0.0, 0.5, 1.75}) {
         for (double step : {-1.0, -0.25, 0.0, 0.25, 1.0}) {
             const Vector3R from = Vector3R::Constant(start);
             Vector3R to = Vector3R::Constant(start + step);
@@ -226,15 +256,21 @@ void deposition_envelopes_contain_support() {
                 check::near(last_sum, 1, 2e-15, "end support partition of unity");
             }
         }
+    }
 }
 
 void legacy_linear_agreement() {
     const Grid grid(Vector3R::Constant(1), Vector3I(5, 6, 7));
     Field3d field(grid.size(), 3);
-    for (int i = 0; i < grid.size().x(); ++i)
-        for (int j = 0; j < grid.size().y(); ++j)
-            for (int k = 0; k < grid.size().z(); ++k)
-                for (int d = 0; d < 3; ++d) field(i, j, k, d) = std::cos(0.2 * i + 0.3 * j - 0.1 * k + d);
+    for (int i = 0; i < grid.size().x(); ++i) {
+        for (int j = 0; j < grid.size().y(); ++j) {
+            for (int k = 0; k < grid.size().z(); ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    field(i, j, k, d) = std::cos(0.2 * i + 0.3 * j - 0.1 * k + d);
+                }
+            }
+        }
+    }
     for (const Vector3R coord :
          {Vector3R(0.0, 0.0, 0.0), Vector3R(0.5, 0.5, 0.5), Vector3R(1.13, 2.72, 3.41), Vector3R(4.9, 5.8, 6.7)}) {
         vector_near(interpolateE(field, make_point_stencil<ShapeType::Linear>(coord),
