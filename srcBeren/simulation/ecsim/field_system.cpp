@@ -99,6 +99,7 @@ void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domai
     node_cells_.resize(domain.size());
     widen_buffer_.resize(domain.size());
 
+    transverse_ = ShapeType::Linear;
     cover_margin_ = min_cover_margin;
     // The first cover is not a frequent rebuild and keeps the minimal margin.
     covers_since_rebuild_ = frequent_rebuild_covers;
@@ -139,7 +140,7 @@ void widen_flags(const Array3D<int8_t>& flags, int radius, Array3D<int8_t>& buff
 }
 }   // namespace
 
-bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
+bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied, ShapeType transverse) {
     RECORD_TIMER;
     assert(occupied.size() == covered_cells_.size() && "one flag per storage cell");
     ++covers_since_rebuild_;
@@ -149,9 +150,10 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
     for (int cell = 0; cell < cells; ++cell) {
         uncovered = uncovered || (occupied(cell) && !covered_cells_(cell));
     }
-    if (!uncovered) {
+    if (!uncovered && transverse_ == transverse) {
         return false;
     }
+    transverse_ = transverse;
 
     timer::commonTimer timerCover("cover uncovered cells");
     // Margin: doubled after a rebuild that follows the previous one within
@@ -210,8 +212,13 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
 
 void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     RECORD_TIMER;
-    L = ecsim_response::response_pattern(domain_, periodic_, unknown_index, storage_index, active_rows, &IM);
-    response_layout = ecsim_response::response_layout(L, domain_, unknown_index, storage_index);
+    L = ecsim_response::response_pattern(domain_, periodic_, unknown_index, storage_index, active_rows, &IM,
+                                         transverse_);
+    if (transverse_ == ShapeType::Linear) {
+        response_layout = ecsim_response::response_layout(L, domain_, unknown_index, storage_index);
+    } else {
+        response_layout = {};
+    }
 
     // Nonzero I-M entries by their positions in L: both rows are sorted, and the
     // columns of an I-M row are a subset of the columns of the L row.
@@ -270,9 +277,9 @@ void EcsimFieldSystem::zero_response() {
 // An entry of I-M+L is kept when I-M has it or its response exceeds
 // LMAT_VALUE_TOLERANCE, as the per-step assembly kept before the fixed pattern.
 // Rows are counted and filled in chunks taken dynamically: a row with plasma
-// response keeps up to 123 entries, a vacuum row only its compact I-M row, so
-// equal row ranges per thread are unbalanced when the plasma occupies part of
-// the box.
+// response keeps up to 123 (Linear) or 235 (Quadratic) entries, a vacuum row
+// only its compact I-M row, so equal row ranges per thread are unbalanced when
+// the plasma occupies part of the box.
 const Operator& EcsimFieldSystem::predictor_matrix() {
     RECORD_TIMER;
     constexpr int chunk_rows = 2048;

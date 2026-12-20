@@ -57,7 +57,8 @@ struct EcsimFieldSystem {
     static constexpr int frequent_rebuild_covers = 8;
     static constexpr double full_cover_fraction = 0.7;
     // `occupied` has one flag per storage cell (ParticlesArray cell order).
-    bool cover_cells(const Array3D<int8_t>& occupied);
+    // Quadratic transverse shapes use nearest nodes as the centers of the occupied supports.
+    bool cover_cells(const Array3D<int8_t>& occupied, ShapeType transverse = ShapeType::Linear);
     void zero_response();
     // I-M+L without the response entries no particle reached; rows without a plasma
     // response reduce to the compact I-M row. Assembled into a member matrix on
@@ -65,6 +66,7 @@ struct EcsimFieldSystem {
     const Operator& predictor_matrix();
 
    private:
+    ShapeType transverse_ = ShapeType::Linear;
     void build_response(const std::vector<int8_t>& active_rows);
 
     Domain domain_;

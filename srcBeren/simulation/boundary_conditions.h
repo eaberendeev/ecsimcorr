@@ -55,6 +55,10 @@ class PeriodicBoundaryCondition : public FieldBoundaryCondition {
     PeriodicBoundaryCondition(Face face) : FieldBoundaryCondition(face) {
     }
 
+    bool is_periodic_condition() const override {
+        return true;
+    }
+
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override;
 };
 
@@ -230,6 +234,15 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
     // Secondaries waiting for flush_species, by product species.
     const std::unordered_map<std::string, std::vector<EmittedParticle>>& pending_secondaries() const {
         return emitter.other_species_particles();
+    }
+
+    bool has_reflecting_condition() const {
+        for (const std::unique_ptr<FieldBoundaryCondition>& condition : conditions_) {
+            if (dynamic_cast<const ElectronReflectionCondition*>(condition.get()) != nullptr) {
+                return true;
+            }
+        }
+        return false;
     }
 
    private:

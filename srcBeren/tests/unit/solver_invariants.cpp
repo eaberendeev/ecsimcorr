@@ -1,5 +1,6 @@
 #include <cmath>
 
+#include "fields/gmres.h"
 #include "fields/solverSLE.h"
 #include "test_case.h"
 
@@ -164,6 +165,97 @@ void invalid_preconditioner_and_stopping_parameters_are_rejected() {
     check::require(!limited.info(), "iteration budget exhausted without convergence must fail");
 }
 
+void gmres_and_diagonal_scaling_solve_skew_and_boundary_systems() {
+    // 1. Uniform 3x3 skew-symmetric Hall-like system (large off-diagonal coupling).
+    const int blocks = 12;
+    const int n = 3 * blocks;
+    std::vector<Eigen::Triplet<double>> entries;
+    for (int b = 0; b < blocks; ++b) {
+        const int r = 3 * b;
+        const double hall = 25.0 + 2.0 * b;
+        entries.emplace_back(r + 0, r + 0, 1.5);
+        entries.emplace_back(r + 1, r + 1, 1.5);
+        entries.emplace_back(r + 2, r + 2, 10.0);
+        entries.emplace_back(r + 0, r + 1, -hall);
+        entries.emplace_back(r + 1, r + 0, hall);
+        const int next = 3 * ((b + 1) % blocks);
+        entries.emplace_back(r + 0, next + 0, -0.2);
+        entries.emplace_back(r + 1, next + 1, -0.2);
+        entries.emplace_back(r + 2, next + 2, -0.1);
+    }
+    Operator hall_matrix(n, n);
+    hall_matrix.setFromTriplets(entries.begin(), entries.end());
+    hall_matrix.makeCompressed();
+
+    Eigen::VectorXd expected(n);
+    for (int i = 0; i < n; ++i) {
+        expected[i] = std::sin(0.3 * i + 0.2);
+    }
+    const Eigen::VectorXd rhs = hall_matrix * expected;
+
+    solvers::GmresWorkspace workspace;
+    Eigen::DiagonalPreconditioner<double> diagonal(hall_matrix);
+    Eigen::VectorXd actual;
+    const Eigen::VectorXd zero = Eigen::VectorXd::Zero(n);
+    for (double invalid : {-1.0, std::numeric_limits<double>::quiet_NaN()}) {
+        bool rejected = false;
+        try {
+            solvers::solve_gmres(hall_matrix, diagonal, zero, actual, invalid, 80, workspace);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check::require(rejected, "GMRES must validate tolerance even on a zero RHS");
+    }
+    const solvers::GmresResult res = solvers::solve_gmres(hall_matrix, diagonal, rhs, actual, 1e-12, 80, workspace);
+    const double rel = (hall_matrix * actual - rhs).norm() / rhs.norm();
+    check::require(res.converged, "preconditioned GMRES must converge on Hall-like matrix");
+    check::require(rel <= 1e-12, "preconditioned GMRES residual must meet tolerance");
+    check::near(res.relative_residual, rel, 1e-13, "reported GMRES residual must match independent residual");
+    check::near((actual - expected).norm(), 0.0, 1e-10, "preconditioned GMRES solution must match exact vector");
+
+    const solvers::GmresResult limited = solvers::solve_gmres(hall_matrix, diagonal, rhs, actual, 1e-12, 1, workspace);
+    check::require(!limited.converged && limited.iterations == 1, "GMRES must respect its budget");
+    check::near(limited.relative_residual, (hall_matrix * actual - rhs).norm() / rhs.norm(), 1e-13,
+                "GMRES failure residual");
+    // 2. Non-periodic boundary layout with mixed 1x1, 2x2, and 3x3 spatial-node blocks.
+    const int m = 9;
+    std::vector<Eigen::Triplet<double>> mixed_entries;
+    for (int i = 0; i < m; ++i) {
+        mixed_entries.emplace_back(i, i, 2.0 + 0.5 * i);
+    }
+    // Skew couplings inside the 2x2 and 3x3 blocks and weak coupling between nodes.
+    mixed_entries.emplace_back(1, 2, -15.0);
+    mixed_entries.emplace_back(2, 1, 15.0);
+    mixed_entries.emplace_back(3, 4, -20.0);
+    mixed_entries.emplace_back(4, 3, 20.0);
+    mixed_entries.emplace_back(4, 5, 3.0);
+    mixed_entries.emplace_back(5, 4, -3.0);
+    mixed_entries.emplace_back(7, 8, -8.0);
+    mixed_entries.emplace_back(8, 7, 8.0);
+    for (int i = 0; i + 1 < m; ++i) {
+        mixed_entries.emplace_back(i, i + 1, -0.15);
+    }
+    Operator mixed(m, m);
+    mixed.setFromTriplets(mixed_entries.begin(), mixed_entries.end());
+    mixed.makeCompressed();
+
+    Eigen::VectorXd mixed_expected(m);
+    for (int i = 0; i < m; ++i) {
+        mixed_expected[i] = 0.4 * (i + 1) - 1.3;
+    }
+    const Eigen::VectorXd mixed_rhs = mixed * mixed_expected;
+
+    diagonal.compute(mixed);
+    Eigen::VectorXd mixed_actual;
+    const solvers::GmresResult mixed_res =
+        solvers::solve_gmres(mixed, diagonal, mixed_rhs, mixed_actual, 1e-12, 80, workspace);
+    const double mixed_rel = (mixed * mixed_actual - mixed_rhs).norm() / mixed_rhs.norm();
+    check::require(mixed_res.converged && mixed_rel <= 1e-12,
+                   "diagonal scaling + GMRES must converge on boundary layout");
+    check::near((mixed_actual - mixed_expected).norm(), 0.0, 1e-10,
+                "diagonal scaling + GMRES solution must match exact vector");
+}
+
 int main() {
     return check::run([] {
         check::scenario("Identity matrix: known solution and zero RHS",
@@ -179,5 +271,7 @@ int main() {
                         invalid_preconditioner_and_stopping_parameters_are_rejected);
         check::scenario("Mixed precision refines to double accuracy, falls back to double when float stalls",
                         mixed_precision_refines_to_double_accuracy);
+        check::scenario("Shared GMRES and diagonal scaling solve skew Hall and mixed boundary-block systems",
+                        gmres_and_diagonal_scaling_solve_skew_and_boundary_systems);
     });
 }

@@ -101,7 +101,7 @@ void populate(RestartPlasma<Scheme>& simulation) {
 }
 
 void compare_endpoints(const EndpointState& actual, const EndpointState& expected, const std::string& label) {
-    for (const auto pair :
+    for (const std::pair<const Field3d*, const Field3d*>& pair :
          {std::pair{&actual.electric, &expected.electric}, std::pair{&actual.magnetic, &expected.magnetic}}) {
         check::equal(pair.first->capacity(), pair.second->capacity(), label + ": field size");
         for (int i = 0; i < pair.first->capacity(); ++i) {
@@ -151,9 +151,18 @@ void check_step_timing(int first_step, int last_step) {
 // deliberately excludes processes whose RNG/accumulators are not saved:
 // collisions, sources, emission and diagnostic averaging windows.
 template <typename Scheme>
-void continuous_matches_restarted(const std::string& scheme) {
+void continuous_matches_restarted(const std::string& scheme, bool hybrid = false) {
+    const auto config = [&](int first, int last, bool restart) -> nlohmann::json {
+        nlohmann::json system = settings(scheme, first, last, restart);
+        if (hybrid) {
+            system["DriftKinetic"] = {"Electrons"};
+            system["CorrectorPasses"] = 1;
+            system["ExternalFieldB"] = nlohmann::json::parse(R"([{"uniform_field":{"value":[0,0,50]}}])");
+        }
+        return system;
+    };
     const auto root = std::filesystem::current_path();
-    const auto directory = root / scheme;
+    const std::filesystem::path directory = root / (hybrid ? "hybrid" : scheme);
     const auto continuous_directory = directory / "continuous";
     const auto split_directory = directory / "split";
     const auto resumed_directory = split_directory / "resumed";
@@ -166,7 +175,7 @@ void continuous_matches_restarted(const std::string& scheme) {
     char* argv[] = {program};
 
     std::filesystem::current_path(continuous_directory);
-    RestartPlasma<Scheme> continuous(settings(scheme, 0, final_step, false), particles, 1, argv);
+    RestartPlasma<Scheme> continuous(config(0, final_step, false), particles, 1, argv);
     std::ofstream("beren3d.log") << "[999] Step wall time: 1 s\n";
     continuous.init();
     populate(continuous);
@@ -177,7 +186,7 @@ void continuous_matches_restarted(const std::string& scheme) {
                    "restart plasma must exercise nonzero self-consistent electric fields");
 
     std::filesystem::current_path(split_directory);
-    RestartPlasma<Scheme> first(settings(scheme, 0, split_step, false), particles, 1, argv);
+    RestartPlasma<Scheme> first(config(0, split_step, false), particles, 1, argv);
     first.init();
     populate(first);
     first.calculate();
@@ -189,7 +198,7 @@ void continuous_matches_restarted(const std::string& scheme) {
     // Production recovery reads ../Recovery. A new simulation reconstructs all
     // field operators and scratch storage before continuing the actual loop.
     std::filesystem::current_path(resumed_directory);
-    RestartPlasma<Scheme> resumed(settings(scheme, split_step, final_step, true), particles, 1, argv);
+    RestartPlasma<Scheme> resumed(config(split_step, final_step, true), particles, 1, argv);
     resumed.init();
     resumed.calculate();
     resumed.finalize();
@@ -212,5 +221,7 @@ int main() {
                         [] { continuous_matches_restarted<SimulationEcsim>("ecsim"); });
         check::scenario("ECSIM-Corr: four continuous steps match two steps plus checkpoint/restart",
                         [] { continuous_matches_restarted<SimulationEcsimCorr>("ecsim_corr"); });
+        check::scenario("Hybrid ECSIM-Corr: restart preserves guiding centers and full orbits",
+                        [] { continuous_matches_restarted<SimulationEcsimCorr>("ecsim_corr", true); });
     });
 }

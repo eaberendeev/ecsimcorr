@@ -55,7 +55,7 @@ def analyse(workdir):
     k = 2 * math.pi / (nx * dx)
     # Uniform background field: of the drift-kinetic schemes, the external one of
     # the kinetic schemes, or the initial flux of the symplectic scheme.
-    if "DriftKinetic" in config:
+    if isinstance(config.get("DriftKinetic"), dict):
         B0 = config["DriftKinetic"]["magnetic"][2]
     elif "ExternalFieldB" in config:
         B0 = next(entry["uniform_field"]["value"][2] for entry in config["ExternalFieldB"]

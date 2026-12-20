@@ -40,6 +40,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
     const double qx = charge * domain.cell_size().x() / (6 * half_dt) * mpw;
     const double qy = charge * domain.cell_size().y() / (6 * half_dt) * mpw;
     const double qz = charge * domain.cell_size().z() / (6 * half_dt) * mpw;
+    const Vector3R scale(qx, qy, qz);
 
 #pragma omp parallel for schedule(dynamic, 64) reduction(+ : predictor_power)
     for (int pk = 0; pk < cells.capacity(); ++pk) {
@@ -79,19 +80,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
             // Wall decisions are looked up by the address of the stored particle.
             const Particle& end = commit ? particle : trial;
 
-            visit_current_path<shapeFn>(start_shape, start, end, domain, policy,
-                                        [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
-                                            if (cell_local) {
-                                                // Accumulate directly: no per-particle buffer clear/copy.
-                                                decompose_esirkepov_current(a, b, qx, qy, qz, cellBuf);
-                                            } else {
-                                                CurrentBuffer<SMAX> scratch;
-                                                scratch.zero();
-                                                decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                                flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin),
-                                                                     domain.grid, policy.periodic);
-                                            }
-                                        });
+            deposit_current_path<shapeFn>(start_shape, start, end, domain, policy, scale, cellBuf, fieldJ);
 
             if constexpr (commit) {
                 predictor_power += mpw * charge * 0.5 * (old_v + trial.velocity).dot(E_p);

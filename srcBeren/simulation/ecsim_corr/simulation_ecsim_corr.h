@@ -10,7 +10,10 @@
 #include <map>
 #include <string>
 
+#include "drift_response.h"
+#include "fields/gmres.h"
 #include "grid/domain.h"
+#include "guiding_center.h"
 #include "particles/particle_array.h"
 #include "simulation/ecsim/simulation_ecsim_base.h"
 #include "simulation/simulation.h"
@@ -21,6 +24,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
    public:
     using SimulationEcsimBase::SimulationEcsimBase;
     void init_fields() override;
+    void init_particles(const nlohmann::json& config) override;
     void prepare_step(int timestep) override;
     // Current averaged over both half-paths; reset before each Corr step.
     Field3d fieldJe;
@@ -59,10 +63,23 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     int corrector_passes_ = 0;
     bool quadratic_point_predictor_ = false;
 
+    bool drift_kinetic_ = false;
+    bool magnetic_feedback_ = false;
+    std::map<std::string, corr_drift::Paths> drift_paths_;
+    Field3d magnetization_;
+    Field3d mag_current_;
+    Field3d trial_B_mid_;
+    Field3d trial_B_end_;
+    corr_drift::ResponseScratch drift_response_scratch_;
+    solvers::GmresWorkspace gmres_workspace_;
+    void advance_magnetic_field();
+    void advance_guiding_centers();
+    void advance_full_orbits();
+    void drift_first_half(ParticlesArray& sp);
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
     Field3d quadratic_point_residual();
-    void refine_predicted_field(const Operator& A);
+    void refine_predicted_field(const Operator& A, const Eigen::DiagonalPreconditioner<double>* diagonal = nullptr);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
     void add_wall_birth_field();

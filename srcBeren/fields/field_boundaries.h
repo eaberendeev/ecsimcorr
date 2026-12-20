@@ -99,6 +99,10 @@ class FieldBoundaryCondition {
         return face_;
     }
 
+    virtual bool is_periodic_condition() const {
+        return false;
+    }
+
     Face face_;
 };
 
@@ -117,6 +121,15 @@ class FieldBoundaryConditions {
         RECORD_TIMER;
         for (const std::unique_ptr<FieldBoundaryCondition>& cond : conditions_) {
             cond->apply_to_fields(fields, field_t, domain);
+        }
+    }
+
+    void apply_nonperiodic_to_fields(Field3d& fields, FieldType field_t, const Domain& domain) const {
+        RECORD_TIMER;
+        for (const std::unique_ptr<FieldBoundaryCondition>& cond : conditions_) {
+            if (!cond->is_periodic_condition()) {
+                cond->apply_to_fields(fields, field_t, domain);
+            }
         }
     }
 
