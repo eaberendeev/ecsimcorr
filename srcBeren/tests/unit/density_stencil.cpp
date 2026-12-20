@@ -20,10 +20,12 @@ long double analytical_weight(long double distance) {
     if constexpr (ST == ShapeType::Linear) {
         return r < 1 ? 1 - r : 0;
     } else {
-        if (r <= 0.5L)
+        if (r <= 0.5L) {
             return 0.75L - r * r;
-        if (r < 1.5L)
+        }
+        if (r < 1.5L) {
             return 0.5L * (1.5L - r) * (1.5L - r);
+        }
         return 0;
     }
 }
@@ -81,14 +83,15 @@ void check_density_nodes(int ghost, int threads, bool neutral, const std::vector
     for (bool reference : {false, true}) {
         // Each call must overwrite all nodes, including untouched ghosts.
         density.data().setConstant(17);
-        if (reference)
+        if (reference) {
             coupling::deposit_density_reference<ST>(species, density);
-        else
+        } else {
             coupling::deposit_density<ST>(species, density);
+        }
         const std::string kernel = context + (reference ? ", reference" : ", blocked");
         long double sum = 0;
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
                 for (int k = 0; k < domain.size().z(); ++k) {
                     long double expected = 0;
                     for (const auto& position : positions) {
@@ -106,6 +109,8 @@ void check_density_nodes(int ghost, int threads, bool neutral, const std::vector
                                     std::to_string(k - ghost));
                     sum += actual;
                 }
+            }
+        }
         check::near(double(sum), particle_weight * positions.size(), tolerance, kernel + " total charge/number");
     }
 }
@@ -113,18 +118,20 @@ void check_density_nodes(int ghost, int threads, bool neutral, const std::vector
 void nonzero_support_outside_storage_is_rejected_in_debug() {
     // The particle fits its bin, but the quadratic support extends beyond halo.
     // Fork before the parent starts any OpenMP workers.
-    for (bool reference : {false, true})
+    for (bool reference : {false, true}) {
         check::assertion_fails([&] {
             Domain domain;
             domain.init(Vector3I(5, 5, 5), Vector3R(1.0, 1.0, 1.0));
             ParticlesArray species(check::species("invalid_support"), domain);
             species.add_particle(Particle(Vector3R(0.1 - GHOST_CELLS, 0.2, 0.3), Vector3R(0.0, 0.0, 0.0)));
             Field3d density(domain.size(), 1);
-            if (reference)
+            if (reference) {
                 coupling::deposit_density_reference<ShapeType::Quadratic>(species, density);
-            else
+            } else {
                 coupling::deposit_density<ShapeType::Quadratic>(species, density);
+            }
         });
+    }
 }
 
 template <ShapeType ST>
@@ -133,7 +140,7 @@ void density_has_analytical_node_values() {
     const int previous_dynamic = omp_get_dynamic();
     omp_set_dynamic(0);
     constexpr int ghost = GHOST_CELLS;
-    for (int threads : {1, 4})
+    for (int threads : {1, 4}) {
         for (bool neutral : {false, true}) {
             check_density_nodes<ST>(ghost, threads, neutral, {}, "empty species overwrites field");
             check_density_nodes<ST>(ghost, threads, neutral, {{1.25, 2.5, 3.75}}, "single particle polynomial");
@@ -149,6 +156,7 @@ void density_has_analytical_node_values() {
                                         "populated partial block at outer halo node");
             }
         }
+    }
     omp_set_num_threads(previous_threads);
     omp_set_dynamic(previous_dynamic);
 }

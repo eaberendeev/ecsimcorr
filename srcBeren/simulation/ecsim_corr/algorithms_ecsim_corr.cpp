@@ -11,8 +11,9 @@
 void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
                                                                 double predictor_power) {
     RECORD_TIMER;
-    if (sort.is_neutral())
+    if (sort.is_neutral()) {
         return;
+    }
 
     const Field3d fieldEp_corr_full = 0.5 * (fieldE + fieldEn) + fieldE_external;
 
@@ -28,16 +29,19 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 
 void SimulationEcsimCorr::rescale_kinetic_energy(ParticlesArray& sort, double correction) {
     const double energyK = sort.get_kinetic_energy();
-    if (energyK <= 0.0)
+    if (energyK <= 0.0) {
         return;
+    }
     const double lambda = std::sqrt(1 + correction / energyK);
-    if (!std::isfinite(lambda) || lambda <= 0.0)
+    if (!std::isfinite(lambda) || lambda <= 0.0) {
         throw std::runtime_error("Invalid velocity correction factor for " + sort.name() +
                                  ": lambda=" + std::to_string(lambda));
+    }
 
     LOG_STEP("  lambda " << sort.name() << "=" << lambda << "\n");
-    if (lambda == 1)
+    if (lambda == 1) {
         return;
+    }
 
     int64_t totalParticles = 0;
     timer::FlatTimer timerWrap("OMP section wrap");
@@ -48,7 +52,9 @@ void SimulationEcsimCorr::rescale_kinetic_energy(ParticlesArray& sort, double co
         for (int pk = 0; pk < sort.size(); ++pk) {
             std::vector<Particle>& currVec = sort(pk);
             totalParticles += currVec.size();
-            for (Particle& particle : currVec) particle.velocity = lambda * particle.velocity;
+            for (Particle& particle : currVec) {
+                particle.velocity = lambda * particle.velocity;
+            }
         }
 
         timerOMP.m = sizeof(double) * 3 * totalParticles;
@@ -112,12 +118,12 @@ void deposit_wall_birth_current(const std::unordered_map<std::string, std::vecto
                     extend_absorbed_path_end(born.birth_face, domain, start);
                 }
                 deposit_split_segment<shape, SMAX>(start, birth, domain,
-                                                     [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
-                                                         CurrentBuffer<SMAX> buffer;
-                                                         buffer.zero();
-                                                         decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
-                                                         flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
-                                                     });
+                                                   [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
+                                                       CurrentBuffer<SMAX> buffer;
+                                                       buffer.zero();
+                                                       decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
+                                                       flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
+                                                   });
             }
         }
     }

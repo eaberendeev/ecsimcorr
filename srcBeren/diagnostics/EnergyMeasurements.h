@@ -1,7 +1,16 @@
 #pragma once
 
+#include <map>
+#include <string>
+
 #include "Diagnostic.h"
+#include "particles/species_state.h"
 #include "utils/containers.h"
+
+// endpoint_moments: per-species moments already measured at the step end, if any.
+void collect_per_species_diagnostics(Diagnostics& values, const Species& species, double& kinetic_before,
+                                     double& kinetic_after, double& lost_energy,
+                                     const std::map<std::string, ParticleMoments>* endpoint_moments = nullptr);
 
 // Read-only temporal levels of one completed step. Ep is the ECSIM predictor;
 // prescribed fields are time independent. Species currents are prepared by the
@@ -37,7 +46,8 @@ void measure_field_energy_and_conservation(Diagnostics& values, const EnergyFiel
 // response = L (E^n + E^{n+1}) on the field storage.
 void measure_ecsim_energy(Diagnostics& values, const Species& species, const EnergyFields& fields,
                           const Field3d& response, const IndexRange& range, double dt, double damping_energy,
-                          double filtered_current_power, const std::map<std::string, ParticleMoments>* moments = nullptr);
+                          double filtered_current_power,
+                          const std::map<std::string, ParticleMoments>* moments = nullptr);
 // birth_field_energy: field energy brought by the birth current of wall
 // secondaries, a source like their kinetic energy.
 void measure_corr_energy(Diagnostics& values, const Species& species, const EnergyFields& fields,

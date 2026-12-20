@@ -71,7 +71,7 @@ struct HostResponseSlots {
 
 BEREN_HOST_DEVICE inline int support_group(const Vector3I& shifted_origin_offset) {
     return Indexer<2, 2, 2>::calculate(shifted_origin_offset[0] + 1, shifted_origin_offset[1] + 1,
-                                      shifted_origin_offset[2] + 1);
+                                       shifted_origin_offset[2] + 1);
 }
 
 SupportLayout linear_support_layout();

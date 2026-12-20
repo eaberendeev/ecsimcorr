@@ -25,7 +25,9 @@ BEREN_HOST_DEVICE inline QuadraticAcross quadratic_across(const Vector3R& coord,
     for (int axis = 0; axis < 3; ++axis) {
         const int first = static_cast<int>(floor(coord[axis] + 0.5)) - 1;
         result.origin_offset[axis] = first - origin[axis];
-        for (int node = 0; node < 3; ++node) result.weights[axis][node] = Shape2(double(first + node) - coord[axis]);
+        for (int node = 0; node < 3; ++node) {
+            result.weights[axis][node] = Shape2(double(first + node) - coord[axis]);
+        }
     }
     return result;
 }

@@ -44,26 +44,32 @@ bool uses_cuda_trajectory() {
 void SimulationEcsimCorr::init_fields() {
     SimulationEcsimBase::init_fields();
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
-    if (corrector_passes_ < 0)
+    if (corrector_passes_ < 0) {
         throw std::invalid_argument("CorrectorPasses must not be negative");
+    }
     response_tolerance_ = system_config.value("ResponseSolverTolerance", SLE_SOLVER_TOLERANCE);
-    if (!(response_tolerance_ > 0.0 && response_tolerance_ < 1.0))
+    if (!(response_tolerance_ > 0.0 && response_tolerance_ < 1.0)) {
         throw std::invalid_argument("ResponseSolverTolerance must lie in (0, 1)");
+    }
     const std::string correction = system_config.value("EnergyCorrection", std::string("global"));
-    if (correction != "global" && correction != "local")
+    if (correction != "global" && correction != "local") {
         throw std::invalid_argument("EnergyCorrection must be global or local");
+    }
     local_correction_ = correction == "local";
     // Resident CUDA runs the corrector passes on the device; the staged CUDA stages do not.
     const bool resident = envOptions::getenvParsed<bool>("BEREN_ECSIM_RESIDENT", false);
     const bool staged = uses_cuda_trajectory() || ecsim_cuda::stage_enabled("BEREN_CUDA_PARTICLE_PUSH") ||
                         ecsim_response::uses_cuda_response();
-    if (corrector_passes_ > 0 && staged && !resident)
+    if (corrector_passes_ > 0 && staged && !resident) {
         throw std::invalid_argument("ECSIM-Corr corrector passes need CPU particles or resident CUDA");
-    if (local_correction_ && (resident || staged))
+    }
+    if (local_correction_ && (resident || staged)) {
         throw std::invalid_argument("ECSIM-Corr local energy correction requires CPU particles");
+    }
     quadratic_point_predictor_ = system_config.value("QuadraticPointPredictor", false);
-    if (quadratic_point_predictor_ && staged && !resident)
+    if (quadratic_point_predictor_ && staged && !resident) {
         throw std::invalid_argument("ECSIM-Corr QuadraticPointPredictor needs CPU particles or resident CUDA");
+    }
     if (bc_handler.path_policy().active()) {
         current_mask_.resize(domain.size(), 3);
         current_mask_.data().setOnes();
@@ -71,14 +77,16 @@ void SimulationEcsimCorr::init_fields() {
     }
     fieldJe.resize(domain.size(), 3);
     fieldJe.setZero();
-    if (corrector_passes_ > 0)
+    if (corrector_passes_ > 0) {
         trial_current_.resize(domain.size(), 3);
+    }
 }
 
 void SimulationEcsimCorr::prepare_step(int timestep) {
     SimulationEcsimBase::prepare_step(timestep);
-    if (!resident_fields_lazy())
+    if (!resident_fields_lazy()) {
         fieldJe.setZero();
+    }
 }
 
 SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velocities_and_deposit_second_half_current() {
@@ -98,18 +106,20 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         const bool pushed = push_velocities_on_gpu(sp, fieldE_full, fieldBFull, true, &result.predictor_power);
 #ifdef BEREN_ENABLE_CUDA
         if (cuda_trajectory) {
-            if (pushed)
+            if (pushed) {
                 ecsim_cuda::drift_and_deposit(sp, 0.5 * dt, sp.currentOnGrid, policy);
-            else
+            } else {
                 ecsim_cuda::push_and_deposit(sp, fieldE_full, fieldBFull, dt, 0.5 * dt, sp.currentOnGrid,
                                              result.predictor_power, policy);
+            }
         } else
 #endif
             if (pushed)
             coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
-        else
-            fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid,
-                                             result.predictor_power, policy);
+        else {
+            fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
+                                             policy);
+        }
         sp.currentOnGrid *= 0.5;
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
@@ -147,8 +157,9 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     const Field3d electric = smoothed_field(fieldEp) + fieldE_external;
     Field3d current(domain.size(), 3);
     current.setZero();
-    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
         deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt, current);
+    }
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     smoothing_.apply_storage(current);
     Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
@@ -165,8 +176,9 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     RECORD_TIMER;
     const Field3d endpoint = field_system.restrict_rhs(endpoint_rhs(fieldE, fieldB, fieldJe, dt_));
     const Field3d rhs = field_system.IM * field_system.restrict(0.5 * fieldE - fieldEp) + 0.5 * endpoint;
-    if (rhs.norm() == 0.0)
+    if (rhs.norm() == 0.0) {
         return;
+    }
     Field3d solution(field_system.unknowns());
     solution.setZero();
     const double err = smoothing_.active() ? solve_smoothed_predictor(rhs, solution, response_tolerance_)
@@ -191,9 +203,9 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
         ParticleBoundaryEvents events;
         const PathPolicy policy = bc_handler.path_policy(sp, domain, &events);
 #ifdef BEREN_ENABLE_CUDA
-        if (cuda_trajectory)
+        if (cuda_trajectory) {
             ecsim_cuda::drift_and_deposit(sp, 0.5 * dt, sp.currentOnGrid, policy);
-        else
+        } else
 #endif
             coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid, policy);
         std::vector<AbsorbedPath>& absorbed = absorbed_first_half_[sp.name()];
@@ -226,15 +238,18 @@ Field3d SimulationEcsimCorr::path_work_field(const Field3d& corrected) const {
     Field3d field(size, 3);
     const bool masked = current_mask_.capacity() != 0;
 #pragma omp parallel for collapse(3)
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
             for (int k = 0; k < size.z(); ++k) {
                 const int x = bc_handler.is_periodic(0) ? domain.grid.periodic_node_owner(i, 0) : i;
                 const int y = bc_handler.is_periodic(1) ? domain.grid.periodic_node_owner(j, 1) : j;
                 const int z = bc_handler.is_periodic(2) ? domain.grid.periodic_node_owner(k, 2) : k;
-                for (int d = 0; d < 3; ++d)
+                for (int d = 0; d < 3; ++d) {
                     field(i, j, k, d) = masked && current_mask_(x, y, z, d) == 0 ? 0 : corrected(x, y, z, d);
+                }
             }
+        }
+    }
     return field;
 }
 
@@ -249,18 +264,20 @@ double correct_local_paths(ParticlesArray& species, const Field3d& work_field, c
     absorbed.sort_for_lookup();
     double work_applied = 0;
 #pragma omp parallel for schedule(dynamic, 64) reduction(+ : work_applied)
-    for (int i = 0; i < species.size(); ++i)
+    for (int i = 0; i < species.size(); ++i) {
         for (Particle& particle : species(i)) {
             if (!domain.contains(particle.coord)) {
                 const ParticleFateResult* fate = absorbed.find(particle);
-                if (fate && fate->fate == ParticleFate::Removed)
+                if (fate && fate->fate == ParticleFate::Removed) {
                     continue;
+                }
             }
             const Vector3R middle = particle.coord - half_dt * particle.velocity;
             Particle first = corr_work::before_push(particle, middle, domain, predictor, magnetic, qm, dt);
             Vector3R start;
-            if (!corr_work::rewind_drift(first, half_dt, start, domain, boundaries, policy))
+            if (!corr_work::rewind_drift(first, half_dt, start, domain, boundaries, policy)) {
                 continue;
+            }
 
             const ParticleCurrentPath leg1 =
                 current_particle_path(start, first, domain, policy, shape_support_radius<corr_work::shape>());
@@ -280,6 +297,7 @@ double correct_local_paths(ParticlesArray& species, const Field3d& work_field, c
                 work_applied += target;
             }
         }
+    }
     return work_applied;
 }
 }   // namespace
@@ -291,9 +309,10 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
     const Field3d corrected = smoothed_field(0.5 * (fieldE + fieldEn)) + fieldE_external;
     const IndexRange range = bc_handler.active_range(domain.grid);
     bool trace_paths = local_correction_;
-    for (const SecondHalfStepResults::value_type& entry : second_half_step)
+    for (const SecondHalfStepResults::value_type& entry : second_half_step) {
         trace_paths = trace_paths || entry.second.boundary_events.has_absorbed_path() ||
                       !absorbed_first_half_.at(entry.first).empty();
+    }
     const Field3d work_field = trace_paths ? path_work_field(corrected) : Field3d();
     const Field3d predictor = trace_paths ? fieldEp + fieldE_external : Field3d();
     wall_transfer_ = 0;
@@ -321,8 +340,9 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
                 const corr_work::Work second = corr_work::measure(work_field, domain, middle, path, scale);
                 Vector3R start;
                 double physical = second.particle;
-                if (!corr_work::rewind_drift(first, 0.5 * dt, start, domain, bc_handler, policy))
+                if (!corr_work::rewind_drift(first, 0.5 * dt, start, domain, bc_handler, policy)) {
                     throw std::runtime_error("Cannot reconstruct the first drift of an absorbed particle");
+                }
                 const ParticleCurrentPath first_path =
                     current_particle_path(start, first, domain, policy, shape_support_radius<corr_work::shape>());
                 physical += corr_work::measure(work_field, domain, start, first_path, scale).particle;
@@ -334,18 +354,21 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
 
         const double target = dt * (dot_product_sum(corrected, sp.currentOnGrid, range) - result.predictor_power) -
                               outgoing_correction - wall;
-        if (local_correction_)
+        if (local_correction_) {
             local_work_residual_ += target - correct_local_paths(sp, work_field, predictor, fieldBFull, dt, bc_handler,
                                                                  result.boundary_events, scale);
+        }
 
         bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
         for (Face face : ALL_FACES) {
             const double work = added_loss[static_cast<size_t>(face)];
-            if (work != 0)
+            if (work != 0) {
                 sp.step_state.boundary[face].lost_energy += work;
+            }
         }
-        if (!local_correction_)
+        if (!local_correction_) {
             rescale_kinetic_energy(sp, target);
+        }
         wall_transfer_ += wall;
         sp.update_cells(domain);
     }
@@ -363,15 +386,18 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     if (resident_step(true, corrector_passes_, check_continuity ? &resident_norms : nullptr, response_tolerance_,
                       &wall_transfer_, quadratic_point_predictor_)) {
         birth_field_energy_ = 0;
-        if (!resident_fields_lazy())
+        if (!resident_fields_lazy()) {
             collect_current(fieldJe);
-        if (check_continuity)
+        }
+        if (check_continuity) {
             continuity_ = resident_norms;
+        }
         return;
     }
     std::optional<Field3d> charge_before;
-    if (check_continuity)
+    if (check_continuity) {
         charge_before = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
+    }
     advance_neutral_particles(dt);
 
     drift_half_step_and_assemble_response();
@@ -440,8 +466,9 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 void SimulationEcsimCorr::add_wall_birth_field() {
     RECORD_TIMER;
     birth_field_energy_ = 0;
-    if (!has_wall_births(bc_handler.pending_secondaries()))
+    if (!has_wall_births(bc_handler.pending_secondaries())) {
         return;
+    }
     Field3d current(domain.size(), 3);
     current.setZero();
     deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current);
@@ -463,6 +490,7 @@ void SimulationEcsimCorr::diagnostic_values(Diagnostics& diagnostic) const {
     measure_corr_energy(diagnostic, species, energy_fields(), bc_handler.active_range(domain.grid), dt_, dampingEnergy_,
                         filtered_current_power_, birth_field_energy_, wall_transfer_, resident_moments(),
                         resident_field_energies());
-    if (local_correction_)
+    if (local_correction_) {
         diagnostic.addValue("energyLocalWorkResidual", local_work_residual_);
+    }
 }

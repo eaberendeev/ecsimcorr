@@ -78,6 +78,9 @@ class Simulation {
 
     // Collisions
     CollisionManager collision_manager;
+
+   protected:
+    nlohmann::json recovery_manifest_ = nlohmann::json::object();
 };
 
 // OnDemand is for callers that consume particles through configured outputs.

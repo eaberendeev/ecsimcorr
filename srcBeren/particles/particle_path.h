@@ -76,27 +76,34 @@ class ParticleBoundaryEvents {
     }
 
     bool has_absorbed_path() const {
-        for (const std::vector<Entry>& entries : threads_)
-            for (const Entry& entry : entries)
-                if (entry.path.crossing.fate == ParticleFate::Removed)
+        for (const std::vector<Entry>& entries : threads_) {
+            for (const Entry& entry : entries) {
+                if (entry.path.crossing.fate == ParticleFate::Removed) {
                     return true;
+                }
+            }
+        }
         return false;
     }
 
     template <typename Visitor>
     void for_each_absorbed_path(const Visitor& visitor) const {
-        for (const std::vector<Entry>& entries : threads_)
-            for (const Entry& entry : entries)
-                if (entry.path.crossing.fate == ParticleFate::Removed)
+        for (const std::vector<Entry>& entries : threads_) {
+            for (const Entry& entry : entries) {
+                if (entry.path.crossing.fate == ParticleFate::Removed) {
                     visitor(*entry.particle, entry.start, entry.path);
+                }
+            }
+        }
     }
 
     void sort_for_lookup() {
         RECORD_TIMER;
-        for (auto& entries : threads_)
+        for (auto& entries : threads_) {
             std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
                 return std::less<const Particle*>{}(a.particle, b.particle);
             });
+        }
     }
 
     const ParticleFateResult* find(const Particle& p) const {
@@ -105,15 +112,18 @@ class ParticleBoundaryEvents {
             const auto it = std::lower_bound(
                 entries.begin(), entries.end(), key,
                 [](const Entry& entry, const Particle* q) { return std::less<const Particle*>{}(entry.particle, q); });
-            if (it != entries.end() && it->particle == key)
+            if (it != entries.end() && it->particle == key) {
                 return &it->fate;
+            }
         }
         return nullptr;
     }
 
     size_t size() const {
         size_t count = 0;
-        for (const auto& entries : threads_) count += entries.size();
+        for (const auto& entries : threads_) {
+            count += entries.size();
+        }
         return count;
     }
 };
@@ -218,8 +228,9 @@ inline bool node_inside_cylinder_field(const Domain& domain, int i, int j, int k
     const std::array<int, 5> components{0, 0, 1, 1, 2};
     for (int e = 0; e < 5; ++e) {
         const Vector3R position = domain.grid.node_position(edges[e], FieldType::ELECTRIC, components[e]);
-        if (domain.geom.is_outside_face(Face::CYLINDER, position, mask_eps))
+        if (domain.geom.is_outside_face(Face::CYLINDER, position, mask_eps)) {
             return false;
+        }
     }
     return true;
 }
@@ -251,8 +262,9 @@ inline Vector3R cylinder_absorbed_path_end(const Domain& domain, const Vector3R&
 inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3R& trial_end, const Domain& domain,
                                             const PathPolicy& policy, Vector3R& end_for_current) {
     end_for_current = trial_end;
-    if (!policy.active())
+    if (!policy.active()) {
         return {};
+    }
 
     const Vector3R& box_min = domain.geom.box_min;
     const Vector3R& box_max = domain.geom.box_max;
@@ -281,11 +293,22 @@ inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3
     consider_plane(Face::YMIN, Face::YMAX, start.y(), trial_end.y(), box_min.y(), box_max.y());
     consider_plane(Face::ZMIN, Face::ZMAX, start.z(), trial_end.z(), box_min.z(), box_max.z());
 
-    // Цилиндр: |(p.xy(t) - c.xy)|^2 = R^2.
-    if (policy.clips(Face::CYLINDER) && domain.geom.use_cylinder) {
-        const double time = cylinder_exit_fraction(start, trial_end, domain.geom.cyl_center, domain.geom.cyl_radius);
-        if (time < best_t) {
-            best_t = time;
+    // The cylinder is convex. Only an endpoint outside it can leave it,
+    // including a path tangent to the wall that starts exactly on it.
+    if (policy.clips(Face::CYLINDER) && domain.geom.use_cylinder && domain.geom.in_cylinder(start) &&
+        !domain.geom.in_cylinder(trial_end)) {
+        const Vector3R offset = start - domain.geom.cyl_center;
+        const Vector3R d = trial_end - start;
+        const double a = d.x() * d.x() + d.y() * d.y();
+        const double b = offset.x() * d.x() + offset.y() * d.y();
+        const double c =
+            offset.x() * offset.x() + offset.y() * offset.y() - domain.geom.cyl_radius * domain.geom.cyl_radius;
+        const double root = std::sqrt(std::max(0.0, b * b - a * c));
+        // Use the equivalent form without subtraction when going outward.
+        const double t = c == 0 && b >= 0 ? 0.0 : (b >= 0 ? -c / (b + root) : (root - b) / a);
+        const double hit = std::clamp(t, 0.0, 1.0);
+        if (hit < best_t || best_face == Face::UNAVAILABLE) {
+            best_t = hit;
             best_face = Face::CYLINDER;
         }
     }
@@ -302,12 +325,14 @@ inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3
 inline ParticleCurrentPath current_particle_path(const Vector3R& start, const Particle& trial, const Domain& domain,
                                                  const PathPolicy& policy, double support_radius) {
     ParticleCurrentPath result{trial.coord, trial.coord, {}, false, false};
-    if (!policy.active())
+    if (!policy.active()) {
         return result;
+    }
     result.crossing = shape_particle_path(start, trial.coord, domain, policy, result.end);
     result.turn = result.end;
-    if (!result.crossing.clipped)
+    if (!result.crossing.clipped) {
         return result;
+    }
 
     // Select the interaction on the first wall, using the hit position for
     // spatially selective reflection (the endpoint may be beyond another wall).

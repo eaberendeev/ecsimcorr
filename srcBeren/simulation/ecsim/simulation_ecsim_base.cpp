@@ -13,7 +13,6 @@
 
 #include "config/field_config.h"
 #include "config/json_settings.h"
-#include "simulation/ecsim/cuda/cuda_options.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/EnergyMeasurements.h"
@@ -24,6 +23,7 @@
 #include "particles/particle_path.h"
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
+#include "simulation/ecsim/cuda/cuda_options.h"
 
 #ifdef BEREN_ENABLE_CUDA
 #include "simulation/ecsim/cuda/cuda_field_solver.h"
@@ -57,10 +57,12 @@ std::vector<ecsim_cuda::ResidentWall> resident_walls(const BoundaryConditionHand
         condition->collect_removing_faces(faces);
         for (Face face : faces) {
             const int axis = static_cast<int>(face) / 2;
-            if (face != Face::CYLINDER && (axis >= 3 || boundaries.is_periodic(axis)))
+            if (face != Face::CYLINDER && (axis >= 3 || boundaries.is_periodic(axis))) {
                 throw std::invalid_argument("Resident CUDA needs a nonperiodic axis for each planar wall");
-            if (reflector != nullptr && axis != 2)
+            }
+            if (reflector != nullptr && axis != 2) {
                 throw std::invalid_argument("Resident CUDA electron reflection supports the Z faces only");
+            }
             walls.push_back({face, reflector != nullptr, reflector != nullptr ? reflector->reflection_radius() : 0.0,
                              reflector != nullptr ? reflector->reflection_energy_threshold() : 0.0});
         }
@@ -77,33 +79,42 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
 
 bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[maybe_unused]] int corrector_passes,
                                         [[maybe_unused]] ChargeContinuityResidual* continuity,
-                                        [[maybe_unused]] double response_tolerance,
-                                        [[maybe_unused]] double* wall_work,
+                                        [[maybe_unused]] double response_tolerance, [[maybe_unused]] double* wall_work,
                                         [[maybe_unused]] bool quadratic_predictor) {
-    if (!uses_resident_cuda())
+    if (!uses_resident_cuda()) {
         return false;
+    }
 #ifdef BEREN_ENABLE_CUDA
     RECORD_TIMER;
-    if (continuity != nullptr && diagnostic_density_shape() != ShapeType::Quadratic)
+    if (continuity != nullptr && diagnostic_density_shape() != ShapeType::Quadratic) {
         throw std::invalid_argument("Resident CUDA charge continuity deposits the quadratic shape only");
+    }
     if (!resident_state_) {
-        if (system_config.contains("Boundary_conditions"))
-            for (const nlohmann::json& condition : system_config.at("Boundary_conditions"))
-                if (condition.contains("second_emission"))
+        if (system_config.contains("Boundary_conditions")) {
+            for (const nlohmann::json& condition : system_config.at("Boundary_conditions")) {
+                if (condition.contains("second_emission")) {
                     throw std::invalid_argument("Resident CUDA does not yet support secondary emission");
-        if (collision_manager.enabled())
+                }
+            }
+        }
+        if (collision_manager.enabled()) {
             throw std::invalid_argument("Resident CUDA currently requires collisions to be disabled");
-        if (domain.geom.use_cylinder && (bc_handler.is_periodic(0) || bc_handler.is_periodic(1)))
+        }
+        if (domain.geom.use_cylinder && (bc_handler.is_periodic(0) || bc_handler.is_periodic(1))) {
             throw std::invalid_argument("Resident CUDA cylinder requires nonperiodic transverse axes");
+        }
 #if defined(SET_PARTICLE_IDS) || defined(PARTICLE_MASS) || defined(PARTICLE_MPW)
         throw std::invalid_argument("Resident CUDA currently supports the default particle layout");
 #endif
-        if (field_system.unknowns() == 0)
+        if (field_system.unknowns() == 0) {
             throw std::invalid_argument("Resident CUDA requires at least one electric field unknown");
+        }
         std::vector<ecsim_cuda::ResidentWall> walls = resident_walls(bc_handler);
 
         Array3D<int8_t> all_cells(domain.size());
-        for (int cell = 0; cell < all_cells.capacity(); ++cell) all_cells(cell) = 1;
+        for (int cell = 0; cell < all_cells.capacity(); ++cell) {
+            all_cells(cell) = 1;
+        }
         field_system.cover_cells(all_cells);
         const MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
         std::vector<ecsim_cuda::ResidentSpeciesInput> input_species;
@@ -113,8 +124,11 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
             resident_species_.push_back(&sp);
             ecsim_cuda::ResidentSpeciesInput input{sp.charge(),     sp.mass(), sp.mpw(), sp.name() == "Electrons",
                                                    sp.is_neutral(), {}};
-            for (int i = 0; i < sp.size(); ++i)
-                for (const Particle& particle : sp(i)) input.particles.push_back({particle.coord, particle.velocity});
+            for (int i = 0; i < sp.size(); ++i) {
+                for (const Particle& particle : sp(i)) {
+                    input.particles.push_back({particle.coord, particle.velocity});
+                }
+            }
             input_species.push_back(std::move(input));
         }
         const int* positions = field_system.predictor_fixed_positions();
@@ -143,15 +157,20 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
             electric_scale[i] = electric_scale[i] != electric_offset[i];
             current_scale[i] = current_scale[i] != 0.0;
         }
-        for (int i = 0; i < density_scale.capacity(); ++i) density_scale[i] = density_scale[i] != 0.0;
+        for (int i = 0; i < density_scale.capacity(); ++i) {
+            density_scale[i] = density_scale[i] != 0.0;
+        }
         Operator mask = field_system.L;
         std::fill_n(mask.valuePtr(), mask.nonZeros(), 1.0);
         bc_handler.apply_to_operator(mask, domain, field_system.storage_index);
         std::vector<char> response_mask(mask.nonZeros());
-        for (int i = 0; i < mask.nonZeros(); ++i) response_mask[i] = mask.valuePtr()[i] != 0.0;
+        for (int i = 0; i < mask.nonZeros(); ++i) {
+            response_mask[i] = mask.valuePtr()[i] != 0.0;
+        }
         std::map<int, double> dirichlet;
-        for (const ElectricDirichletEntry& entry : bc_handler.electric_dirichlet(domain))
+        for (const ElectricDirichletEntry& entry : bc_handler.electric_dirichlet(domain)) {
             dirichlet[entry.row] = entry.value;
+        }
         std::vector<int> dirichlet_rows;
         std::vector<double> dirichlet_values;
         for (const std::pair<const int, double>& entry : dirichlet) {
@@ -170,8 +189,9 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
                 const double spacing = domain.cell_size()[axis];
                 if (std::frexp(spacing, &exponent) == 0.5) {
                     const double reciprocal = std::ldexp(1.0, 1 - exponent);
-                    if (std::isnormal(reciprocal))
+                    if (std::isnormal(reciprocal)) {
                         exact_inverse_cell_size[axis] = reciprocal;
+                    }
                 }
             }
         }
@@ -193,10 +213,12 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
         if (domain.geom.use_cylinder) {
             const Vector3I size = domain.size();
             cylinder_nodes.resize(std::size_t(size.x()) * size.y());
-            for (int i = 0; i < size.x(); ++i)
-                for (int j = 0; j < size.y(); ++j)
+            for (int i = 0; i < size.x(); ++i) {
+                for (int j = 0; j < size.y(); ++j) {
                     cylinder_nodes[std::size_t(i) * size.y() + j] =
                         node_inside_cylinder_field(domain, i - GHOST_CELLS, j - GHOST_CELLS, 0);
+                }
+            }
         }
         const std::vector<int> storage_owners = EcsimFieldSystem::periodic_storage_owners(domain, bc_handler);
         const ecsim_cuda::ResidentBoundaryFields boundary{
@@ -255,35 +277,38 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
         resident_state_ = std::make_shared<ecsim_cuda::ResidentState>(input, input_species);
     }
 
-    const bool lazy_fields =
-        correction && particle_snapshots_ == ResidentParticleSnapshots::OnDemand &&
-        envOptions::getenvParsed<bool>("BEREN_CUDA_LAZY_FIELDS", true);
+    const bool lazy_fields = correction && particle_snapshots_ == ResidentParticleSnapshots::OnDemand &&
+                             envOptions::getenvParsed<bool>("BEREN_CUDA_LAZY_FIELDS", true);
     resident_fields_lazy_ = lazy_fields;
-    if (damping_parameters_.type != DampingType::None)
+    if (damping_parameters_.type != DampingType::None) {
         dampingEnergy_ = resident_state_->apply_damping(lazy_fields ? nullptr : fieldE.data().data(),
                                                         lazy_fields ? nullptr : fieldB.data().data());
+    }
     ecsim_cuda::ResidentContinuity norms;
-    filtered_current_power_ =
-        resident_state_->step(correction, corrector_passes, continuity != nullptr ? &norms : nullptr,
-                              quadratic_predictor);
-    if (continuity != nullptr)
+    filtered_current_power_ = resident_state_->step(correction, corrector_passes,
+                                                    continuity != nullptr ? &norms : nullptr, quadratic_predictor);
+    if (continuity != nullptr) {
         *continuity = {norms.l2, norms.linf};
-    if (wall_work != nullptr)
+    }
+    if (wall_work != nullptr) {
         *wall_work = resident_state_->wall_work();
+    }
     const ecsim_cuda::ResidentFieldEnergies fe = resident_state_->field_energies();
-    resident_field_energies_ = {fe.energy_e_old, fe.energy_b_old,   fe.energy_e,     fe.energy_b,
+    resident_field_energies_ = {fe.energy_e_old,  fe.energy_b_old,   fe.energy_e,     fe.energy_b,
                                 fe.energy_b_full, fe.external_power, fe.current_power};
     has_resident_field_energies_ = correction;
     resident_fields_current_ = !lazy_fields;
-    if (!lazy_fields)
+    if (!lazy_fields) {
         resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(),
                                          correction ? nullptr : fieldEp.data().data(),
                                          correction ? nullptr : fieldJp.data().data());
+    }
     for (int i = 0; i < std::ssize(resident_species_); ++i) {
         ParticlesArray& sp = *resident_species_[i];
         resident_moments_[sp.name()] = {resident_state_->kinetic_components(i), resident_state_->particle_count(i)};
-        if (!lazy_fields && (correction ? !sp.is_neutral() : sp.charge() != 0.0))
+        if (!lazy_fields && (correction ? !sp.is_neutral() : sp.charge() != 0.0)) {
             resident_state_->download_current(i, sp.currentOnGrid.data().data());
+        }
         const ecsim_cuda::ResidentWallEvents events = resident_state_->wall_events(i);
         for (Face face : ALL_FACES) {
             const int direction = static_cast<int>(face);
@@ -295,8 +320,9 @@ bool SimulationEcsimBase::resident_step([[maybe_unused]] bool correction, [[mayb
             }
         }
     }
-    if (particle_snapshots_ == ResidentParticleSnapshots::EveryStep)
+    if (particle_snapshots_ == ResidentParticleSnapshots::EveryStep) {
         synchronize_resident_particles();
+    }
     return true;
 #else
     throw std::invalid_argument("BEREN_ECSIM_RESIDENT requires a build with ENABLE_CUDA=ON");
@@ -311,23 +337,28 @@ void SimulationEcsimBase::synchronize_resident_particles() {
         ParticlesArray& sp = *resident_species_[i];
         snapshot.resize(resident_state_->particle_count(i));
         resident_state_->download_particles(i, snapshot.data());
-        for (int cell = 0; cell < sp.size(); ++cell) sp(cell).clear();
-        for (const ecsim_cuda::ResidentParticle& particle : snapshot)
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            sp(cell).clear();
+        }
+        for (const ecsim_cuda::ResidentParticle& particle : snapshot) {
             sp.add_particle(Particle(particle.position, particle.velocity));
+        }
     }
 #endif
 }
 
 void SimulationEcsimBase::synchronize_resident_fields() {
 #ifdef BEREN_ENABLE_CUDA
-    if (!resident_state_ || resident_fields_current_)
+    if (!resident_state_ || resident_fields_current_) {
         return;
+    }
     RECORD_TIMER;
     resident_state_->download_fields(fieldEn.data().data(), fieldBn.data().data(), nullptr, nullptr);
     for (int i = 0; i < std::ssize(resident_species_); ++i) {
         ParticlesArray& sp = *resident_species_[i];
-        if (!sp.is_neutral())
+        if (!sp.is_neutral()) {
             resident_state_->download_current(i, sp.currentOnGrid.data().data());
+        }
     }
     resident_fields_current_ = true;
 #endif
@@ -335,19 +366,23 @@ void SimulationEcsimBase::synchronize_resident_fields() {
 
 void SimulationEcsimBase::synchronize_resident_field_planes([[maybe_unused]] const SliceIndices& planes) {
 #ifdef BEREN_ENABLE_CUDA
-    if (!resident_state_ || resident_fields_current_)
+    if (!resident_state_ || resident_fields_current_) {
         return;
+    }
     RECORD_TIMER;
     std::vector<int> axes, positions;
-    for (int axis = 0; axis < 3; ++axis)
+    for (int axis = 0; axis < 3; ++axis) {
         for (int pos : planes[axis]) {
             axes.push_back(axis);
             positions.push_back(pos);
         }
+    }
     std::vector<double*> currents(resident_species_.size(), nullptr);
-    for (int i = 0; i < std::ssize(resident_species_); ++i)
-        if (!resident_species_[i]->is_neutral())
+    for (int i = 0; i < std::ssize(resident_species_); ++i) {
+        if (!resident_species_[i]->is_neutral()) {
             currents[i] = resident_species_[i]->currentOnGrid.data().data();
+        }
+    }
     resident_state_->download_field_planes(axes, positions, fieldEn.data().data(), fieldBn.data().data(), currents);
 #endif
 }
@@ -376,14 +411,19 @@ bool SimulationEcsimBase::download_resident_energy_response([[maybe_unused]] Fie
 
 void SimulationEcsimBase::assembleLmat2(double dt) {
     RECORD_TIMER;
-    if (occupied_cells_.size() != domain.size())
+    if (occupied_cells_.size() != domain.size()) {
         occupied_cells_.resize(domain.size());
+    }
     const int cells = occupied_cells_.capacity();
 #pragma omp parallel for schedule(static)
-    for (int cell = 0; cell < cells; ++cell) occupied_cells_(cell) = 0;
-    for (const Species::value_type& entry : species)
-        if (!entry.second->is_neutral())
+    for (int cell = 0; cell < cells; ++cell) {
+        occupied_cells_(cell) = 0;
+    }
+    for (const Species::value_type& entry : species) {
+        if (!entry.second->is_neutral()) {
             ecsim_response::mark_occupied_cells(*entry.second, occupied_cells_);
+        }
+    }
     const bool changed_pattern = field_system.cover_cells(occupied_cells_);
     field_system.zero_response();
     if (ecsim_response::uses_cuda_response()) {
@@ -393,9 +433,11 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
         }
         std::vector<const ParticlesArray*> charged_particles;
         charged_particles.reserve(charged_species.size());
-        for (const Species::value_type& entry : species)
-            if (!entry.second->is_neutral())
+        for (const Species::value_type& entry : species) {
+            if (!entry.second->is_neutral()) {
                 charged_particles.push_back(entry.second.get());
+            }
+        }
         ecsim_response::accumulate_cuda(charged_particles, fieldBFull, domain, dt, field_system.unknown_index,
                                         field_system.L, &fieldJp, &cuda_response_);
         return;
@@ -460,17 +502,20 @@ double SimulationEcsimBase::solve_predictor(const Field3d& rhs, Field3d& solutio
             std::fill_n(response_mask.valuePtr(), response_mask.nonZeros(), 1.0);
             bc_handler.apply_to_operator(response_mask, domain, field_system.storage_index);
             std::vector<char> allowed(response_mask.nonZeros());
-            for (int i = 0; i < response_mask.nonZeros(); ++i) allowed[i] = response_mask.valuePtr()[i] != 0.0;
+            for (int i = 0; i < response_mask.nonZeros(); ++i) {
+                allowed[i] = response_mask.valuePtr()[i] != 0.0;
+            }
             const int* positions = field_system.predictor_fixed_positions();
             const double* values = field_system.predictor_fixed_values();
             cuda_response_->configure_predictor(allowed.data(), positions, values,
                                                 field_system.predictor_fixed_count());
         }
         const ecsim_cuda::DeviceCsr matrix = cuda_response_->predictor(LMAT_VALUE_TOLERANCE);
-        if (cuda_predictor_)
+        if (cuda_predictor_) {
             cuda_predictor_->update_device_values();
-        else
+        } else {
             cuda_predictor_ = std::make_shared<ecsim_cuda::FieldSolver>(matrix, envOptions::useMixedPrecision());
+        }
         return cuda_predictor_->solve(rhs.data().data(), solution.data().data(), SLE_SOLVER_MAX_ITERATIONS, tolerance);
     }
 #endif
@@ -510,8 +555,9 @@ bool SimulationEcsimBase::push_velocities_on_gpu([[maybe_unused]] ParticlesArray
     if (enabled) {
         const double power = ecsim_cuda::push_velocities(particles, electric, magnetic, dt_, predictor_power != nullptr,
                                                          compatible_electric);
-        if (predictor_power != nullptr)
+        if (predictor_power != nullptr) {
             *predictor_power += power;
+        }
         return true;
     }
 #endif
@@ -524,17 +570,21 @@ void SimulationEcsimBase::init_smoothing() {
     const nlohmann::json config = system_config.value("FieldSmoothing", nlohmann::json::object());
     const int passes = config.value("passes", 0);
     const double center = config.value("center", 0.5);
-    if (passes > 0 && system_config.value("Scheme", std::string()) != "ecsim_corr")
+    if (passes > 0 && system_config.value("Scheme", std::string()) != "ecsim_corr") {
         throw std::invalid_argument("FieldSmoothing is implemented for ecsim_corr only");
-    if (passes > 0 && ecsim_cuda::any_stage_enabled())
+    }
+    if (passes > 0 && ecsim_cuda::any_stage_enabled()) {
         throw std::invalid_argument("FieldSmoothing is not implemented for the CUDA backends yet");
+    }
     Field3d scale(domain.size(), 3), offset(domain.size(), 3);
     scale.data().setOnes();
     offset.setZero();
     bc_handler.apply_to_fields(scale, FieldType::ELECTRIC, domain);
     bc_handler.apply_to_fields(offset, FieldType::ELECTRIC, domain);
     Field3d active(domain.size(), 3);
-    for (int i = 0; i < active.capacity(); ++i) active[i] = scale[i] != offset[i] ? 1.0 : 0.0;
+    for (int i = 0; i < active.capacity(); ++i) {
+        active[i] = scale[i] != offset[i] ? 1.0 : 0.0;
+    }
     smoothing_.init(field_system, domain, active, passes, center);
 }
 
@@ -581,14 +631,18 @@ void SimulationEcsimBase::init_fields() {
     fieldE.setZero();
     fieldB.setZero();
 
-    if (get_checked<int>(system_config, "StartFromTime") > 0) {
+    if (get_checked<double>(system_config, "StartFromTime") > 0) {
         read_fields_from_recovery(fieldE, fieldB);
     } else {
         // Self-consistent E^0 and B^0 of a fresh run, e.g. a wave perturbation.
-        if (std::unique_ptr<ElectricFieldConfig> config = create_electric_field_config(system_config, "InitialFieldE"))
+        if (std::unique_ptr<ElectricFieldConfig> config =
+                create_electric_field_config(system_config, "InitialFieldE")) {
             config->apply(fieldE, domain);
-        if (std::unique_ptr<MagneticFieldConfig> config = create_magnetic_field_config(system_config, "InitialFieldB"))
+        }
+        if (std::unique_ptr<MagneticFieldConfig> config =
+                create_magnetic_field_config(system_config, "InitialFieldB")) {
             config->apply(fieldB, domain);
+        }
     }
 
     bc_handler.init_electric_field(fieldE, domain);
@@ -621,8 +675,9 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
         ParticlesArray& sp = *kv.second;
         if (resident_state_) {
             sp.step_state.begin_step(resident_moments_.at(sp.name()).energy());
-            if (!resident_fields_lazy_)
+            if (!resident_fields_lazy_) {
                 sp.currentOnGrid.setZero();
+            }
         } else {
             sp.begin_step();
         }
@@ -639,7 +694,9 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
             const int index = static_cast<int>(entry - resident_species_.cbegin());
             std::vector<ecsim_cuda::ResidentParticle> upload;
             upload.reserve(injected.size());
-            for (const Particle& particle : injected) upload.push_back({particle.coord, particle.velocity});
+            for (const Particle& particle : injected) {
+                upload.push_back({particle.coord, particle.velocity});
+            }
             resident_state_->append_particles(index, upload);
         }
 #endif
@@ -675,8 +732,9 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
         bool need_planes = false;
         SliceIndices planes{};
         for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
-            if (!out->reads_fields(timestep))
+            if (!out->reads_fields(timestep)) {
                 continue;
+            }
             const SliceIndices* out_planes = out->read_field_planes(timestep);
             if (out_planes == nullptr) {
                 need_full_fields = true;
@@ -685,19 +743,22 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
             include_slice_indices(planes, *out_planes);
             need_planes = true;
         }
-        if (need_full_fields)
+        if (need_full_fields) {
             synchronize_resident_fields();
-        else if (need_planes)
+        } else if (need_planes) {
             synchronize_resident_field_planes(planes);
+        }
     }
 
-    if (!resident_state_)
+    if (!resident_state_) {
         prepare_diagnostic_currents();
+    }
     diagnostic_values(*diagnostic_ptr_);
     std::function<void()> synchronize_particles;
-    if (resident_state_ && particle_snapshots_ == ResidentParticleSnapshots::OnDemand)
+    if (resident_state_ && particle_snapshots_ == ResidentParticleSnapshots::OnDemand) {
         synchronize_particles = std::bind_front(&SimulationEcsimBase::synchronize_resident_particles, this);
-    DiagnosticSources sources{domain,     species,          fieldEn,    fieldBn,
+    }
+    DiagnosticSources sources{domain,          species,    fieldEn,    fieldBn,
                               fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()};
     // The device deposits the quadratic charge shape; other density shapes use the particle snapshot.
     DeviceParticleMoments device_moments;
@@ -706,14 +767,14 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
         device_moments.density = [this](const std::string& name, Field3d& density) {
             resident_state_->download_density(resident_species_index(name), density.data().data());
         };
-        device_moments.second_moments = [this](const std::string& name, const SliceIndices& planes,
-                                               Field3d& moments) {
+        device_moments.second_moments = [this](const std::string& name, const SliceIndices& planes, Field3d& moments) {
             std::vector<int> axes, positions;
-            for (int axis = 0; axis < 3; ++axis)
+            for (int axis = 0; axis < 3; ++axis) {
                 for (int position : planes[axis]) {
                     axes.push_back(axis);
                     positions.push_back(position);
                 }
+            }
             resident_state_->download_second_moments(resident_species_index(name), axes, positions,
                                                      domain.cylindrical_axis(), moments.data().data());
         };
@@ -730,9 +791,11 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
 }
 
 int SimulationEcsimBase::resident_species_index(const std::string& name) const {
-    for (int i = 0; i < std::ssize(resident_species_); ++i)
-        if (resident_species_[i]->name() == name)
+    for (int i = 0; i < std::ssize(resident_species_); ++i) {
+        if (resident_species_[i]->name() == name) {
             return i;
+        }
+    }
     throw std::invalid_argument("Resident CUDA has no species " + name);
 }
 
@@ -749,9 +812,11 @@ void SimulationEcsimBase::initialize_diagnostic_outputs() {
 
 bool SimulationEcsimBase::charge_continuity_requested(int timestep) {
     initialize_diagnostic_outputs();
-    for (const auto& output : outputs_)
-        if (output->checks_charge_continuity(timestep))
+    for (const auto& output : outputs_) {
+        if (output->checks_charge_continuity(timestep)) {
             return true;
+        }
+    }
     return false;
 }
 

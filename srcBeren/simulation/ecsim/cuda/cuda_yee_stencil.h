@@ -30,8 +30,9 @@ struct YeeCurl {
     template <typename Field>
     BEREN_HOST_DEVICE double apply_field(int row, const Field& field) const {
         const unsigned char flags = row_flags[row];
-        if (flags == 0)
+        if (flags == 0) {
             return 0.0;
+        }
         const int component = row % 3;
         const int a = (component + 1) % 3, b = (component + 2) % 3;
         const int da = (flags & 2) != 0 ? periodic_step[a] : step[a];
@@ -63,16 +64,18 @@ inline std::vector<unsigned char> yee_curl_flags(int rows, const int* offsets, c
     static_assert(Direction == -1 || Direction == 1);
     std::vector<unsigned char> flags(rows);
     for (int row = 0; row < rows; ++row) {
-        if (offsets[row] == offsets[row + 1])
+        if (offsets[row] == offsets[row + 1]) {
             continue;
+        }
         unsigned char flag = 1;
         const int component = row % 3;
         for (int derivative = 1; derivative <= 2; ++derivative) {
             const int axis = (component + derivative) % 3;
             const int coordinate = (row / strides[axis]) % size[axis];
             if (coordinate + Direction < 0 || coordinate + Direction >= size[axis]) {
-                if (periods[axis] == 0)
+                if (periods[axis] == 0) {
                     throw std::logic_error("Active Yee curl row crosses a nonperiodic storage edge");
+                }
                 flag |= 1 << derivative;
             }
         }

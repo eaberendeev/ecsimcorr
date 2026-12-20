@@ -25,7 +25,9 @@ class CollisionManager {
     }
 
     void apply(Species& species, double dt) {
-        for (auto& process : processes_) process->apply(species, dt);
+        for (auto& process : processes_) {
+            process->apply(species, dt);
+        }
     }
 
     bool enabled() const {

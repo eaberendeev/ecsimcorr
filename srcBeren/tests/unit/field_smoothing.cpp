@@ -33,7 +33,9 @@ void build(SmoothingSetup& setup, const std::string& boundaries) {
     setup.handler.apply_to_fields(scale, FieldType::ELECTRIC, setup.domain);
     setup.handler.apply_to_fields(offset, FieldType::ELECTRIC, setup.domain);
     setup.active.resize(setup.domain.size(), 3);
-    for (int i = 0; i < setup.active.capacity(); ++i) setup.active[i] = scale[i] != offset[i] ? 1.0 : 0.0;
+    for (int i = 0; i < setup.active.capacity(); ++i) {
+        setup.active[i] = scale[i] != offset[i] ? 1.0 : 0.0;
+    }
 }
 
 double dot(const Field3d& a, const Field3d& b) {
@@ -71,10 +73,14 @@ void periodic_constant_stays_constant() {
     FieldSmoothing smoothing;
     smoothing.init(setup.system, setup.domain, setup.active, 4, 0.5);
     Field3d x(setup.system.unknowns());
-    for (int u = 0; u < x.size(); ++u) x[u] = 0.37;
+    for (int u = 0; u < x.size(); ++u) {
+        x[u] = 0.37;
+    }
     smoothing.apply(x);
     double largest = 0.0;
-    for (int u = 0; u < x.size(); ++u) largest = std::max(largest, std::abs(x[u] - 0.37));
+    for (int u = 0; u < x.size(); ++u) {
+        largest = std::max(largest, std::abs(x[u] - 0.37));
+    }
     check::near(largest, 0.0, 1e-15, "a constant field on a periodic grid is unchanged");
 }
 

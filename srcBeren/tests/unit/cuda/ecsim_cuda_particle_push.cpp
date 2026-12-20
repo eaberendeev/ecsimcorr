@@ -72,8 +72,11 @@ void push_matches_predict_velocity(std::size_t count) {
 
     std::vector<Vector3R> start_velocity;
     start_velocity.reserve(count);
-    for (int cell = 0; cell < reference.size(); ++cell)
-        for (const Particle& particle : reference(cell)) start_velocity.push_back(particle.velocity);
+    for (int cell = 0; cell < reference.size(); ++cell) {
+        for (const Particle& particle : reference(cell)) {
+            start_velocity.push_back(particle.velocity);
+        }
+    }
 
     algorithmsECSIM::predict_velocity<ShapeType::Linear>(reference, setup.electric, setup.magnetic, dt);
     const double device_power = ecsim_cuda::push_velocities(device, setup.electric, setup.magnetic, dt, true, false);
@@ -87,8 +90,9 @@ void push_matches_predict_velocity(std::size_t count) {
         const std::vector<Particle>& actual = device(cell);
         check::require(expected.size() == actual.size(), "CUDA push changed the particle binning");
         for (std::size_t i = 0; i < expected.size(); ++i) {
-            for (int d = 0; d < 3; ++d)
+            for (int d = 0; d < 3; ++d) {
                 velocity_error = std::max(velocity_error, std::abs(actual[i].velocity[d] - expected[i].velocity[d]));
+            }
             const Vector3R local = setup.domain.to_cell_coordinates(expected[i].coord);
             const Stencil3D<2> unshifted = make_point_stencil<ShapeType::Linear>(local);
             const Stencil3D<2> shifted = make_point_stencil<ShapeType::Linear>(local, Vector3R::Constant(0.5));
@@ -114,19 +118,20 @@ void compatible_push_matches_corr_force(std::size_t count) {
 
     const double qm = reference.charge() / reference.mass();
     double reference_power = 0.0;
-    for (int cell = 0; cell < reference.size(); ++cell)
+    for (int cell = 0; cell < reference.size(); ++cell) {
         for (Particle& particle : reference(cell)) {
             const Vector3R local = setup.domain.to_cell_coordinates(particle.coord);
             const Vector3I origin = checked_floor_index(local);
             const Stencil3D<2> no = make_linear_stencil_at(local, origin);
             const Stencil3D<2> sh =
                 make_linear_stencil_at(local, linear_half_shifted_origin(local, origin), Vector3R::Constant(0.5));
-            const Vector3R electric =
-                gather_quadratic_electric(setup.electric, make_stencil_at<Shape2, 4>(local, deposition_origin(origin)), sh);
+            const Vector3R electric = gather_quadratic_electric(
+                setup.electric, make_stencil_at<Shape2, 4>(local, deposition_origin(origin)), sh);
             const Vector3R start = particle.velocity;
             borisPusher::update_vEB(particle, qm, electric, interpolateB(setup.magnetic, no, sh), dt);
             reference_power += 0.5 * reference.mpw() * reference.charge() * (start + particle.velocity).dot(electric);
         }
+    }
     const double device_power = ecsim_cuda::push_velocities(device, setup.electric, setup.magnetic, dt, true, true);
 
     double velocity_error = 0.0;
@@ -134,9 +139,11 @@ void compatible_push_matches_corr_force(std::size_t count) {
         const std::vector<Particle>& expected = reference(cell);
         const std::vector<Particle>& actual = device(cell);
         check::require(expected.size() == actual.size(), "CUDA push changed the particle binning");
-        for (std::size_t i = 0; i < expected.size(); ++i)
-            for (int d = 0; d < 3; ++d)
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            for (int d = 0; d < 3; ++d) {
                 velocity_error = std::max(velocity_error, std::abs(actual[i].velocity[d] - expected[i].velocity[d]));
+            }
+        }
     }
     check::near(velocity_error, 0.0, 1e-13, "CUDA Corr-force velocities differ from the CPU push");
     check::near(device_power, reference_power, 1e-12 * std::max(1.0, std::abs(reference_power)),

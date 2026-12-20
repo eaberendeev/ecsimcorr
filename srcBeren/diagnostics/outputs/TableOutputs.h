@@ -96,7 +96,8 @@ class ChargeContinuityOutput : public IDiagnosticOutput {
     void output(int timestep, const Diagnostics& values, const DiagnosticMeasurements&) override;
 
     void finalize() override {
-        if (file_.is_open())
+        if (file_.is_open()) {
             file_.close();
+        }
     }
 };
