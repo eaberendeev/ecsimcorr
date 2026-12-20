@@ -39,7 +39,9 @@ Fields2DOutput::Fields2DOutput(const Domain& domain, const SliceOutputSettings& 
 
 void Fields2DOutput::write_averages(int sequence) const {
     const std::string base = ".//Fields//Diag2D//";
-    for (const auto& selected : fields_) average_.write(selected.basename, base + selected.basename, sequence);
+    for (const auto& selected : fields_) {
+        average_.write(selected.basename, base + selected.basename, sequence);
+    }
 }
 
 void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
@@ -47,23 +49,26 @@ void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
     const std::string base = ".//Fields//Diag2D//";
 
     const bool write_now = interval_ > 0 && timestep % interval_ == 0;
-    if (!write_now && average_steps_ == 0)
+    if (!write_now && average_steps_ == 0) {
         return;
+    }
     AveragedField2D instantaneous;
     if (write_now) {
         instantaneous.set_planes(average_.planes());
         instantaneous.count = 1;
     }
     for (const auto& selected : fields_) {
-        if (average_steps_ > 0)
+        if (average_steps_ > 0) {
             average_.add(selected.basename, *selected.field, selected.extra);
+        }
         if (write_now) {
             instantaneous.add(selected.basename, *selected.field, selected.extra);
             instantaneous.write(selected.basename, base + selected.basename, timestep / interval_, false);
         }
     }
-    if (average_steps_ > 0)
+    if (average_steps_ > 0) {
         ++average_.count;
+    }
 
     // Периодически пишем среднее и обнуляем аккумулятор.
     if (average_steps_ > 0 && average_.count >= average_steps_) {
@@ -96,13 +101,16 @@ Species2DOutput::Species2DOutput(const Species& species, const Domain& domain, c
 
 void Species2DOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
     if (quantity_ == SpeciesGridQuantity::Current ||
-        (average_steps_ == 0 && (interval_ == 0 || timestep % interval_ != 0)))
+        (average_steps_ == 0 && (interval_ == 0 || timestep % interval_ != 0))) {
         return;
-    for (const auto& name : species_names_)
-        if (quantity_ == SpeciesGridQuantity::Density)
+    }
+    for (const auto& name : species_names_) {
+        if (quantity_ == SpeciesGridQuantity::Density) {
             measured.request_density(name, average_.planes());
-        else
+        } else {
             measured.request_second_moment(name, average_.planes());
+        }
+    }
 }
 
 const ParticlesArray& Species2DOutput::require_species(const std::string& name) const {
@@ -124,16 +132,18 @@ void Species2DOutput::write_averages(int sequence) const {
 void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
     const bool write_now = interval_ > 0 && timestep % interval_ == 0;
-    if (!write_now && average_steps_ == 0)
+    if (!write_now && average_steps_ == 0) {
         return;
+    }
     AveragedField2D instantaneous;
     if (write_now) {
         instantaneous.set_planes(average_.planes());
         instantaneous.count = 1;
     }
     const auto sample = [&](const auto& field, const std::string& basename) {
-        if (average_steps_ > 0)
+        if (average_steps_ > 0) {
             average_.add(basename, field);
+        }
         if (write_now) {
             instantaneous.add(basename, field);
             instantaneous.write(basename, basename, timestep / interval_, false);
@@ -143,9 +153,11 @@ void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticM
         const std::string base = ".//Particles//" + name + "//Diag2D//";
         if (quantity_ == SpeciesGridQuantity::SecondMoment) {
             const auto& components = measured.second_moment(name);
-            for (size_t component = 0; component < components.size(); ++component)
-                if (!components[component].empty())
+            for (size_t component = 0; component < components.size(); ++component) {
+                if (!components[component].empty()) {
                     sample(components[component], base + second_moment_names[component]);
+                }
+            }
         } else if (quantity_ == SpeciesGridQuantity::Density) {
             sample(measured.density_slices(name), base + "Density");
         } else {
@@ -173,13 +185,15 @@ TotalGrid2DOutput::TotalGrid2DOutput(const Domain& domain, const DiagnosticPlane
 }
 
 void TotalGrid2DOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
-    if (timestep % interval_ == 0)
+    if (timestep % interval_ == 0) {
         measured.request_total(quantity_, planes_);
+    }
 }
 
 void TotalGrid2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
-    if (timestep % interval_ != 0)
+    if (timestep % interval_ != 0) {
         return;
+    }
     AveragedField2D instantaneous;
     instantaneous.set_planes(planes_);
     instantaneous.count = 1;

@@ -94,8 +94,9 @@ Vector3R SecondaryEmissionModel::wall_crossing(const Particle& src, const Domain
         }
         // No straight drift back to the wall: the nearest wall point.
         const double R = r.norm();
-        if (R <= 0.0)
+        if (R <= 0.0) {
             return src.coord;
+        }
         const double scale = radius / R;
         return Vector3R(c.x() + r.x() * scale, c.y() + r.y() * scale, src.coord.z());
     }
@@ -107,9 +108,12 @@ Vector3R SecondaryEmissionModel::wall_crossing(const Particle& src, const Domain
     const double inside = lower ? plane : std::nextafter(plane, box_min[axis]);
     Vector3R res = src.coord;
     const double vn = src.velocity[axis];
-    if (vn != 0.0)
+    if (vn != 0.0) {
         res -= src.velocity * ((src.coord[axis] - plane) / vn);
-    for (int d = 0; d < 3; ++d) res[d] = std::clamp(res[d], box_min[d], std::nextafter(box_max[d], box_min[d]));
+    }
+    for (int d = 0; d < 3; ++d) {
+        res[d] = std::clamp(res[d], box_min[d], std::nextafter(box_max[d], box_min[d]));
+    }
     res[axis] = inside;
     return res;
 }
@@ -182,8 +186,9 @@ void SecondaryEmissionModel::emit(const Particle& src, ParticlesArray& src_speci
     };
 
     for (const auto& rule : rules_) {
-        if (rule.species != src_species.name())
+        if (rule.species != src_species.name()) {
             continue;
+        }
 
         // Эффективный yield с учётом энергии налетевшей частицы.
         double yield = rule.yield;
@@ -200,8 +205,9 @@ void SecondaryEmissionModel::emit(const Particle& src, ParticlesArray& src_speci
         }
         const double expected_macro = yield * (src_species.mpw() / mpw_dst);
         int n = static_cast<int>(std::floor(expected_macro));
-        if (uniform01(eng_) < (expected_macro - static_cast<double>(n)))
+        if (uniform01(eng_) < (expected_macro - static_cast<double>(n))) {
             n += 1;
+        }
 
         for (int i_p = 0; i_p < n; ++i_p) {
             const Vector3R coord = from_wall_ ? wall_crossing(src, domain) : reflect_inward(src.coord, domain);
@@ -218,16 +224,18 @@ void SecondaryEmissionModel::emit(const Particle& src, ParticlesArray& src_speci
                     v = gauss.sample(eng_);
                     // Отражаем нормальную компоненту внутрь домена
                     const double vn = v.dot(nrm);
-                    if (vn < 0.0)
+                    if (vn < 0.0) {
                         v -= (2.0 * vn) * nrm;
+                    }
                     break;
                 }
                 case EmissionSourceRule::EnergyType::Fraction: {
                     const double E_inc = 0.5 * src_species.mass() * src.velocity.dot(src.velocity);
                     const double E_em = rule.fraction * E_inc;
                     double speed = 0.0;
-                    if (E_em > 0.0)
+                    if (E_em > 0.0) {
                         speed = std::sqrt(2.0 * E_em / mass_dst);
+                    }
                     v = sample_lambertian(nrm, speed);
                     break;
                 }

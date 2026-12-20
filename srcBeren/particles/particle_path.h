@@ -58,10 +58,11 @@ class ParticleBoundaryEvents {
 
     void sort_for_lookup() {
         RECORD_TIMER;
-        for (auto& entries : threads_)
+        for (auto& entries : threads_) {
             std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
                 return std::less<const Particle*>{}(a.particle, b.particle);
             });
+        }
     }
 
     const ParticleFateResult* find(const Particle& p) const {
@@ -70,15 +71,18 @@ class ParticleBoundaryEvents {
             const auto it = std::lower_bound(
                 entries.begin(), entries.end(), key,
                 [](const Entry& entry, const Particle* q) { return std::less<const Particle*>{}(entry.particle, q); });
-            if (it != entries.end() && it->particle == key)
+            if (it != entries.end() && it->particle == key) {
                 return &it->fate;
+            }
         }
         return nullptr;
     }
 
     size_t size() const {
         size_t count = 0;
-        for (const std::vector<Entry>& entries : threads_) count += entries.size();
+        for (const auto& entries : threads_) {
+            count += entries.size();
+        }
         return count;
     }
 
@@ -189,8 +193,9 @@ inline bool node_inside_cylinder_field(const Domain& domain, int i, int j, int k
     const std::array<int, 5> components{0, 0, 1, 1, 2};
     for (int e = 0; e < 5; ++e) {
         const Vector3R position = domain.grid.node_position(edges[e], FieldType::ELECTRIC, components[e]);
-        if (domain.geom.is_outside_face(Face::CYLINDER, position, mask_eps))
+        if (domain.geom.is_outside_face(Face::CYLINDER, position, mask_eps)) {
             return false;
+        }
     }
     return true;
 }
@@ -207,8 +212,9 @@ inline Vector3R cylinder_absorbed_path_end(const Domain& domain, const Vector3R&
     const double rx = hit.x() - center.x();
     const double ry = hit.y() - center.y();
     const double r = std::hypot(rx, ry);
-    if (r == 0.0)
+    if (r == 0.0) {
         return hit;
+    }
     const Vector3R c = domain.to_cell_coordinates(hit);
     // Луч в ячейках: c + s * u, s — длина в мировых единицах.
     const Vector3R u(rx / r / domain.cell_size().x(), ry / r / domain.cell_size().y(), 0.0);
@@ -220,18 +226,20 @@ inline Vector3R cylinder_absorbed_path_end(const Domain& domain, const Vector3R&
     std::array<double, (2 * window + 1) * (2 * window + 1)> lo{};
     std::array<double, (2 * window + 1) * (2 * window + 1)> hi{};
     int count = 0;
-    for (int i = i0 - window; i <= i0 + window; ++i)
+    for (int i = i0 - window; i <= i0 + window; ++i) {
         for (int j = j0 - window; j <= j0 + window; ++j) {
-            if (!node_inside_cylinder_field(domain, i, j, k))
+            if (!node_inside_cylinder_field(domain, i, j, k)) {
                 continue;
+            }
             double a = -std::numeric_limits<double>::infinity();
             double b = std::numeric_limits<double>::infinity();
             const std::array<double, 2> offset{i - c.x(), j - c.y()};
             const std::array<double, 2> direction{u.x(), u.y()};
             for (int d = 0; d < 2; ++d) {
                 if (direction[d] == 0.0) {
-                    if (std::abs(offset[d]) >= support_radius)
+                    if (std::abs(offset[d]) >= support_radius) {
                         b = a;
+                    }
                     continue;
                 }
                 const double t1 = (offset[d] - support_radius) / direction[d];
@@ -245,17 +253,19 @@ inline Vector3R cylinder_absorbed_path_end(const Domain& domain, const Vector3R&
                 ++count;
             }
         }
+    }
 
     // Отрезки открытые: на их конце вес узла уже нулевой.
     double s = 0.0;
     bool moved = true;
     while (moved) {
         moved = false;
-        for (int n = 0; n < count; ++n)
+        for (int n = 0; n < count; ++n) {
             if (lo[n] < s && s < hi[n]) {
                 s = hi[n];
                 moved = true;
             }
+        }
     }
     return Vector3R(hit.x() + s * rx / r, hit.y() + s * ry / r, hit.z());
 }
@@ -265,8 +275,9 @@ inline Vector3R cylinder_absorbed_path_end(const Domain& domain, const Vector3R&
 inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3R& trial_end, const Domain& domain,
                                             const PathPolicy& policy, Vector3R& end_for_current) {
     end_for_current = trial_end;
-    if (!policy.active())
+    if (!policy.active()) {
         return {};
+    }
 
     const Vector3R& box_min = domain.geom.box_min;
     const Vector3R& box_max = domain.geom.box_max;
@@ -296,42 +307,22 @@ inline BoundaryCrossing shape_particle_path(const Vector3R& start, const Vector3
     consider_plane(Face::YMIN, Face::YMAX, start.y(), trial_end.y(), box_min.y(), box_max.y());
     consider_plane(Face::ZMIN, Face::ZMAX, start.z(), trial_end.z(), box_min.z(), box_max.z());
 
-    // Цилиндр: |(p.xy(t) - c.xy)|^2 = R^2.
-    if (policy.clips(Face::CYLINDER) && domain.geom.use_cylinder) {
-        const Vector3R& c = domain.geom.cyl_center;
-        const double R = domain.geom.cyl_radius;
-        const double sx = start.x();
-        const double sy = start.y();
-        const double dx = d.x();
-        const double dy = d.y();
-        const double rs2 = (sx - c.x()) * (sx - c.x()) + (sy - c.y()) * (sy - c.y());
-        // Старт уже снаружи цилиндра — обрезать нечего (защитный случай).
-        if (rs2 <= R * R) {
-            const double a = dx * dx + dy * dy;
-            if (a >= 1e-30) {
-                const double b = 2.0 * ((sx - c.x()) * dx + (sy - c.y()) * dy);
-                const double cc = (sx - c.x()) * (sx - c.x()) + (sy - c.y()) * (sy - c.y()) - R * R;
-                const double discr = b * b - 4.0 * a * cc;
-                if (discr >= 0.0) {
-                    const double sq = std::sqrt(discr);
-                    const double t1 = (-b - sq) / (2.0 * a);
-                    const double t2 = (-b + sq) / (2.0 * a);
-                    // Берём наименьший корень в [0,1] с ПОЛОЖИТЕЛЬНОЙ
-                    // производной dr2/dt: там отрезок выходит из цилиндра
-                    // (касание стенки изнутри при t=0 не обрезается).
-                    const auto try_root = [&](double t) {
-                        if (t < 0.0 || t > 1.0)
-                            return;
-                        const double dr2dt = b + 2.0 * a * t;
-                        if (dr2dt > 0.0 && t < best_t) {
-                            best_t = t;
-                            best_face = Face::CYLINDER;
-                        }
-                    };
-                    try_root(t1);
-                    try_root(t2);
-                }
-            }
+    // The cylinder is convex. Only an endpoint outside it can leave it,
+    // including a path tangent to the wall that starts exactly on it.
+    if (policy.clips(Face::CYLINDER) && domain.geom.use_cylinder && domain.geom.in_cylinder(start) &&
+        !domain.geom.in_cylinder(trial_end)) {
+        const Vector3R offset = start - domain.geom.cyl_center;
+        const double a = d.x() * d.x() + d.y() * d.y();
+        const double b = offset.x() * d.x() + offset.y() * d.y();
+        const double c =
+            offset.x() * offset.x() + offset.y() * offset.y() - domain.geom.cyl_radius * domain.geom.cyl_radius;
+        const double root = std::sqrt(std::max(0.0, b * b - a * c));
+        // Use the equivalent form without subtraction when going outward.
+        const double t = c == 0 && b >= 0 ? 0.0 : (b >= 0 ? -c / (b + root) : (root - b) / a);
+        const double hit = std::clamp(t, 0.0, 1.0);
+        if (hit < best_t || best_face == Face::UNAVAILABLE) {
+            best_t = hit;
+            best_face = Face::CYLINDER;
         }
     }
 
@@ -359,12 +350,14 @@ struct ParticleCurrentPath {
 inline ParticleCurrentPath current_particle_path(const Vector3R& start, const Particle& trial, const Domain& domain,
                                                  const PathPolicy& policy, double support_radius) {
     ParticleCurrentPath result{trial.coord, trial.coord, {}, false, false};
-    if (!policy.active())
+    if (!policy.active()) {
         return result;
+    }
     result.crossing = shape_particle_path(start, trial.coord, domain, policy, result.end);
     result.turn = result.end;
-    if (!result.crossing.clipped)
+    if (!result.crossing.clipped) {
         return result;
+    }
 
     // Select the interaction on the first wall, using the hit position for
     // spatially selective reflection (the endpoint may be beyond another wall).

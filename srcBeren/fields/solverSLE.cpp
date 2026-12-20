@@ -66,11 +66,13 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             blas::fill(p, base_t{0});
             blas::fill(v, base_t{0});
         }
-        if (!std::isfinite(rho) || rho == 0.0 || rho_old == 0.0 || w == 0.0)
+        if (!std::isfinite(rho) || rho == 0.0 || rho_old == 0.0 || w == 0.0) {
             break;
+        }
         const double beta = (rho / rho_old) * (alpha / w);
-        if (!std::isfinite(beta))
+        if (!std::isfinite(beta)) {
             break;
+        }
 
         timer::FlatTimer timerOmp1("OMP section 1", n * sizeof(p[0]) * 4, timer::MeasureUnit::byte);
 #pragma omp parallel for simd
@@ -86,11 +88,13 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         spmv(A, y, v);
 
         const double denominator = blas::dot(r0, v);
-        if (!std::isfinite(denominator) || denominator == 0.0)
+        if (!std::isfinite(denominator) || denominator == 0.0) {
             break;
+        }
         alpha = rho / denominator;
-        if (!std::isfinite(alpha))
+        if (!std::isfinite(alpha)) {
             break;
+        }
 
         // s = r - alpha * v;
         // z = precond.solve(s);   // Применение предобуславливателя
@@ -106,17 +110,21 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         const double sSquared = blas::squaredNorm(s);
         if (std::isfinite(sSquared) && sSquared <= tol2) {
 #pragma omp parallel for simd
-            for (int j = 0; j < n; ++j) x(j) += alpha * y(j);
+            for (int j = 0; j < n; ++j) {
+                x(j) += alpha * y(j);
+            }
             ++i;
             break;
         }
-        if (!std::isfinite(sSquared))
+        if (!std::isfinite(sSquared)) {
             break;
+        }
         spmv(A, z, t);
 
         w = blas::normalizedDot(t, s);
-        if (!std::isfinite(w) || w == 0.0)
+        if (!std::isfinite(w) || w == 0.0) {
             break;
+        }
 
         // x += alpha * y + w * z;
         // r = s - w * t;
@@ -160,8 +168,9 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
     const MatrixArray matrices(A);
     const typename MatrixArray::template view_t<double> full = matrices.template get<double>();
     const double rhs_norm = std::sqrt(blas::squaredNorm(rhs));
-    if (rhs_norm == 0)
+    if (rhs_norm == 0) {
         return bicgstab_iteration_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
+    }
 
     const typename MatrixArray::template view_t<float> lower = matrices.template get<float>();
     const Field3dFp32 diagonal_lower = diagonal;
@@ -185,8 +194,9 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
             return true;
         }
         // A nonfinite residual also ends refinement; double BiCGSTAB reports it.
-        if (used >= float_budget || !std::isfinite(norm) || norm > 0.5 * previous)
+        if (used >= float_budget || !std::isfinite(norm) || norm > 0.5 * previous) {
             break;
+        }
         previous = norm;
         // A unit right-hand side keeps the float dot products in range as the residual shrinks.
         residual *= 1.0 / norm;
@@ -198,10 +208,13 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
                                 divergenceNorm);
         used += correction_iters;
         // A breakdown can leave a correction that does not reduce its residual; x keeps the last good iterate.
-        if (!(correction_tol <= 0.5))
+        if (!(correction_tol <= 0.5)) {
             break;
+        }
 #pragma omp parallel for simd
-        for (int i = 0; i < n; ++i) x(i) += norm * correction(i);
+        for (int i = 0; i < n; ++i) {
+            x(i) += norm * correction(i);
+        }
     }
     size_t rest = iters - std::min(iters, used);
     const bool success = bicgstab_iteration_impl(full, rhs, x, diagonal, rest, tol_error, divergenceNorm);

@@ -10,6 +10,10 @@ class Domain {
     Geometry geom;
     Grid grid;
 
+    int node_owner(int index, int axis, bool periodic) const {
+        return grid.node_owner(index, axis, periodic);
+    }
+
     Vector3R cell_size() const {
         return grid.cell_size();
     }

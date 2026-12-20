@@ -45,17 +45,18 @@ void verify_one_particle_in_its_cell(const ParticlesArray& species, const Vector
     const auto& domain = species.get_domain();
     const auto expected_cell = domain.storage_cell_index(position);
     const int expected_index = domain.sind(expected_cell.x(), expected_cell.y(), expected_cell.z());
-    for (int cell = 0; cell < species.size(); ++cell)
+    for (int cell = 0; cell < species.size(); ++cell) {
         for (const auto& particle : species(cell)) {
             check::equal(cell, expected_index, message + ": particle storage follows its coordinate");
             check::vector(particle.coord, position, 0, message + ": position");
             check::vector(particle.velocity, velocity, 0, message + ": velocity");
         }
+    }
 }
 
 void full_steps_drift_neutrals_once_with_disabled_reactions(const std::string& scheme, int channel_count) {
     auto config = settings(scheme);
-    for (int channel = 0; channel < channel_count; ++channel)
+    for (int channel = 0; channel < channel_count; ++channel) {
         config["Collisions"].push_back({{"type", "neutral_ionization"},
                                         {"charged_species", channel == 0 ? "Projectile" : "Countercharge"},
                                         {"neutral_species", "Gas"},
@@ -65,6 +66,7 @@ void full_steps_drift_neutrals_once_with_disabled_reactions(const std::string& s
                                         {"electron_ionization", false},
                                         {"proton_ionization", false},
                                         {"proton_charge_exchange", false}});
+    }
     const auto particles =
         nlohmann::json{{"particles", nlohmann::json::array({check::species("Gas", 0, 1837, 1, 1),
                                                             check::species("Projectile", -1, 1, 1, 1),
@@ -112,9 +114,10 @@ void full_steps_drift_neutrals_once_with_disabled_reactions(const std::string& s
         verify_one_particle_in_its_cell(gas, expected, velocity, label + " after the collision stage");
         verify_one_particle_in_its_cell(projectile, charged_position, stationary, label + " electron projectile");
         verify_one_particle_in_its_cell(countercharge, charged_position, stationary, label + " ion projectile");
-        for (const std::string product : {"SecondaryElectrons", "ProductIons"})
+        for (const std::string product : {"SecondaryElectrons", "ProductIons"}) {
             check::equal(simulation->species.at(product)->get_total_num_of_particles(), 0,
                          label + ": disabled reactions produced " + product);
+        }
         const auto charge = measure_charge_density(simulation->species, simulation->domain, simulation->bc_handler,
                                                    simulation->diagnostic_density_shape());
         check::near(charge.norm(), 0, 0, label + ": neutral number density does not contribute to electric charge");
@@ -143,11 +146,12 @@ void verify_neutral_transport_and_zero_electric_charge(Simulation& simulation, P
     simulation.make_step(1);
     check::require(gas.get_total_num_of_particles() == 1, "neutral lost on a periodic face");
     // dt=0.25, domain length=4: x=3.95+0.4*dt wraps to 0.05.
-    for (int cell = 0; cell < gas.size(); ++cell)
+    for (int cell = 0; cell < gas.size(); ++cell) {
         for (const Particle& particle : gas(cell)) {
             check::vector(particle.coord, Vector3R(0.05, 1.42, 1.59), 1e-13, "neutral drift and periodic wrap");
             check::vector(particle.velocity, velocity, 0, "neutral accelerated by electromagnetic fields");
         }
+    }
 }
 
 void verify_filtered_current_work_sign(SimulationEcsimBase& simulation, Diagnostics& diagnostic) {
@@ -175,8 +179,9 @@ void verify_diagnostic_reads_preserve_step_events(SimulationEcsimBase& simulatio
     const auto first_read = diagnostic.values;
     simulation.diagnostic_values(diagnostic);
     check::require(first_read.size() == diagnostic.values.size(), "diagnostic schema changed on repeated read");
-    for (const auto& [name, value] : first_read)
+    for (const auto& [name, value] : first_read) {
         check::near(diagnostic.values.at(name), value, 1e-15, "diagnostic read mutated step state");
+    }
     check::near(gas.step_state.total_lost_energy(), 0.2, 0, "reading diagnostics consumed boundary events");
 }
 
@@ -222,7 +227,9 @@ void initial_density_uses_the_scheme_charge_shape(const std::string& scheme) {
     // Tensor-product support: Linear reaches 2^3 nodes, Quadratic 3^3.
     int support = 0;
     const auto density = measure_density(sp, sim->domain, sim->bc_handler, sim->diagnostic_density_shape());
-    for (int i = 0; i < density.capacity(); ++i) support += std::abs(density[i]) > 0;
+    for (int i = 0; i < density.capacity(); ++i) {
+        support += std::abs(density[i]) > 0;
+    }
     check::require(support == (scheme == "ecsim_corr" ? 27 : 8),
                    "initial density uses a different shape than the scheme");
     sim->finalize();
@@ -248,14 +255,20 @@ void velocity_correction_adds_current_work_and_rejects_invalid_energy() {
     beam.currentOnGrid(node, node, node, Axis::X) = 1;
     const double initialEnergy = beam.get_kinetic_energy();
     for (double predictor_power : {0.0, 0.25, -0.25}) {
-        for (int cell = 0; cell < beam.size(); ++cell)
-            for (Particle& particle : beam(cell)) particle.velocity = velocity;
+        for (int cell = 0; cell < beam.size(); ++cell) {
+            for (Particle& particle : beam(cell)) {
+                particle.velocity = velocity;
+            }
+        }
         corr.rescale_velocities_for_energy_balance(beam, 0.5, predictor_power);
         check::near(beam.get_kinetic_energy() - initialEnergy, 0.5 - 0.5 * predictor_power, 1e-14,
                     "velocity correction must add deposited work minus the supplied Boris work");
     }
-    for (int cell = 0; cell < beam.size(); ++cell)
-        for (Particle& particle : beam(cell)) particle.velocity = velocity;
+    for (int cell = 0; cell < beam.size(); ++cell) {
+        for (Particle& particle : beam(cell)) {
+            particle.velocity = velocity;
+        }
+    }
     // Zero/negative radicands and non-finite work must fail before any velocity changes.
     for (double current : {-2 * initialEnergy, -4 * initialEnergy, std::numeric_limits<double>::infinity(),
                            std::numeric_limits<double>::quiet_NaN()}) {
@@ -267,9 +280,11 @@ void velocity_correction_adds_current_work_and_rejects_invalid_energy() {
             rejected = true;
         }
         check::require(rejected, "invalid velocity correction must stop the calculation");
-        for (int cell = 0; cell < beam.size(); ++cell)
-            for (const Particle& particle : beam(cell))
+        for (int cell = 0; cell < beam.size(); ++cell) {
+            for (const Particle& particle : beam(cell)) {
                 check::vector(particle.velocity, velocity, 0, "failed correction changed a velocity");
+            }
+        }
     }
     sim->finalize();
 }
@@ -297,8 +312,9 @@ void energy_measurements_preserve_charged_state(const std::string& scheme) {
     ecsim.diagnostic_values(diagnostic);
     const auto first = diagnostic.values;
     ecsim.diagnostic_values(diagnostic);
-    for (const auto& [name, value] : first)
+    for (const auto& [name, value] : first) {
         check::near(diagnostic.values.at(name), value, 0, "repeated measurement changed " + name);
+    }
     check::near((beam.currentOnGrid - current).norm(), 0, 0, "energy measurement changed deposited current");
     check::near((ecsim.fieldJp - predictor_current).norm(), 0, 0, "energy measurement changed predictor current");
     check::near((ecsim.fieldBFull - magnetic_scratch).norm(), 0, 0, "energy measurement changed numerical scratch");
@@ -342,7 +358,7 @@ void injection_loss_emission_and_diagnostic_lifetime(const std::string& scheme, 
     system["Boundary_conditions"] = nlohmann::json::parse(
         R"([{"open":[{"face":"XMIN"},{"face":"XMAX"}]},{"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}])");
     const std::string source_name = neutral ? "Gas" : "Ions";
-    if (emission)
+    if (emission) {
         system["Boundary_conditions"].push_back(
             {{"second_emission",
               {{"face", "XMAX"},
@@ -350,6 +366,7 @@ void injection_loss_emission_and_diagnostic_lifetime(const std::string& scheme, 
                {"sources", nlohmann::json::array({{{"species", source_name},
                                                    {"yield", 1},
                                                    {"energy", {{"type", "fraction"}, {"fraction", 0.25}}}}})}}}});
+    }
     nlohmann::json config = check::species(source_name, neutral ? 0 : 1, 4, 1e-8, 1);
     // Volume .002 and density 1000 produce exactly two macroparticles per step.
     config["distribution"] = nlohmann::json::array(
@@ -388,8 +405,9 @@ void injection_loss_emission_and_diagnostic_lifetime(const std::string& scheme, 
     ecsim.diagnostic_values(diagnostic);
     const std::map<std::string, double> first_read = diagnostic.values;
     ecsim.diagnostic_values(diagnostic);
-    for (const auto& [key, value] : first_read)
+    for (const auto& [key, value] : first_read) {
         check::near(diagnostic.values.at(key), value, 0, "reading diagnostics preserves source/loss/emission state");
+    }
     check::near(diagnostic.values.at("energyResidualRaw"), 0, 1e-21, "injection/loss/emission energy balance");
     simulation->prepare_step(2);
     check::near(source.step_state.total_lost_energy(), 0, 0, "new step resets old losses before injection");
@@ -454,10 +472,11 @@ void wall_birth_current_carries_the_secondary_charge(bool from_wall) {
     // The residual is a rate: (rho_after - rho_before) / dt + div J.
     const double born_rate = (rho_after - rho_before).data().cwiseAbs().maxCoeff() / simulation->dt_;
     check::require(born_rate > 0, "secondaries add charge on the grid");
-    if (from_wall)
+    if (from_wall) {
         check::near(residual.linf, 0, 1e-12 * born_rate, "birth current carries the secondary charge");
-    else
+    } else {
         check::near(residual.linf, born_rate, 1e-12 * born_rate, "mirror-image birth brings unbalanced charge");
+    }
     simulation->finalize();
 }
 
@@ -505,10 +524,11 @@ std::pair<double, double> wall_birth_keeps_gauss_law_over_a_corr_step(bool from_
         measure_charge_continuity(rho_before, rho_after, field_current, simulation->maxwell.divE, simulation->dt_);
     const Field3d secondaries = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
     const double born_rate = secondaries.data().cwiseAbs().maxCoeff() / simulation->dt_;
-    if (from_wall)
+    if (from_wall) {
         check::near(residual.linf, 0, 1e-6 * born_rate, "div E holds the secondary charge");
-    else
+    } else {
         check::require(residual.linf > 0.1 * born_rate, "mirror-image birth is missing from div E");
+    }
 
     Diagnostics diagnostic(simulation->species);
     ecsim.diagnostic_values(diagnostic);
@@ -544,22 +564,26 @@ void corr_acceleration_matches_trajectory_current() {
 
             // The energized row has quadratic weight 3/4 at the particle's transverse coordinate.
             const Grid& grid = simulation.domain.grid;
-            for (int i = 0; i < grid.size().x(); ++i)
-                for (int j = 0; j < grid.size().y(); ++j)
+            for (int i = 0; i < grid.size().x(); ++i) {
+                for (int j = 0; j < grid.size().y(); ++j) {
                     for (int k = 0; k < grid.size().z(); ++k) {
                         const Vector3I node(i, j, k);
                         simulation.fieldEn(i, j, k, component) =
                             grid.periodic_node_owner(node[transverse], transverse) == GHOST_CELLS + 2 ? 1.0 : 0.0;
                     }
+                }
+            }
             simulation.prepare_step(1);
             simulation.make_step(1);
             check::equal(beam.get_total_num_of_particles(), 1, "Corr commits one particle state");
             Vector3R expected = Vector3R::Zero();
             expected[component] = 0.75;
-            for (int cell = 0; cell < beam.size(); ++cell)
-                for (const Particle& particle : beam(cell))
+            for (int cell = 0; cell < beam.size(); ++cell) {
+                for (const Particle& particle : beam(cell)) {
                     check::vector((particle.velocity - velocity) / dt, expected, 2e-6,
                                   "Corr acceleration matches the short-path current without a transverse force");
+                }
+            }
             simulation.finalize();
         }
     }
@@ -718,15 +742,17 @@ int main() {
         Simulation default_simulation;
         check::near(default_simulation.dt_, 0, 0, "default simulation starts with an unset timestep");
         for (const std::string scheme : {"ecsim", "ecsim_corr"}) {
-            for (int channels : {0, 1, 2})
+            for (int channels : {0, 1, 2}) {
                 check::scenario(scheme + ": one neutral drift per full step with " + std::to_string(channels) +
                                     " disabled reaction channels",
                                 [&] { full_steps_drift_neutrals_once_with_disabled_reactions(scheme, channels); });
+            }
             check::scenario(scheme + ": damping parameters are fixed at field initialization",
                             [&] { damping_parameters_belong_to_the_initialized_fields(scheme); });
-            for (bool neutral : {false, true})
+            for (bool neutral : {false, true}) {
                 check::scenario(scheme + (neutral ? ": neutral injection and loss" : ": charged injection and loss"),
                                 [&] { injection_loss_emission_and_diagnostic_lifetime(scheme, neutral, false); });
+            }
             check::scenario(scheme + ": injection, absorption, secondary emission and repeated diagnostic reads",
                             [&] { injection_loss_emission_and_diagnostic_lifetime(scheme, false, true); });
             check::scenario(scheme + ": neutral transport, filtered-current work and step-event lifetime",
@@ -738,10 +764,11 @@ int main() {
             check::scenario(scheme + ": initial density uses the same charge shape as the step",
                             [&] { initial_density_uses_the_scheme_charge_shape(scheme); });
         }
-        for (bool from_wall : {true, false})
+        for (bool from_wall : {true, false}) {
             check::scenario(std::string("Corr secondary emission at the ") +
                                 (from_wall ? "wall crossing" : "mirror image") + ": birth current and grid charge",
                             [&] { wall_birth_current_carries_the_secondary_charge(from_wall); });
+        }
         check::scenario(
             "Corr step with secondary emission at the wall and at the mirror image: Gauss law and energy", [] {
                 const std::pair<double, double> wall = wall_birth_keeps_gauss_law_over_a_corr_step(true);

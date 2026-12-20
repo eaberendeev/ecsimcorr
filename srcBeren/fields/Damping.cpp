@@ -7,8 +7,9 @@
 
 void Damping_Func(double& source, double i, double maxi, double& energyDamp, double coeff) {
     double a, damp;
-    if (i >= maxi)
+    if (i >= maxi) {
         return;
+    }
 
     a = (1.0 - coeff) / (maxi * maxi);
     damp = a * i * i + coeff;
@@ -19,10 +20,12 @@ void Damping_Func(double& source, double i, double maxi, double& energyDamp, dou
 
 double damping_fields(Field3d& fieldE, Field3d& fieldB, const Domain& domain, const DampingParameters& parameters) {
     RECORD_TIMER;
-    if (parameters.type == DampingType::CircleXY)
+    if (parameters.type == DampingType::CircleXY) {
         return damping_fields_circleXY(fieldE, fieldB, domain, parameters);
-    if (parameters.type == DampingType::Rectangle)
+    }
+    if (parameters.type == DampingType::Rectangle) {
         return damping_fields_rectangle(fieldE, fieldB, parameters);
+    }
     return 0.0;
 }
 

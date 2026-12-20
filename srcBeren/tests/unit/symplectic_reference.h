@@ -24,11 +24,15 @@ inline void fill_periodic_ghosts(const Domain& domain, Field3d& field) {
     const Field3d unique = field;
     const Vector3I size = domain.size();
     const int g = GHOST_CELLS;
-    for (int i = 0; i < size[0]; ++i)
-        for (int j = 0; j < size[1]; ++j)
-            for (int k = 0; k < size[2]; ++k)
-                for (int d = 0; d < field.nd(); ++d)
+    for (int i = 0; i < size[0]; ++i) {
+        for (int j = 0; j < size[1]; ++j) {
+            for (int k = 0; k < size[2]; ++k) {
+                for (int d = 0; d < field.nd(); ++d) {
                     field(i, j, k, d) = value(domain, unique, Vector3I(i - g, j - g, k - g), d);
+                }
+            }
+        }
+    }
 }
 
 // B_d lives on the d-faces: linear along d, constant across it.
@@ -52,7 +56,7 @@ inline Vector3R gather_reference(const Domain& domain, const Field3d& field, con
     } else {
         for (int d = 0; d < 3; ++d) {
             const int a = (d + 1) % 3, b = (d + 2) % 3;
-            for (int ia = 0; ia < 2; ++ia)
+            for (int ia = 0; ia < 2; ++ia) {
                 for (int ib = 0; ib < 2; ++ib) {
                     Vector3I node = cell;
                     node[a] += ia;
@@ -60,6 +64,7 @@ inline Vector3R gather_reference(const Domain& domain, const Field3d& field, con
                     const double weight = (ia ? f[a] : 1 - f[a]) * (ib ? f[b] : 1 - f[b]);
                     result[d] += weight * value(domain, field, node, d);
                 }
+            }
         }
     }
     return result;
@@ -72,17 +77,20 @@ inline void kinetic_flow_reference(const Domain& domain, Particle& p, int axis, 
     const double h = domain.cell_size(axis);
     const double end = p.coord[axis] + dt * p.velocity[axis];
     double x = p.coord[axis];
-    if (!std::isfinite(end))
+    if (!std::isfinite(end)) {
         throw std::runtime_error("non-finite symplectic trajectory");
+    }
     while (x != end) {
         const bool forward = end > x;
         double plane = forward ? (std::floor(x / h) + 1) * h : (std::ceil(x / h) - 1) * h;
         // A previously reached plane may round to the preceding cell in x/h.
-        if (forward ? plane <= x : plane >= x)
+        if (forward ? plane <= x : plane >= x) {
             plane += forward ? h : -h;
+        }
         const double next = forward ? std::min(end, plane) : std::max(end, plane);
-        if (next == x)
+        if (next == x) {
             throw std::runtime_error("symplectic trajectory lost floating-point resolution");
+        }
         Vector3R midpoint = p.coord;
         midpoint[axis] = x + 0.5 * (next - x);
         const double length = next - x;
@@ -97,7 +105,7 @@ inline void kinetic_flow_reference(const Domain& domain, Particle& p, int axis, 
             f[a] = u[a] - cell[a];
         }
         const int a = (axis + 1) % 3, b = (axis + 2) % 3;
-        for (int ia = 0; ia < 2; ++ia)
+        for (int ia = 0; ia < 2; ++ia) {
             for (int ib = 0; ib < 2; ++ib) {
                 Vector3I node = cell;
                 node[a] += ia;
@@ -107,11 +115,13 @@ inline void kinetic_flow_reference(const Domain& domain, Particle& p, int axis, 
                 E(i, j, k, axis) -= work_current;
                 integral(i, j, k, axis) += work_current;
             }
+        }
         x = next;
     }
     const double extent = domain.geom.box_max[axis] - domain.geom.box_min[axis];
     p.coord[axis] = end - std::floor(end / extent) * extent;
-    if (p.coord[axis] >= extent)
+    if (p.coord[axis] >= extent) {
         p.coord[axis] = 0;
+    }
 }
 }   // namespace symplectic_reference

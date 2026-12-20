@@ -676,7 +676,9 @@ void current_geometry_coordinates() {
         expected[component] += 0.5 * cell_size[component];
         const Vector3R position = grid.storage_node_position(1 + GHOST_CELLS, 2 + GHOST_CELLS, 3 + GHOST_CELLS,
                                                              FieldType::CURRENT, component);
-        for (int axis = 0; axis < 3; ++axis) check::equal(position[axis], expected[axis], 0, "current Yee coordinate");
+        for (int axis = 0; axis < 3; ++axis) {
+            check::equal(position[axis], expected[axis], 0, "current Yee coordinate");
+        }
         // Use independently specified coordinates, not the forward helper's result.
         const Vector3I index = grid.storage_field_node_index(expected, FieldType::CURRENT, component);
         check::require(index == Vector3I(1 + GHOST_CELLS, 2 + GHOST_CELLS, 3 + GHOST_CELLS),
@@ -710,10 +712,11 @@ void current_nodes_at_boundaries() {
     domain.set_cylinder(Vector3R(1, 1, 0), 1.25);
     // Base point (2,1,1) is inside the cylinder; Jx at (2.5,1,1) is outside.
     // Jy at (2,1.5,1) and Jz at (2,1,1.5) remain inside.
-    for (int component = 0; component < 3; ++component)
+    for (int component = 0; component < 3; ++component) {
         check::require(domain.is_inside_node(2 + GHOST_CELLS, 1 + GHOST_CELLS, 1 + GHOST_CELLS, FieldType::CURRENT,
                                              component) == (component != 0),
                        "current component membership at cylinder wall");
+    }
 }
 
 void noncubic_layout_roundtrips_and_scalar_nodes() {
@@ -723,8 +726,8 @@ void noncubic_layout_roundtrips_and_scalar_nodes() {
         Domain domain;
         domain.init(cells, Vector3R(0.5, 1, 2));
         const Vector3I sizes = domain.size();
-        for (int i = 0; i < sizes.x(); ++i)
-            for (int j = 0; j < sizes.y(); ++j)
+        for (int i = 0; i < sizes.x(); ++i) {
+            for (int j = 0; j < sizes.y(); ++j) {
                 for (int k = 0; k < sizes.z(); ++k) {
                     const int scalar = i * sizes.y() * sizes.z() + j * sizes.z() + k;
                     check::equal(domain.sind(i, j, k), scalar, "scalar row-major index");
@@ -751,6 +754,8 @@ void noncubic_layout_roundtrips_and_scalar_nodes() {
                         }
                     }
                 }
+            }
+        }
     }
 }
 
@@ -764,9 +769,10 @@ void storage_cell_coordinates() {
                                                  Vector3R(-0.5, -0.75, -0.25)};
         for (int point = 0; point < 3; ++point) {
             const Vector3R storage = domain.to_storage_cell_coordinates(positions[point]);
-            for (int axis = 0; axis < 3; ++axis)
+            for (int axis = 0; axis < 3; ++axis) {
                 check::equal(storage[axis], normalized[point][axis] + ghost, 1e-12,
                              "Storage cell coordinates with anisotropic spacing and ghost layers");
+            }
         }
     }
 }

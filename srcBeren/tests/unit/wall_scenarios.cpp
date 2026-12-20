@@ -83,9 +83,13 @@ class WallScenario : public Scheme {
                 measure_charge_density(this->species, this->domain, this->bc_handler, this->diagnostic_density_shape());
             const int first = GHOST_CELLS;
             double deposited_charge = 0;
-            for (int i = first; i < first + cells; ++i)
-                for (int j = first; j < first + cells; ++j)
-                    for (int k = first; k < first + cells; ++k) deposited_charge += density_grid(i, j, k, 0);
+            for (int i = first; i < first + cells; ++i) {
+                for (int j = first; j < first + cells; ++j) {
+                    for (int k = first; k < first + cells; ++k) {
+                        deposited_charge += density_grid(i, j, k, 0);
+                    }
+                }
+            }
             check::near(deposited_charge, 0, 1e-15, "absorbed electron must leave an empty density deposit");
         } else {
             // Reflection reverses the normal velocity and mirrors the endpoint,
@@ -97,7 +101,7 @@ class WallScenario : public Scheme {
                            "reflection is recorded only on the crossing step");
             check::require(reflected.lost_count == 0, "reflecting wall must not lose the electron");
             bool found = false;
-            for (int cell = 0; cell < electrons.size(); ++cell)
+            for (int cell = 0; cell < electrons.size(); ++cell) {
                 for (const Particle& particle : electrons(cell)) {
                     found = true;
                     check::require(particle.coord.z() < cells, "reflected electron must stay inside the domain");
@@ -106,6 +110,7 @@ class WallScenario : public Scheme {
                     const double expected_position = cells - (step * dt * speed - initial_wall_distance);
                     check::near(particle.coord.z(), expected_position, 1e-3, "reflected position after wall crossing");
                 }
+            }
             check::require(found, "reflected electron must remain on the grid");
             check::near(particle_charge, -density, 1e-18, "reflection conserves macroparticle charge");
         }

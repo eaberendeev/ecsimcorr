@@ -11,8 +11,9 @@
 void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
                                                                 double predictor_power) {
     RECORD_TIMER;
-    if (sort.is_neutral())
+    if (sort.is_neutral()) {
         return;
+    }
 
     const Field3d fieldEp_corr_full = 0.5 * (fieldE + fieldEn) + fieldE_external;
 
@@ -24,8 +25,9 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
     const double corrected_field_power = dot_product_sum(fieldEp_corr_full, currentOnGrid, irange);
 
     const double energyK = sort.get_kinetic_energy();
-    if (energyK <= 0.0)
+    if (energyK <= 0.0) {
         return;
+    }
     // K' is the kinetic energy after the Boris predictor, including particles
     // whose saved wall fate has not yet been applied. Both P values are powers
     // in code energy/time units: P_corr = <(E^n+E^{n+1})/2 + E_ext, J_Esirkepov>,
@@ -33,9 +35,10 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
     // K_scaled = K' + dt*(P_corr-P_pred), hence lambda^2 = 1+dt*(P_corr-P_pred)/K'.
     // This is the discrete scheme correction; no port-work term is added.
     const double lambda = std::sqrt(1 + dt * (corrected_field_power - predictor_power) / energyK);
-    if (!std::isfinite(lambda) || lambda <= 0.0)
+    if (!std::isfinite(lambda) || lambda <= 0.0) {
         throw std::runtime_error("Invalid velocity correction factor for " + sort.name() +
                                  ": lambda=" + std::to_string(lambda));
+    }
 
     LOG_STEP("  lambda " << sort.name() << "=" << lambda << "\n");
 
@@ -113,13 +116,13 @@ void deposit_wall_birth_current(const std::unordered_map<std::string, std::vecto
                     snap_path_end_to_plane(born.birth_face, domain, start);
                     extend_absorbed_path_end(born.birth_face, domain, start);
                 }
-                deposit_absorption_tail<shape, SMAX>(start, birth, domain,
-                                                     [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
-                                                         CurrentBuffer<SMAX> buffer;
-                                                         buffer.zero();
-                                                         decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
-                                                         flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
-                                                     });
+                deposit_absorption_tail<shape, SMAX>(
+                    start, birth, domain, [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool) {
+                        CurrentBuffer<SMAX> buffer;
+                        buffer.zero();
+                        decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
+                        flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
+                    });
             }
         }
     }

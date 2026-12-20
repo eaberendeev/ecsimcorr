@@ -55,69 +55,85 @@ struct SpeciesStepState {
 
     double total_lost_energy() const {
         double sum = 0;
-        for (const std::pair<const Face, BoundaryStepEvents>& kv : boundary) sum += kv.second.lost_energy;
+        for (const std::pair<const Face, BoundaryStepEvents>& kv : boundary) {
+            sum += kv.second.lost_energy;
+        }
         return sum;
     }
 
     double total_lost_energy_z() const {
         double sum = 0;
         std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::ZMIN);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_energy;
+        }
         it = boundary.find(Face::ZMAX);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_energy;
+        }
         return sum;
     }
 
     double total_lost_energy_xy() const {
         double sum = 0;
         std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::XMIN);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_energy;
+        }
         it = boundary.find(Face::XMAX);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_energy;
+        }
         it = boundary.find(Face::YMIN);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_energy;
+        }
         it = boundary.find(Face::YMAX);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_energy;
+        }
         it = boundary.find(Face::CYLINDER);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_energy;
+        }
         return sum;
     }
 
     int total_lost_count_z() const {
         int sum = 0;
         std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::ZMIN);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_count;
+        }
         it = boundary.find(Face::ZMAX);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_count;
+        }
         return sum;
     }
 
     int total_lost_count_xy() const {
         int sum = 0;
         std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::XMIN);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_count;
+        }
         it = boundary.find(Face::XMAX);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_count;
+        }
         it = boundary.find(Face::YMIN);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_count;
+        }
         it = boundary.find(Face::YMAX);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_count;
+        }
         it = boundary.find(Face::CYLINDER);
-        if (it != boundary.end())
+        if (it != boundary.end()) {
             sum += it->second.lost_count;
+        }
         return sum;
     }
 
