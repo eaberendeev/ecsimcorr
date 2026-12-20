@@ -64,16 +64,18 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
             const Vector3I shifted_origin = linear_half_shifted_origin(coord, point_origin);
             const Stencil3D<2> sh = make_linear_stencil_at(coord, shifted_origin, Vector3R::Constant(0.5));
             Vector3R E_p;
-            if constexpr (shapeFn == Shape2)
+            if constexpr (shapeFn == Shape2) {
                 E_p = gather_quadratic_electric(fieldE, start_shape, sh);
-            else
+            } else {
                 E_p = interpolateE(fieldE, no, sh);
+            }
             const Vector3R B_p = interpolateB(fieldB, no, sh);
             Particle trial = particle;
             borisPusher::update_vEB(trial, qm, E_p, B_p, dt);
             trial.move(half_dt);
-            if constexpr (commit)
+            if constexpr (commit) {
                 particle = trial;
+            }
             // Wall decisions are looked up by the address of the stored particle.
             const Particle& end = commit ? particle : trial;
 
@@ -91,8 +93,9 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
                                             }
                                         });
 
-            if constexpr (commit)
+            if constexpr (commit) {
                 predictor_power += mpw * charge * 0.5 * (old_v + trial.velocity).dot(E_p);
+            }
         }
         flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
     }
@@ -102,8 +105,9 @@ template <ShapeType ST>
 inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB, double dt,
                                    Field3d& fieldJ, double& predictor_power,
                                    const PathPolicy& policy = PathPolicy::none()) {
-    if (sp.is_neutral())
+    if (sp.is_neutral()) {
         return;
+    }
 
     update_v_move_and_calc_current_impl<true, ShapeKernel<ST>::weight, ShapeKernel<ST>::deposit_half_width>(
         sp, fieldE, fieldB, dt, fieldJ, predictor_power, policy);
@@ -114,8 +118,9 @@ inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, co
 template <ShapeType ST = SHAPE>
 inline void trial_push_and_deposit(const ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB, double dt,
                                    Field3d& fieldJ, const PathPolicy& policy = PathPolicy::none()) {
-    if (sp.is_neutral())
+    if (sp.is_neutral()) {
         return;
+    }
 
     PathPolicy trial_policy = policy;
     trial_policy.events = nullptr;
@@ -133,8 +138,9 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
                                         double dt, Field3d& fieldJ) {
     static_assert(ST == ShapeType::Quadratic, "the trial current is the adjoint of the quadratic Corr force");
     RECORD_TIMER;
-    if (sp.is_neutral())
+    if (sp.is_neutral()) {
         return;
+    }
     const double qm = sp.charge() / sp.mass();
     const double weight = sp.charge() * sp.mpw();
     const Domain& domain = sp.get_domain();
@@ -145,8 +151,9 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
 
     auto deposit_cell = [&](const Vector3I& cell) {
         const std::vector<Particle>& particles = particlesData(cell.x(), cell.y(), cell.z());
-        if (particles.empty())
+        if (particles.empty()) {
             return;
+        }
         const Vector3I point_origin = checked_floor_index(domain.to_cell_coordinates(particles.front().coord));
         assert(to_storage_index(point_origin) == cell && "the tile owns the nodes of its cells");
         const Vector3I cell_origin = deposition_origin(point_origin);

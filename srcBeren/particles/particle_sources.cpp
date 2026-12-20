@@ -2,7 +2,6 @@
 
 #include <omp.h>
 
-#include <atomic>
 #include <iterator>
 
 #include "particles/particle_array.h"
@@ -22,16 +21,7 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
 
     const bool useThreads = (count > parallelSpawnThreshold);
 
-    // small fixed table of cell locks (hash of the cell index): avoids allocating
-    // O(domain.total_size()) atomics on every call; collisions only serialize two cells
-    constexpr int64_t locksCount = 1 << 16;
-    std::vector<std::atomic<int64_t>> locks(useThreads ? locksCount : 0);
-    if (useThreads) {
-#pragma omp parallel for
-        for (int i = 0; i < std::ssize(locks); ++i) {
-            locks[i].store(0);
-        }
-    }
+    BucketLocks locks(useThreads);
 
     // run-to run reproducible energy result
     const int nthr = useThreads ? omp_get_max_threads() : 1;
@@ -64,15 +54,10 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
                 threadLocalEnergy += dist.get_energy(particle.velocity);
 
                 if (useThreads) {
-                    std::atomic<int64_t>& lock =
-                        locks[species.get_domain().sind(cell_id.x(), cell_id.y(), cell_id.z()) & (locksCount - 1)];
-                    int64_t expected = 0;
-                    while (!lock.compare_exchange_strong(expected, 1)) {
-                        expected = 0;
-                        asm volatile("pause");
-                    }
+                    const int cell = species.get_domain().sind(cell_id.x(), cell_id.y(), cell_id.z());
+                    locks.lock(cell);
                     species(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
-                    lock.store(0);
+                    locks.unlock(cell);
                 } else {
                     species.add_particle(particle);
                 }

@@ -5,8 +5,9 @@
 const std::vector<ElectricDirichletEntry>& FieldBoundaryConditions::electric_dirichlet(const Domain& domain) const {
     RECORD_TIMER;
 
-    if (electricDirichletReady_)
+    if (electricDirichletReady_) {
         return electricDirichlet_;
+    }
 
     electricDirichlet_.clear();
     for (const std::unique_ptr<FieldBoundaryCondition>& cond : conditions_) {

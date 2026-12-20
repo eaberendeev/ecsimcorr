@@ -37,8 +37,9 @@ void set_Bphi(Field3d& fieldB, double Jz, double radius, double startz, double e
     // endpoint that was itself computed as a Yee-node coordinate.
     for (int k = 0; k < size_z; ++k) {
         const double z = domain.storage_node_position(0, 0, k, FieldType::MAGNETIC, 0).z();
-        if (z < startz || z >= endz)
+        if (z < startz || z >= endz) {
             continue;
+        }
         for (int i = 0; i < size_x; ++i) {
             for (int j = 0; j < size_y; ++j) {
                 // X-face node
@@ -82,5 +83,7 @@ void BphiConfig::apply(Field3d& fieldB, const Domain& domain) const {
 }
 
 void MagneticCompositeFieldConfig::apply(Field3d& fieldB, const Domain& domain) const {
-    for (auto& p : parts) p->apply(fieldB, domain);
+    for (auto& p : parts) {
+        p->apply(fieldB, domain);
+    }
 }

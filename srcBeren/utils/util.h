@@ -7,7 +7,9 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -17,9 +19,28 @@
 #include <utility>
 #include <vector>
 
-inline constexpr int double_to_int(const double d) {
-    return static_cast<int>(d + 1.0) - 1;
-}
+// Spin locks striped over the buckets: threads that append to one bucket take turns.
+class BucketLocks {
+    static constexpr int64_t locks_count = 1 << 16;
+    std::vector<std::atomic<int64_t>> locks_;
+
+   public:
+    explicit BucketLocks(bool enabled = true) : locks_(enabled ? locks_count : 0) {
+        // C++20 value-initializes each atomic to zero. Serial callers skip lock and unlock.
+    }
+
+    void lock(int64_t bucket) {
+        int64_t expected = 0;
+        while (!locks_[bucket & (locks_count - 1)].compare_exchange_strong(expected, 1)) {
+            expected = 0;
+            asm volatile("pause");
+        }
+    }
+
+    void unlock(int64_t bucket) {
+        locks_[bucket & (locks_count - 1)].store(0);
+    }
+};
 
 inline int ngp(const double normalized_coord) {
     return std::lround(normalized_coord);
@@ -80,8 +101,9 @@ inline int hash(const std::string& key, int tableSize) {
 
     hashVal %= tableSize;
 
-    if (hashVal < 0)
+    if (hashVal < 0) {
         hashVal += tableSize;
+    }
 
     return hashVal;
 }

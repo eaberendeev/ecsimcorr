@@ -70,7 +70,9 @@ void ElectricUniformlyChargedCylinderConfig::apply(Field3d& fieldE, const Domain
 }
 
 void ElectricCompositeFieldConfig::apply(Field3d& fieldE, const Domain& domain) const {
-    for (auto& p : parts) p->apply(fieldE, domain);
+    for (auto& p : parts) {
+        p->apply(fieldE, domain);
+    }
 }
 
 void ElectricCosineFieldConfig::apply(Field3d& fieldE, const Domain& domain) const {
