@@ -27,6 +27,10 @@ inline std::array<double, 3> face_weights(double d) {
     return {0.5 * (0.5 - d) * (0.5 - d), 0.75 - d * d, 0.5 * (0.5 + d) * (0.5 + d)};
 }
 
+inline std::array<double, 3> face_derivatives(double d, double scale) {
+    return {(d - 0.5) * scale, (-2.0 * d) * scale, (0.5 + d) * scale};
+}
+
 struct MagneticPoint {
     std::array<MagneticAxis, 3> axis;
 };
@@ -38,10 +42,9 @@ struct StrengthPair {
 
 // Effective direction satisfying b_hat . (end - start) == |end| - |start|
 // identically to all orders in the magnetic field rotation.
+// Use sqrt(squaredNorm()) directly: Vector3R::norm() calls 3-arg std::hypot.
 inline Vector3R betatron_direction(const Vector3R& start_b, const Vector3R& end_b) {
-    const double low = std::sqrt(start_b.squaredNorm());
-    const double high = std::sqrt(end_b.squaredNorm());
-    return (start_b + end_b) / (low + high);
+    return (start_b + end_b) / (std::sqrt(start_b.squaredNorm()) + std::sqrt(end_b.squaredNorm()));
 }
 
 class Guide {
@@ -108,16 +111,11 @@ class Guide {
             const double d = u - center;
             for (int m = 0; m < 3; ++m) {
                 const int raw = center - 1 + m + GHOST_CELLS;
-                if (periodic_[axis]) {
-                    a.index[shift][m] = domain_.grid.periodic_node_owner(raw, axis);
-                } else {
-                    a.index[shift][m] = clamp_nonperiodic ? std::clamp(raw, 0, size_[axis] - 1) : raw;
-                }
+                a.index[shift][m] =
+                    clamp_nonperiodic ? map_read_index(raw, axis) : domain_.node_owner(raw, axis, periodic_[axis]);
             }
             a.weight[shift] = face_weights(d);
-            a.derivative[shift][0] = (d - 0.5) * inv_h;
-            a.derivative[shift][1] = (-2.0 * d) * inv_h;
-            a.derivative[shift][2] = (0.5 + d) * inv_h;
+            a.derivative[shift] = face_derivatives(d, inv_h);
         }
         return a;
     }
@@ -134,56 +132,60 @@ class Guide {
             return gather_quadratic_electric(electric, quadratic, half);
         }
 
+        const Vector3I sh_storage = to_storage_index(half.origin);
+        std::array<std::array<int, 3>, 3> idx{};
+        std::array<std::array<double, 2>, 3> along{};
+        std::array<std::array<double, 3>, 3> across{};
+        for (int a = 0; a < 3; ++a) {
+            const Axis axis = static_cast<Axis>(a);
+            for (int m = 0; m < 2; ++m) {
+                along[a][m] = quadratic_electric_weight<true>(quadratic, half, axis, m);
+            }
+            for (int m = 0; m < 3; ++m) {
+                const int raw = domain_.node_owner(sh_storage[a] + m, a, periodic_[a]);
+                idx[a][m] = (raw >= 0 && raw < size_[a]) ? raw : -1;
+                across[a][m] = quadratic_electric_weight<false>(quadratic, half, axis, m);
+            }
+        }
         Vector3R result(0.0, 0.0, 0.0);
-        const auto gather_comp = [&](int comp, int nx, int ny, int nz) -> double {
-            const Vector3I sh_storage = to_storage_index(half.origin);
+        for (int c = 0; c < 3; ++c) {
+            const int nx = c == 0 ? 2 : 3;
+            const int ny = c == 1 ? 2 : 3;
+            const int nz = c == 2 ? 2 : 3;
+            const double* wx = c == 0 ? along[0].data() : across[0].data();
+            const double* wy = c == 1 ? along[1].data() : across[1].data();
+            const double* wz = c == 2 ? along[2].data() : across[2].data();
             double sum = 0.0;
             for (int ix = 0; ix < nx; ++ix) {
-                int sx = sh_storage.x() + ix;
-                if (periodic_[0]) {
-                    sx = domain_.grid.periodic_node_owner(sx, 0);
-                } else if (sx < 0 || sx >= size_.x()) {
+                if (idx[0][ix] < 0) {
                     continue;
                 }
-                const double wx = comp == 0 ? quadratic_electric_weight<true>(quadratic, half, Axis::X, ix)
-                                            : quadratic_electric_weight<false>(quadratic, half, Axis::X, ix);
                 double plane = 0.0;
                 for (int iy = 0; iy < ny; ++iy) {
-                    int sy = sh_storage.y() + iy;
-                    if (periodic_[1]) {
-                        sy = domain_.grid.periodic_node_owner(sy, 1);
-                    } else if (sy < 0 || sy >= size_.y()) {
+                    if (idx[1][iy] < 0) {
                         continue;
                     }
-                    const double wy = comp == 1 ? quadratic_electric_weight<true>(quadratic, half, Axis::Y, iy)
-                                                : quadratic_electric_weight<false>(quadratic, half, Axis::Y, iy);
                     double row = 0.0;
                     for (int iz = 0; iz < nz; ++iz) {
-                        int sz = sh_storage.z() + iz;
-                        if (periodic_[2]) {
-                            sz = domain_.grid.periodic_node_owner(sz, 2);
-                        } else if (sz < 0 || sz >= size_.z()) {
-                            continue;
+                        if (idx[2][iz] >= 0) {
+                            row += wz[iz] * electric(idx[0][ix], idx[1][iy], idx[2][iz], c);
                         }
-                        const double wz = comp == 2 ? quadratic_electric_weight<true>(quadratic, half, Axis::Z, iz)
-                                                    : quadratic_electric_weight<false>(quadratic, half, Axis::Z, iz);
-                        row += wz * electric(sx, sy, sz, comp);
                     }
-                    plane += wy * row;
+                    plane += wy[iy] * row;
                 }
-                sum += wx * plane;
+                sum += wx[ix] * plane;
             }
-            return sum;
-        };
-        result.x() = gather_comp(0, 2, 3, 3);
-        result.y() = gather_comp(1, 3, 2, 3);
-        result.z() = gather_comp(2, 3, 3, 2);
+            result[c] = sum;
+        }
         return result;
     }
 
-    Vector3R evaluate_magnetic(const Field3d& source, const MagneticPoint& s) const {
-        Vector3R result(0.0, 0.0, 0.0);
-        const double* data = source.data().data();
+    template <bool TwoLevels>
+    StrengthPair evaluate_fields(const Field3d& first, const Field3d* second, const MagneticPoint& s) const {
+        Vector3R first_b(0.0, 0.0, 0.0);
+        Vector3R second_b(0.0, 0.0, 0.0);
+        const double* data_first = first.data().data();
+        const double* data_second = TwoLevels ? second->data().data() : nullptr;
         const int sx_s = stride_[0];
         const int sy_s = stride_[1];
         const int sz_s = stride_[2];
@@ -200,24 +202,48 @@ class Guide {
             const std::array<double, 3>& wx = s.axis[0].weight[sx];
             const std::array<double, 3>& wy = s.axis[1].weight[sy];
             const std::array<double, 3>& wz = s.axis[2].weight[sz];
-            double sum = 0.0;
+            double sum_first = 0.0;
+            double sum_second = 0.0;
             for (int i = 0; i < nx; ++i) {
                 const int base_i = ix[i] * sx_s + c;
-                double plane = 0.0;
+                double plane_first = 0.0;
+                double plane_second = 0.0;
                 for (int j = 0; j < ny; ++j) {
                     const int base_ij = base_i + iy[j] * sy_s;
-                    double row = 0.0;
+                    double row_first = 0.0;
+                    double row_second = 0.0;
                     for (int k = 0; k < nz; ++k) {
-                        row += wz[k] * data[base_ij + iz[k] * sz_s];
+                        const int flat = base_ij + iz[k] * sz_s;
+                        row_first += wz[k] * data_first[flat];
+                        if constexpr (TwoLevels) {
+                            row_second += wz[k] * data_second[flat];
+                        }
                     }
-                    plane += wy[j] * row;
+                    plane_first += wy[j] * row_first;
+                    if constexpr (TwoLevels) {
+                        plane_second += wy[j] * row_second;
+                    }
                 }
-                sum += wx[i] * plane;
+                sum_first += wx[i] * plane_first;
+                if constexpr (TwoLevels) {
+                    sum_second += wx[i] * plane_second;
+                }
             }
-            result[c] = sum;
+            first_b[c] = sum_first;
+            if constexpr (TwoLevels) {
+                second_b[c] = sum_second;
+            }
         }
-        check(result);
-        return result;
+        check(first_b);
+        if constexpr (TwoLevels) {
+            check(second_b);
+            return {first_b, second_b};
+        }
+        return {first_b, first_b};
+    }
+
+    Vector3R evaluate_magnetic(const Field3d& source, const MagneticPoint& s) const {
+        return evaluate_fields<false>(source, nullptr, s).start;
     }
 
     // Evaluate B and all three physical derivatives dB/dx, dB/dy, dB/dz from
@@ -320,12 +346,8 @@ class Guide {
             const double u1 = u0 + du;
             const int c0 = checked_floor_index(u0 + 0.5);
             const int c1 = checked_floor_index(u1 + 0.5);
-            if (std::abs(c1 - c0) > max_knot_steps) {
-                throw std::runtime_error("DriftKinetic trial displacement exceeds knot bound, reduce Dt");
-            }
             const auto add_piece = [&](int center, double d_mid, double theta, bool eval_end) -> void {
-                const std::array<double, 3> dw{theta * (d_mid - 0.5) * inv_h, theta * (-2.0 * d_mid) * inv_h,
-                                               theta * (0.5 + d_mid) * inv_h};
+                const std::array<double, 3> dw = face_derivatives(d_mid, theta * inv_h);
                 std::array<double, 3> w_end{};
                 if (eval_end) {
                     const double d1 = u1 - center;
@@ -417,9 +439,8 @@ class Guide {
         return betatron_direction(p_from.start, p_to.start).dot(d_start);
     }
 
-   public:
     Guide(const Domain& domain, const FieldBoundaryConditions& boundaries, const Field3d& field,
-          const Field3d* start_field = nullptr, const Field3d* end_field = nullptr)
+          const Field3d* start_field, const Field3d* end_field)
         : domain_(domain),
           boundaries_(boundaries),
           field_(field),
@@ -430,9 +451,6 @@ class Guide {
           stride_{domain.size().y() * domain.size().z() * 3, domain.size().z() * 3, 3},
           constant_{field(GHOST_CELLS, GHOST_CELLS, GHOST_CELLS, 0), field(GHOST_CELLS, GHOST_CELLS, GHOST_CELLS, 1),
                     field(GHOST_CELLS, GHOST_CELLS, GHOST_CELLS, 2)} {
-        if ((start_field_ == nullptr) != (end_field_ == nullptr)) {
-            throw std::invalid_argument("Guide requires both start_field and end_field or neither");
-        }
         for (int axis = 0; axis < 3; ++axis) {
             axis_constant_[axis] = field_constant_along(field_, axis);
             if (axis_constant_[axis] && start_field_) {
@@ -446,6 +464,16 @@ class Guide {
         if (uniform_) {
             check(constant_);
         }
+    }
+
+   public:
+    Guide(const Domain& domain, const FieldBoundaryConditions& boundaries, const Field3d& field)
+        : Guide(domain, boundaries, field, nullptr, nullptr) {
+    }
+
+    Guide(const Domain& domain, const FieldBoundaryConditions& boundaries, const Field3d& field,
+          const Field3d& start_field, const Field3d& end_field)
+        : Guide(domain, boundaries, field, &start_field, &end_field) {
     }
 
     const std::array<bool, 3>& periodic() const noexcept {
@@ -487,57 +515,10 @@ class Guide {
         if (uniform_) {
             return {constant_, constant_};
         }
-        if (!start_field_ || !end_field_) {
-            const Vector3R value = evaluate_magnetic(field_, s);
-            return {value, value};
+        if (!start_field_) {
+            return evaluate_fields<false>(field_, nullptr, s);
         }
-        Vector3R start_b(0.0, 0.0, 0.0);
-        Vector3R end_b(0.0, 0.0, 0.0);
-        const double* data_s = start_field_->data().data();
-        const double* data_e = end_field_->data().data();
-        const int sx_s = stride_[0];
-        const int sy_s = stride_[1];
-        const int sz_s = stride_[2];
-        const int nx = s.axis[0].count;
-        const int ny = s.axis[1].count;
-        const int nz = s.axis[2].count;
-        for (int c = 0; c < 3; ++c) {
-            const int sx = c == 0 ? 0 : 1;
-            const int sy = c == 1 ? 0 : 1;
-            const int sz = c == 2 ? 0 : 1;
-            const std::array<int, 3>& ix = s.axis[0].index[sx];
-            const std::array<int, 3>& iy = s.axis[1].index[sy];
-            const std::array<int, 3>& iz = s.axis[2].index[sz];
-            const std::array<double, 3>& wx = s.axis[0].weight[sx];
-            const std::array<double, 3>& wy = s.axis[1].weight[sy];
-            const std::array<double, 3>& wz = s.axis[2].weight[sz];
-            double sum_s = 0.0;
-            double sum_e = 0.0;
-            for (int i = 0; i < nx; ++i) {
-                const int base_i = ix[i] * sx_s + c;
-                double plane_s = 0.0;
-                double plane_e = 0.0;
-                for (int j = 0; j < ny; ++j) {
-                    const int base_ij = base_i + iy[j] * sy_s;
-                    double row_s = 0.0;
-                    double row_e = 0.0;
-                    for (int k = 0; k < nz; ++k) {
-                        const int flat = base_ij + iz[k] * sz_s;
-                        row_s += wz[k] * data_s[flat];
-                        row_e += wz[k] * data_e[flat];
-                    }
-                    plane_s += wy[j] * row_s;
-                    plane_e += wy[j] * row_e;
-                }
-                sum_s += wx[i] * plane_s;
-                sum_e += wx[i] * plane_e;
-            }
-            start_b[c] = sum_s;
-            end_b[c] = sum_e;
-        }
-        check(start_b);
-        check(end_b);
-        return {start_b, end_b};
+        return evaluate_fields<true>(*start_field_, end_field_, s);
     }
 
     static void check(const Vector3R& value) {
@@ -586,25 +567,7 @@ class Guide {
     Fields sample_step(const Field3d& electric, const Vector3R& start, const Vector3R& displacement,
                        const Vector3R& start_r, const MagneticPoint& pt000, const StrengthPair& p000) const {
         Fields result = sample(electric, start + 0.5 * displacement);
-        if (uniform_) {
-            return result;
-        }
-        if (displacement.squaredNorm() == 0.0) {
-            if (start_field_ && end_field_) {
-                Vector3R b0;
-                Vector3R b1;
-                std::array<Vector3R, 3> dB0;
-                std::array<Vector3R, 3> dB1;
-                evaluate_magnetic_and_derivatives(*start_field_, pt000, b0, dB0);
-                evaluate_magnetic_and_derivatives(*end_field_, pt000, b1, dB1);
-                const Vector3R dir0 = b0 / std::sqrt(b0.squaredNorm());
-                const Vector3R dir1 = b1 / std::sqrt(b1.squaredNorm());
-                for (int axis = 0; axis < 3; ++axis) {
-                    if (!axis_constant_[axis]) {
-                        result.grad_strength[axis] = 0.5 * (dir0.dot(dB0[axis]) + dir1.dot(dB1[axis]));
-                    }
-                }
-            }
+        if (uniform_ || (displacement.squaredNorm() == 0.0 && !start_field_)) {
             return result;
         }
         // Average the x-y-z and z-y-x coordinate paths. Each edge returns

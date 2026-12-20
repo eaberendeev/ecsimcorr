@@ -15,38 +15,6 @@
 
 namespace corr_drift {
 
-// Cell-local buffer for magnetization deposition: accumulates all particles in
-// one cell without atomics and flushes once per cell. Collapses 1-cell periodic
-// axes so 1D/2D runs clear and flush only the active slice.
-struct MomentBuffer {
-    static constexpr int extent = 6;
-    std::array<int, 3> active{extent, extent, extent};
-    alignas(64) std::array<double, 3 * extent * extent * extent> data{};
-
-    void configure(const Domain& domain, const std::array<bool, 3>& periodic) noexcept {
-        for (int a = 0; a < 3; ++a) {
-            active[a] = (periodic[a] && domain.num_cells(a) <= 1) ? 1 : extent;
-        }
-    }
-
-    int flat_index(int i, int j, int k, int c) const noexcept {
-        return ((i * active[1] + j) * active[2] + k) * 3 + c;
-    }
-
-    double& operator()(int i, int j, int k, int c) noexcept {
-        return data[static_cast<size_t>(flat_index(i, j, k, c))];
-    }
-
-    double operator()(int i, int j, int k, int c) const noexcept {
-        return data[static_cast<size_t>(flat_index(i, j, k, c))];
-    }
-
-    void zero() noexcept {
-        const size_t used = static_cast<size_t>(3 * active[0] * active[1] * active[2]);
-        std::fill_n(data.begin(), used, 0.0);
-    }
-};
-
 // M = -sum mpw mu b_hat S2_B, the exact transpose of quadratic face gather.
 // Out-of-storage indices on non-periodic axes are skipped.
 inline void deposit_moment(Field3d& moment, const MagneticPoint& s, const Vector3R& value) {
@@ -88,17 +56,18 @@ inline void deposit_moment(Field3d& moment, const MagneticPoint& s, const Vector
     }
 }
 
-// Accumulate one dipole into a cell-local MomentBuffer when its unwrapped S2
-// stencil fits in [buffer_origin, buffer_origin + extent). Returns false if
+// Accumulate one dipole into a cell-local CurrentBuffer<6> when its unwrapped S2
+// stencil fits in [buffer_origin, buffer_origin + active). Returns false if
 // the endpoint left the cell buffer and must fall back to atomic scatter.
-inline bool try_accumulate_moment_buffer(MomentBuffer& buffer, const Vector3I& buffer_origin, const Vector3R& position,
+inline bool try_accumulate_moment_buffer(CurrentBuffer<6>& buffer, const Vector3I& buffer_origin,
+                                         const std::array<int, 3>& active, const Vector3R& position,
                                          const Vector3R& value, const Domain& domain) {
     const Vector3R r = domain.to_cell_coordinates(position);
     std::array<int, 3> count{};
     std::array<std::array<std::array<int, 3>, 2>, 3> local_idx{};
     std::array<std::array<std::array<double, 3>, 2>, 3> weight{};
     for (int axis = 0; axis < 3; ++axis) {
-        if (buffer.active[axis] == 1) {
+        if (active[axis] == 1) {
             count[axis] = 1;
             for (int shift = 0; shift < 2; ++shift) {
                 local_idx[axis][shift][0] = 0;
@@ -111,7 +80,7 @@ inline bool try_accumulate_moment_buffer(MomentBuffer& buffer, const Vector3I& b
             const double u = r[axis] - (shift == 1 ? 0.5 : 0.0);
             const int center = checked_floor_index(u + 0.5);
             const int first = center - 1 - buffer_origin[axis];
-            if (first < 0 || first + 2 >= buffer.active[axis]) {
+            if (first < 0 || first + 2 >= active[axis]) {
                 return false;
             }
             const double d = u - center;
@@ -144,36 +113,33 @@ inline bool try_accumulate_moment_buffer(MomentBuffer& buffer, const Vector3I& b
     return true;
 }
 
-inline void flush_moment_buffer(Field3d& moment, const MomentBuffer& buffer, const Vector3I& buffer_origin,
-                                const Grid& grid, const std::array<bool, 3>& periodic) {
+inline void flush_moment_buffer(Field3d& moment, const CurrentBuffer<6>& buffer, const Vector3I& buffer_origin,
+                                const std::array<int, 3>& active, const Grid& grid,
+                                const std::array<bool, 3>& periodic) {
     const Vector3I sizes = moment.sizes();
     const Vector3I storage_origin = to_storage_index(buffer_origin);
-    std::array<std::array<int, MomentBuffer::extent>, 3> nodes{};
+    std::array<std::array<int, 6>, 3> nodes{};
     for (int axis = 0; axis < 3; ++axis) {
-        if (buffer.active[axis] == 1) {
+        if (active[axis] == 1) {
             nodes[axis][0] = GHOST_CELLS;
             continue;
         }
-        for (int offset = 0; offset < buffer.active[axis]; ++offset) {
-            const int raw = storage_origin[axis] + offset;
-            if (periodic[axis]) {
-                nodes[axis][offset] = grid.periodic_node_owner(raw, axis);
-            } else {
-                nodes[axis][offset] = (raw >= 0 && raw < sizes[axis]) ? raw : -1;
-            }
+        for (int offset = 0; offset < active[axis]; ++offset) {
+            const int raw = grid.node_owner(storage_origin[axis] + offset, axis, periodic[axis]);
+            nodes[axis][offset] = (raw >= 0 && raw < sizes[axis]) ? raw : -1;
         }
     }
-    for (int i = 0; i < buffer.active[0]; ++i) {
+    for (int i = 0; i < active[0]; ++i) {
         const int ix = nodes[0][i];
         if (ix < 0) {
             continue;
         }
-        for (int j = 0; j < buffer.active[1]; ++j) {
+        for (int j = 0; j < active[1]; ++j) {
             const int iy = nodes[1][j];
             if (iy < 0) {
                 continue;
             }
-            for (int k = 0; k < buffer.active[2]; ++k) {
+            for (int k = 0; k < active[2]; ++k) {
                 const int iz = nodes[2][k];
                 if (iz < 0) {
                     continue;
@@ -237,6 +203,12 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
         }
         paths.endpoints.resize(paths.first.back());
     }
+    std::array<int, 3> moment_active{6, 6, 6};
+    for (int axis = 0; axis < 3; ++axis) {
+        if (guide.periodic()[axis] && domain.num_cells(axis) <= 1) {
+            moment_active[axis] = 1;
+        }
+    }
     for_cells(sp, [&](int cell) {
         std::vector<Particle>& particles = sp(cell);
         const Vector3R first_r = domain.to_cell_coordinates(particles.front().coord);
@@ -244,10 +216,9 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
         const Vector3I moment_origin = checked_floor_index(first_r) - Vector3I::Constant(2);
         CurrentBuffer<4> buffer;
         buffer.zero();
-        MomentBuffer moment_buffer;
+        CurrentBuffer<6> moment_buffer;
         bool moment_buffered = false;
         if (moment) {
-            moment_buffer.configure(domain, guide.periodic());
             moment_buffer.zero();
         }
         size_t index = paths.first[cell];
@@ -277,11 +248,13 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
             }
             const Vector3R end_coord = start_coord + orbit.displacement;
             const Stencil3D<4> start = make_stencil_at<shape, 4>(domain.to_cell_coordinates(start_coord), origin);
-            Particle trial = p;
-            trial.coord = end_coord;
+            Particle trial;
             if (commit) {
                 // Wall events use the stored particle address until boundary application.
                 p.coord = end_coord;
+            } else {
+                trial = p;
+                trial.coord = end_coord;
             }
             deposit_current_path<shape>(start, start_coord, commit ? p : trial, domain, policy, scale, buffer,
                                         sp.currentOnGrid);
@@ -296,12 +269,13 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
                 const double half_moment = -0.5 * sp.mpw() * mu;
                 const Vector3R m0 = half_moment * dir0;
                 const Vector3R m1 = half_moment * dir1;
-                if (try_accumulate_moment_buffer(moment_buffer, moment_origin, start_coord, m0, domain)) {
+                if (try_accumulate_moment_buffer(moment_buffer, moment_origin, moment_active, start_coord, m0,
+                                                 domain)) {
                     moment_buffered = true;
                 } else {
                     deposit_moment(*moment, guide.deposit_point(start_coord), m0);
                 }
-                if (try_accumulate_moment_buffer(moment_buffer, moment_origin, end_coord, m1, domain)) {
+                if (try_accumulate_moment_buffer(moment_buffer, moment_origin, moment_active, end_coord, m1, domain)) {
                     moment_buffered = true;
                 } else {
                     deposit_moment(*moment, guide.deposit_point(end_coord), m1);
@@ -311,7 +285,7 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
         }
         flush_current_buffer(sp.currentOnGrid, buffer, to_storage_index(origin), domain.grid, policy.periodic);
         if (moment && moment_buffered) {
-            flush_moment_buffer(*moment, moment_buffer, moment_origin, domain.grid, guide.periodic());
+            flush_moment_buffer(*moment, moment_buffer, moment_origin, moment_active, domain.grid, guide.periodic());
         }
     });
 }
@@ -342,12 +316,7 @@ inline void finish_paths(ParticlesArray& sp, Paths& paths, const Guide& final_gu
     if (energy > 0) {
         lambda = std::sqrt(1 + defect / energy);
     } else {
-        double total_energy_scale = 0.0;
-        for (int cell = 0; cell < sp.size(); ++cell) {
-            for (const Particle& p : sp(cell)) {
-                total_energy_scale += 0.5 * sp.mpw() * sp.mass() * p.velocity.squaredNorm();
-            }
-        }
+        const double total_energy_scale = sp.get_kinetic_energy();
         if (std::abs(defect) > 1e-13 * std::max(1.0, total_energy_scale) || !std::isfinite(defect)) {
             throw std::runtime_error("DriftKinetic has no parallel energy for correction");
         }

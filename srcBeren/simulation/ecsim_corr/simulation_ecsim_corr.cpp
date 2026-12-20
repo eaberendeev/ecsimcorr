@@ -365,7 +365,7 @@ void SimulationEcsimCorr::advance_guiding_centers() {
         }
         const Field3d& pass_B_mid = update_magnetic ? trial_B_mid_ : fieldBFull;
         const corr_drift::Guide pass_guide =
-            update_magnetic ? corr_drift::Guide(domain, bc_handler, trial_B_mid_, &fieldBFull, &trial_B_end_)
+            update_magnetic ? corr_drift::Guide(domain, bc_handler, trial_B_mid_, fieldBFull, trial_B_end_)
                             : start_guide;
         fieldJe.setZero();
         for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {

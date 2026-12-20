@@ -842,7 +842,7 @@ void discrete_gradient_and_betatron() {
     const Field3d delta_b = -dt * (corr.maxwell.curlE * e_mid);
     b_end = b_start + delta_b;
     const Field3d b_mid = 0.5 * (b_start + b_end);
-    const corr_drift::Guide guide(domain, corr.bc_handler, b_mid, &b_start, &b_end);
+    const corr_drift::Guide guide(domain, corr.bc_handler, b_mid, b_start, b_end);
     const Field3d zero_e(size, 3);
     const Vector3R start(1.37, 2.81, 4.19);
     const Vector3R start_r = guide.cell_coordinate(start);

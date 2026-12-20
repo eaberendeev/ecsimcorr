@@ -125,9 +125,7 @@ inline void scatter_response(const ResponseBlock& block, const Vector3I& node, c
         Vector3I n = node - Vector3I::Constant(1) + edge_offset(c, i % edge_count);
         bool stored = true;
         for (int a = 0; a < 3; ++a) {
-            if (periodic[a]) {
-                n[a] = domain.grid.periodic_node_owner(n[a], a);
-            }
+            n[a] = domain.node_owner(n[a], a, periodic[a]);
             stored = stored && n[a] >= 0 && n[a] < sizes[a];
         }
         indices[i] = stored ? system.unknown_index[domain.vind(n.x(), n.y(), n.z(), c)] : -1;
@@ -194,11 +192,8 @@ inline void assemble_response(EcsimFieldSystem& system, const Species& species,
                     to_storage_index(linear_half_shifted_origin(x, checked_floor_index(x))) + Vector3I::Constant(1);
                 bool inside = true;
                 for (int a = 0; a < 3; ++a) {
-                    if (periodic[a]) {
-                        node[a] = domain.grid.periodic_node_owner(node[a], a);
-                    } else {
-                        inside = inside && node[a] >= 0 && node[a] < sizes[a];
-                    }
+                    node[a] = domain.node_owner(node[a], a, periodic[a]);
+                    inside = inside && node[a] >= 0 && node[a] < sizes[a];
                 }
                 if (!inside) {
                     continue;
