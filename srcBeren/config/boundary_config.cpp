@@ -19,20 +19,27 @@ static inline Face string_to_face(const std::string& s) {
     std::string upper = s;
     std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return std::toupper(c); });
 
-    if (upper == "XMIN")
+    if (upper == "XMIN") {
         return Face::XMIN;
-    if (upper == "XMAX")
+    }
+    if (upper == "XMAX") {
         return Face::XMAX;
-    if (upper == "YMIN")
+    }
+    if (upper == "YMIN") {
         return Face::YMIN;
-    if (upper == "YMAX")
+    }
+    if (upper == "YMAX") {
         return Face::YMAX;
-    if (upper == "ZMIN")
+    }
+    if (upper == "ZMIN") {
         return Face::ZMIN;
-    if (upper == "ZMAX")
+    }
+    if (upper == "ZMAX") {
         return Face::ZMAX;
-    if (upper == "CYLINDER")
+    }
+    if (upper == "CYLINDER") {
         return Face::CYLINDER;
+    }
 
     // Если ничего не подошло — бросаем исключение
     throw std::invalid_argument("Unknown face string: " + s);
@@ -152,7 +159,11 @@ SecondaryEmissionModel secondary_emission_from_config(Face face, const nlohmann:
                                      "\"vaughan\"/\"threshold\" with an energy gate or yield < 1");
         }
     }
-    return SecondaryEmissionModel(face, product, rules);
+    const std::string position = params.value("position", std::string("reflected"));
+    if (position != "reflected" && position != "wall") {
+        throw std::runtime_error("\"second_emission\": \"position\" must be \"reflected\" or \"wall\"");
+    }
+    return SecondaryEmissionModel(face, product, rules, position == "wall");
 }
 
 void add_boundary_condition(std::vector<std::unique_ptr<FieldBoundaryCondition>>& conditions_,
@@ -222,9 +233,13 @@ Rename it to "second_emission" and use the new format, e.g.:
             profile = Er0Profile::Step;
         } else if (profile_name == "cosine" || profile_name == "cos") {
             profile = Er0Profile::Cosine;
+        } else if (profile_name == "plateau") {
+            profile = Er0Profile::Plateau;
+        } else if (profile_name == "reversed") {
+            profile = Er0Profile::Reversed;
         } else {
             throw std::runtime_error("\"er0\": unsupported \"profile\": \"" + profile_name +
-                                     "\" (supported values: \"step\", \"cosine\")");
+                                     "\" (supported values: \"step\", \"cosine\", \"plateau\", \"reversed\")");
         }
         const double inner_radius = params.value("inner_radius", 5.0);
         // Для косинусного профиля r0 — центр кольца; по умолчанию совпадает с inner_radius.
@@ -246,6 +261,12 @@ Rename it to "second_emission" and use the new format, e.g.:
         }
         if (profile == Er0Profile::Cosine && r0 < 0.5 * width) {
             throw std::runtime_error("\"er0\" cosine profile requires r0 >= width/2 for a full potential drop");
+        }
+        if (profile == Er0Profile::Plateau && r0 < width) {
+            throw std::runtime_error("\"er0\" plateau profile requires r0 >= width");
+        }
+        if (profile == Er0Profile::Reversed && r0 < width) {
+            throw std::runtime_error("\"er0\" reversed profile requires r0 >= width");
         }
         const std::string mode = params.value("mode", "overwrite");
         if (mode != "overwrite" && mode != "solv") {
@@ -276,8 +297,9 @@ BoundaryConditionHandler boundary_conditions_from_config(const nlohmann::json& s
     }
 
     for (const nlohmann::json& item : config) {
-        if (item.empty())
+        if (item.empty()) {
             continue;
+        }
 
         nlohmann::json::const_iterator it = item.begin();
         const std::string type = it.key();
@@ -314,19 +336,24 @@ BoundaryConditionHandler boundary_conditions_from_config(const nlohmann::json& s
     // это двусмысленно (два разных маскирования), в overwrite избыточно.
     for (const auto& cond : conditions_) {
         const auto* er0 = dynamic_cast<const Er0Condition*>(cond.get());
-        if (!er0)
+        if (!er0) {
             continue;
+        }
         const Face er0_face = er0->face();
         for (const auto& other : conditions_) {
-            if (other.get() == cond.get())
+            if (other.get() == cond.get()) {
                 continue;
-            if (dynamic_cast<const Er0Condition*>(other.get()))
+            }
+            if (dynamic_cast<const Er0Condition*>(other.get())) {
                 continue;
+            }
             bool covers = false;
             if (const auto* open = dynamic_cast<const OpenBoundaryCondition*>(other.get())) {
                 covers = open->face() == er0_face;
             } else if (const auto* arr = dynamic_cast<const OpenBoundaryConditionArray*>(other.get())) {
-                for (int i = 0; i < arr->createdBc_ && !covers; ++i) covers = arr->faces_[i] == er0_face;
+                for (int i = 0; i < arr->createdBc_ && !covers; ++i) {
+                    covers = arr->faces_[i] == er0_face;
+                }
             }
             if (covers) {
                 throw std::runtime_error("\"er0\" on face " + std::to_string(static_cast<int>(er0_face)) +
@@ -343,8 +370,9 @@ BoundaryConditionHandler boundary_conditions_from_config(const nlohmann::json& s
     for (size_t f = 0; f < emissions_.size(); ++f) {
         const Face face = static_cast<Face>(f);
         const auto& models = emissions_[f];
-        if (models.empty())
+        if (models.empty()) {
             continue;
+        }
         bool has_consumer = false;
         for (const auto& cond : conditions_) {
             if (cond->face() == face) {
@@ -360,8 +388,9 @@ BoundaryConditionHandler boundary_conditions_from_config(const nlohmann::json& s
                     }
                 }
             }
-            if (has_consumer)
+            if (has_consumer) {
                 break;
+            }
         }
         if (!has_consumer) {
             throw std::runtime_error("\"second_emission\" on face " + std::to_string(static_cast<int>(face)) +

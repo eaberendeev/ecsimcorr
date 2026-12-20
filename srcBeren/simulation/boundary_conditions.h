@@ -98,9 +98,13 @@ class ElectronReflectionCondition : public OpenBoundaryCondition {
 
 // Профиль радиального поля Er0 на кольце:
 //   Step   — постоянное поле dPhi/L в кольце [inner_radius, inner_radius + L];
-//   Cosine — Er = dPhi/L * (1 + cos(2*pi*(r - r0)/L)) на [r0 - L/2, r0 + L/2].
-// Оба профиля дают одинаковый перепад потенциала dPhi.
-enum class Er0Profile { Step, Cosine };
+//   Cosine — Er = dPhi/L * (1 + cos(2*pi*(r - r0)/L)) на [r0 - L/2, r0 + L/2];
+//   Plateau — Er = dPhi/r0 на [L, r0] с косинусными спадами длины L у r = 0 и за r0;
+//   Reversed — два косинусных кольца ширины L с Er разных знаков, касающиеся в r0
+//              (ядро под потенциалом стенки, экстремум потенциала в r0).
+// Step, Cosine и Plateau дают одинаковый перепад потенциала dPhi.
+// Ex/Ey на грани — разности потенциала профиля по рёбрам: ротор на грани равен нулю.
+enum class Er0Profile { Step, Cosine, Plateau, Reversed };
 enum class Er0Mode { Overwrite, Solve };
 
 // Условие Er0: задаёт радиальное электрическое поле в кольцевой области
@@ -133,15 +137,17 @@ class Er0Condition : public OpenBoundaryCondition {
 
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override {
         OpenBoundaryCondition::apply_to_fields(field, field_type, domain);
-        if (field_type == FieldType::ELECTRIC)
+        if (field_type == FieldType::ELECTRIC) {
             init_electric_field(field, domain);
+        }
     }
 
     void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
 
     void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& entries, const Domain& domain) const override {
-        if (mode_ != Er0Mode::Solve)
+        if (mode_ != Er0Mode::Solve) {
             return;
+        }
         collect_entries(entries, domain);
     }
 
@@ -150,7 +156,8 @@ class Er0Condition : public OpenBoundaryCondition {
     // кольца в предписанных Ex/Ey. Результат кешируется (домен неизменен).
     void collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) const;
 
-    double radial_field(double radius) const;
+    // Potential with Er = -d(potential)/dr, zero outside the profile.
+    double potential(double radius) const;
 
     Er0Profile profile_;
     double inner_radius_;     // Step: внутренний радиус кольца
@@ -170,13 +177,24 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
     BoundaryConditionHandler(std::vector<std::unique_ptr<FieldBoundaryCondition>> conditions,
                              BoundaryEmissionModels emissions, std::array<bool, 3> periodic)
         : FieldBoundaryConditions(std::move(conditions), periodic), emissions_(std::move(emissions)) {
+        pathPolicy_.periodic = periodic;
         std::vector<Face> faces;
         for (const std::unique_ptr<FieldBoundaryCondition>& condition : conditions_) {
             if (ParticleBoundaryCondition* particle = dynamic_cast<ParticleBoundaryCondition*>(condition.get())) {
                 particle_conditions_.push_back(particle);
                 faces.clear();
                 particle->collect_removing_faces(faces);
-                for (Face face : faces) pathPolicy_.enable(face);
+                for (Face face : faces) {
+                    pathPolicy_.enable(face);
+                }
+            }
+        }
+
+        constexpr Face low[] = {Face::XMIN, Face::YMIN, Face::ZMIN};
+        constexpr Face high[] = {Face::XMAX, Face::YMAX, Face::ZMAX};
+        for (int axis = 0; axis < 3; ++axis) {
+            if (periodic[axis] && (pathPolicy_.clips(low[axis]) || pathPolicy_.clips(high[axis]))) {
+                throw std::invalid_argument("cannot combine periodic and open boundaries on one axis");
             }
         }
     }
@@ -199,7 +217,9 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
                            ParticleBoundaryEvents* events = nullptr) const {
         PathPolicy result = pathPolicy_;
         result.events = events;
-        for (int axis = 0; axis < 3; ++axis) result.periodic[axis] = is_periodic(axis);
+        for (int axis = 0; axis < 3; ++axis) {
+            result.periodic[axis] = is_periodic(axis);
+        }
         result.classify = [this, &particles, &domain](const Particle& p, Face face) {
             return classify_particle(p, particles, domain, face);
         };
@@ -208,6 +228,11 @@ class BoundaryConditionHandler : public FieldBoundaryConditions {
 
     const PathPolicy& path_policy() const {
         return pathPolicy_;
+    }
+
+    // Secondaries waiting for flush_species, by product species.
+    const std::unordered_map<std::string, std::vector<EmittedParticle>>& pending_secondaries() const {
+        return emitter.other_species_particles();
     }
 
    private:

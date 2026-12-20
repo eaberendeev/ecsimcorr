@@ -27,9 +27,11 @@ inline Vector3R density_shift() {
 
 // J and E share Yee edges in the discrete J dot E power density.
 inline Vector3R yee_shift(FieldType field, int component) {
-    if (field == FieldType::ELECTRIC || field == FieldType::CURRENT)
+    if (field == FieldType::ELECTRIC || field == FieldType::CURRENT) {
         return electric_shift(component);
-    if (field == FieldType::MAGNETIC)
+    }
+    if (field == FieldType::MAGNETIC) {
         return magnetic_shift(component);
+    }
     return density_shift();
 }

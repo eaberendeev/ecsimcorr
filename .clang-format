@@ -20,3 +20,5 @@ InsertNewlineAtEOF: true
 AllowShortFunctionsOnASingleLine: None
 
 SeparateDefinitionBlocks : Always
+
+InsertBraces: true

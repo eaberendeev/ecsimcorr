@@ -25,22 +25,27 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
 
 void SimulationEcsimBase::assembleLmat2(double dt) {
     RECORD_TIMER;
-    if (occupied_cells_.size() != domain.size())
+    if (occupied_cells_.size() != domain.size()) {
         occupied_cells_.resize(domain.size());
+    }
     const int cells = occupied_cells_.capacity();
 #pragma omp parallel for schedule(static)
-    for (int cell = 0; cell < cells; ++cell) occupied_cells_(cell) = 0;
-    for (const Species::value_type& entry : species)
-        if (!entry.second->is_neutral())
+    for (int cell = 0; cell < cells; ++cell) {
+        occupied_cells_(cell) = 0;
+    }
+    for (const Species::value_type& entry : species) {
+        if (!entry.second->is_neutral()) {
             ecsim_response::mark_occupied_cells(*entry.second, occupied_cells_);
+        }
+    }
     field_system.cover_cells(occupied_cells_);
     field_system.zero_response();
     ecsim_response::accumulate_species<SHAPE>(species, fieldBFull, domain, dt, field_system.unknown_index,
                                               field_system.response_layout, field_system.L, &fieldJp);
 }
 
-void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
-                                                 Field3d& J) {
+const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
+                                                            const Field3d& B, Field3d& J) {
     RECORD_TIMER;
     const double dt = dt_;
 
@@ -50,9 +55,7 @@ void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, 
     // Ep is overwritten by the solution; until then it holds L E_external on storage.
     field_system.prolong(field_system.L * field_system.restrict(E_ex), Ep);
     storage_rhs -= Ep;
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
-    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
-    const Field3d rhs = field_system.restrict_rhs(storage_rhs);
+    const Field3d rhs = restrict_field_rhs(storage_rhs);
     timerRhs.finish();
 
     const Operator& A = field_system.predictor_matrix();
@@ -60,6 +63,13 @@ void SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, 
     const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
+    return A;
+}
+
+Field3d SimulationEcsimBase::restrict_field_rhs(Field3d& storage_rhs) const {
+    // Единая Дирихле-маска er0 (mode "solv") в правой части
+    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
+    return field_system.restrict_rhs(storage_rhs);
 }
 
 void SimulationEcsimBase::init_fields() {
@@ -81,19 +91,26 @@ void SimulationEcsimBase::init_fields() {
     fieldBFull.resize(domain.size(), 3);
     fieldE_external.resize(domain.size(), 3);
 
+    // Diagnostics may read the predictor and the response field before the first step.
     fieldJp.setZero();
+    fieldEp.setZero();
+    fieldBFull.setZero();
 
     fieldE.setZero();
     fieldB.setZero();
 
-    if (get_checked<int>(system_config, "StartFromTime") > 0) {
+    if (get_checked<double>(system_config, "StartFromTime") > 0) {
         read_fields_from_recovery(fieldE, fieldB);
     } else {
         // Self-consistent E^0 and B^0 of a fresh run, e.g. a wave perturbation.
-        if (std::unique_ptr<ElectricFieldConfig> config = create_electric_field_config(system_config, "InitialFieldE"))
+        if (std::unique_ptr<ElectricFieldConfig> config =
+                create_electric_field_config(system_config, "InitialFieldE")) {
             config->apply(fieldE, domain);
-        if (std::unique_ptr<MagneticFieldConfig> config = create_magnetic_field_config(system_config, "InitialFieldB"))
+        }
+        if (std::unique_ptr<MagneticFieldConfig> config =
+                create_magnetic_field_config(system_config, "InitialFieldB")) {
             config->apply(fieldB, domain);
+        }
     }
 
     bc_handler.init_electric_field(fieldE, domain);
@@ -174,9 +191,11 @@ void SimulationEcsimBase::initialize_diagnostic_outputs() {
 
 bool SimulationEcsimBase::charge_continuity_requested(int timestep) {
     initialize_diagnostic_outputs();
-    for (const auto& output : outputs_)
-        if (output->checks_charge_continuity(timestep))
+    for (const auto& output : outputs_) {
+        if (output->checks_charge_continuity(timestep)) {
             return true;
+        }
+    }
     return false;
 }
 

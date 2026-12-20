@@ -3,6 +3,9 @@
 #include "Diagnostic.h"
 #include "utils/containers.h"
 
+void collect_per_species_diagnostics(Diagnostics& values, const Species& species, double& kinetic_before,
+                                     double& kinetic_after, double& lost_energy);
+
 // Read-only temporal levels of one completed step. Ep is the ECSIM predictor;
 // prescribed fields are time independent. Species currents are prepared by the
 // scheme before measuring: point current for ECSIM, path current for Corr.
@@ -26,5 +29,8 @@ void measure_field_energy_and_conservation(Diagnostics& values, const EnergyFiel
 void measure_ecsim_energy(Diagnostics& values, const Species& species, const EnergyFields& fields,
                           const Field3d& response, const IndexRange& range, double dt, double damping_energy,
                           double filtered_current_power);
+// birth_field_energy: field energy brought by the birth current of wall
+// secondaries, a source like their kinetic energy.
 void measure_corr_energy(Diagnostics& values, const Species& species, const EnergyFields& fields,
-                         const IndexRange& range, double dt, double damping_energy, double filtered_current_power);
+                         const IndexRange& range, double dt, double damping_energy, double filtered_current_power,
+                         double birth_field_energy);

@@ -3,7 +3,6 @@
 #include "particles/particle_array.h"
 #include "runtime/profiler.h"
 
-namespace {
 void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& species, double& kineticEnergy,
                                      double& kineticEnergyNew, double& totalLostEnergy) {
     RECORD_TIMER;
@@ -48,8 +47,6 @@ void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& spe
     diagnostic.addValue("totalInjectEnergy", totalInjectEnergy);
     diagnostic.addValue("totalEmitEnergy", totalEmitEnergy);
 }
-
-}   // namespace
 
 void measure_field_energy_and_conservation(Diagnostics& diagnostic, const EnergyFields& fields,
                                            const IndexRange& irange, double dt, double kineticEnergy,
@@ -122,7 +119,8 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
 }
 
 void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const EnergyFields& fields,
-                         const IndexRange& irange, double dt, double damping_energy, double filtered_current_power) {
+                         const IndexRange& irange, double dt, double damping_energy, double filtered_current_power,
+                         double birth_field_energy) {
     RECORD_TIMER;
     const Field3d fieldEn12 = 0.5 * (fields.E + fields.En);
     double kineticEnergy = 0;
@@ -139,9 +137,10 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
         particle_current_power += dot_product_sum(fieldEn12, sp.currentOnGrid, irange);
     }
 
+    diagnostic.addValue("energyBirthField", birth_field_energy);
     measure_field_energy_and_conservation(diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew,
-                                          totalLostEnergy, diagnostic.values["totalInjectEnergy"], external_field_power,
-                                          damping_energy, filtered_current_power);
+                                          totalLostEnergy, diagnostic.values["totalInjectEnergy"] + birth_field_energy,
+                                          external_field_power, damping_energy, filtered_current_power);
 
     double energyFieldDifference = diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] -
                                    0.5 * dot_product_sum(fields.E, fields.E, irange) -

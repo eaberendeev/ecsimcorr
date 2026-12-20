@@ -69,8 +69,9 @@ class Array3D {
     Array3D& operator=(const Array3D& other) {
         RECORD_TIMER;
 
-        if (this == &other)
+        if (this == &other) {
             return *this;
+        }
         if (size_ != other.size_) {
             fatalDimensionMismatch("Array3D copy assignment");
         }
@@ -80,8 +81,9 @@ class Array3D {
 
     Array3D& operator=(Array3D&& other) {
         RECORD_TIMER;
-        if (this == &other)
+        if (this == &other) {
             return *this;
+        }
         if (size_ != other.size_) {
             fatalDimensionMismatch("Array3D move assignment");
         }
@@ -172,8 +174,9 @@ class Array2D {
     }
 
     Array2D& operator=(const Array2D& other) {
-        if (this == &other)
+        if (this == &other) {
             return *this;
+        }
         if (size_ != other.size_) {
             fatalDimensionMismatch("Array2D copy assignment");
         }
@@ -182,8 +185,9 @@ class Array2D {
     }
 
     Array2D& operator=(Array2D&& other) {
-        if (this == &other)
+        if (this == &other) {
             return *this;
+        }
         if (size_ != other.size_) {
             fatalDimensionMismatch("Array2D move assignment");
         }
@@ -334,10 +338,12 @@ class Field3dBase {
 
     Field3dBase& operator=(const Field3dBase& other) {
         RECORD_TIMER;
-        if (this == &other)
+        if (this == &other) {
             return *this;
-        if (size_ != other.size_ || nd_ != other.nd_)
+        }
+        if (size_ != other.size_ || nd_ != other.nd_) {
             fatalDimensionMismatch("copy assignment");
+        }
         blas::copy(other.data_, data_);
         return *this;
     }
@@ -422,31 +428,35 @@ class Field3dBase {
 
     Field3dBase& operator+=(const Field3dBase& other) {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity())
+        if (capacity() != other.capacity()) {
             fatalDimensionMismatch("operator+=");
+        }
         blas::axpby(T{1}, other.data_, T{1}, data_);
         return *this;
     }
 
     Field3dBase& operator-=(const Field3dBase& other) {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity())
+        if (capacity() != other.capacity()) {
             fatalDimensionMismatch("operator-=");
+        }
         blas::axpby(T{-1}, other.data_, T{1}, data_);
         return *this;
     }
 
     double dot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity())
+        if (capacity() != other.capacity()) {
             fatalDimensionMismatch("dot");
+        }
         return blas::dot(data_, other.data_);
     }
 
     double normalizedDot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity())
+        if (capacity() != other.capacity()) {
             fatalDimensionMismatch("dot");
+        }
         return blas::normalizedDot(data_, other.data_);
     }
 
@@ -486,7 +496,8 @@ class Field3dBase {
     friend Field3dBase operator*(const Operator& A, const Field3dBase& field) {
         RECORD_TIMER;
         int rows = A.rows();
-        Field3dBase res(field.sizes(), field.nd());
+        // A rectangular operator, like a restriction, gives a flat result.
+        Field3dBase res = rows == field.capacity() ? Field3dBase(field.sizes(), field.nd()) : Field3dBase(rows);
 #pragma omp parallel for schedule(dynamic, 16 * 1024)
         for (int row = 0; row < rows; ++row) {
             double res_row = 0.0;

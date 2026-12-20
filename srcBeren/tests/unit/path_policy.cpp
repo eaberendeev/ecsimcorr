@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "config/boundary_config.h"
+#include "core/vector3.h"
 #include "coupling/current.h"
 #include "coupling/density.h"
-#include "core/vector3.h"
 #include "grid/domain.h"
 #include "particles/particle_path.h"
 #include "particles/particle_sources.h"
@@ -87,6 +87,15 @@ void test_handler_periodic() {
     check::require(!policy.clips(Face::XMIN), "periodic X: does not clip XMIN");
     check::require(!policy.clips(Face::XMAX), "periodic X: does not clip XMAX");
     check::require(!policy.active(), "periodic only: inactive");
+
+    bool rejected = false;
+    try {
+        handler = boundary_conditions_from_config(
+            bc_json(R"([{"periodic": {"face": "XMIN"}}, {"open": [{"face": "XMAX"}]}])"), domain);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    check::require(rejected, "periodic and open boundaries on the same axis must be rejected");
 }
 
 void test_handler_reload() {
@@ -464,14 +473,16 @@ void periodic_far_move_keeps_continuity() {
         const Field3d& current = sp.currentOnGrid;
         double error = 0;
         const int g = GHOST_CELLS;
-        for (int i = g; i < g + domain.num_cells(0); ++i)
-            for (int j = g; j < g + domain.num_cells(1); ++j)
+        for (int i = g; i < g + domain.num_cells(0); ++i) {
+            for (int j = g; j < g + domain.num_cells(1); ++j) {
                 for (int k = g; k < g + domain.num_cells(2); ++k) {
                     const double div = (current(i, j, k, 0) - current(i - 1, j, k, 0)) / h.x() +
                                        (current(i, j, k, 1) - current(i, j - 1, k, 1)) / h.y() +
                                        (current(i, j, k, 2) - current(i, j, k - 1, 2)) / h.z();
                     error = std::max(error, std::abs(after(i, j, k, 0) - before(i, j, k, 0) + div));
                 }
+            }
+        }
         check::near(error, 0, 1e-13, "continuity of a several-cell move through periodic faces");
     }
 }
@@ -499,11 +510,10 @@ void reflected_far_move_is_classified_again() {
 
 void reflected_particle_wraps_at_periodic_corner() {
     const Domain domain = make_domain();
-    BoundaryConditionHandler handler = boundary_conditions_from_config(
-        bc_json(R"([{"periodic":{"face":"XMIN"}},
+    BoundaryConditionHandler handler = boundary_conditions_from_config(bc_json(R"([{"periodic":{"face":"XMIN"}},
                     {"electron_reflection":{"face":"ZMIN","radius":10,"energy_threshold":100}},
                     {"open":[{"face":"ZMAX"}]}])"),
-        domain);
+                                                                       domain);
     std::unordered_map<std::string, std::unique_ptr<ParticlesArray>> species;
     species["Electrons"] = std::make_unique<ParticlesArray>(check::species("Electrons", -1, 1), domain);
     ParticlesArray& electrons = *species["Electrons"];

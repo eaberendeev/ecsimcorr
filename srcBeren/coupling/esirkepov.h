@@ -1,6 +1,8 @@
 #pragma once
 #include <omp.h>
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 
@@ -50,31 +52,32 @@ struct CurrentBuffer {
     }
 };
 
+// Buffer nodes [lo, hi) along each axis that lie in storage. A particle can
+// start exactly on the upper wall: its shape fits in ghost nodes, but the
+// enclosing buffer can include zero padding outside the grid.
 template <int SMAX>
-inline void flush_current_buffer_with_check(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
-                                            const Vector3I& storage_origin) noexcept;
+inline void buffer_nodes_in_storage(const Vector3I& sizes, const Vector3I& storage_origin, Vector3I& lo,
+                                    Vector3I& hi) noexcept {
+    for (int a = 0; a < 3; ++a) {
+        lo[a] = std::max(0, -storage_origin[a]);
+        hi[a] = std::min(SMAX, sizes[a] - storage_origin[a]);
+    }
+}
 
 // Перенос локального буфера в глобальное поле fieldJ (атомарно)
 template <int SMAX>
 inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
                                  const Vector3I& storage_origin) noexcept {
-    // A particle can start exactly on the upper wall. Its shape fits in ghost
-    // nodes, but the enclosing buffer can include zero padding outside the grid.
     assert(fieldJ.nd() == 3);
-    const Vector3I start = storage_origin;
-    const Vector3I sizes = fieldJ.sizes();
-    const bool fits = start.x() >= 0 && start.y() >= 0 && start.z() >= 0 && start.x() + SMAX <= sizes.x() &&
-                      start.y() + SMAX <= sizes.y() && start.z() + SMAX <= sizes.z();
-    if (!fits) {
-        flush_current_buffer_with_check(fieldJ, buf, storage_origin);
-        return;
-    }
-    for (int n = 0; n < SMAX; ++n) {
-        const int ix = start.x() + n;
-        for (int m = 0; m < SMAX; ++m) {
-            const int iy = start.y() + m;
-            for (int k = 0; k < SMAX; ++k) {
-                const int iz = start.z() + k;
+    Vector3I lo;
+    Vector3I hi;
+    buffer_nodes_in_storage<SMAX>(fieldJ.sizes(), storage_origin, lo, hi);
+    for (int n = lo.x(); n < hi.x(); ++n) {
+        const int ix = storage_origin.x() + n;
+        for (int m = lo.y(); m < hi.y(); ++m) {
+            const int iy = storage_origin.y() + m;
+            for (int k = lo.z(); k < hi.z(); ++k) {
+                const int iz = storage_origin.z() + k;
 #pragma omp atomic update
                 fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
 #pragma omp atomic update
@@ -86,20 +89,57 @@ inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf
     }
 }
 
-// Перенос локального буфера в глобальное поле fieldJ (атомарно)
+// Adds the buffer to fieldJ without atomics, for a caller that owns the nodes
+// (cells of one CellTiles color). Nodes outside storage are skipped.
 template <int SMAX>
-inline void flush_current_buffer_with_check(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
-                                            const Vector3I& storage_origin) noexcept {
+inline void add_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
+                               const Vector3I& storage_origin) noexcept {
     assert(fieldJ.nd() == 3);
-    const Vector3I start = storage_origin;
+    Vector3I lo;
+    Vector3I hi;
+    buffer_nodes_in_storage<SMAX>(fieldJ.sizes(), storage_origin, lo, hi);
+    for (int n = lo.x(); n < hi.x(); ++n) {
+        const int ix = storage_origin.x() + n;
+        for (int m = lo.y(); m < hi.y(); ++m) {
+            const int iy = storage_origin.y() + m;
+            for (int k = lo.z(); k < hi.z(); ++k) {
+                const int iz = storage_origin.z() + k;
+                fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
+                fieldJ(ix, iy, iz, Axis::Y) += buf(n, m, k, Axis::Y);
+                fieldJ(ix, iy, iz, Axis::Z) += buf(n, m, k, Axis::Z);
+            }
+        }
+    }
+}
+
+// A trajectory buffer can reach past storage across a periodic seam: those
+// nodes go to their periodic owner. The boundary fold handles stored aliases.
+template <int SMAX>
+inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf, const Vector3I& storage_origin,
+                                 const Grid& grid, const std::array<bool, 3>& periodic) noexcept {
+    assert(fieldJ.nd() == 3);
+    const Vector3I sizes = fieldJ.sizes();
+    std::array<std::array<int, SMAX>, 3> nodes;
+    bool wraps = false;
+    for (int axis = 0; axis < 3; ++axis) {
+        for (int offset = 0; offset < SMAX; ++offset) {
+            const int node = storage_origin[axis] + offset;
+            const bool wrapped = periodic[axis] && (node < 0 || node >= sizes[axis]);
+            nodes[axis][offset] = grid.node_owner(node, axis, wrapped);
+            wraps = wraps || wrapped;
+        }
+    }
+    if (!wraps) {
+        flush_current_buffer(fieldJ, buf, storage_origin);
+        return;
+    }
     for (int n = 0; n < SMAX; ++n) {
-        const int ix = start.x() + n;
+        const int ix = nodes[0][n];
         for (int m = 0; m < SMAX; ++m) {
-            const int iy = start.y() + m;
+            const int iy = nodes[1][m];
             for (int k = 0; k < SMAX; ++k) {
-                const int iz = start.z() + k;
-                if (ix >= 0 && iy >= 0 && iz >= 0 && ix < fieldJ.sizes().x() && iy < fieldJ.sizes().y() &&
-                    iz < fieldJ.sizes().z()) {
+                const int iz = nodes[2][k];
+                if (ix >= 0 && iy >= 0 && iz >= 0 && ix < sizes.x() && iy < sizes.y() && iz < sizes.z()) {
 #pragma omp atomic update
                     fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
 #pragma omp atomic update
@@ -137,20 +177,23 @@ inline void decompose_esirkepov_current_reference(const Stencil3D<ShapeSize>& st
                 double w_jy = (end(n, X) * (2 * end(k, Z) + start(k, Z)) + start(n, X) * (2 * start(k, Z) + end(k, Z)));
                 double w_jz = (end(m, Y) * (2 * end(n, X) + start(n, X)) + start(m, Y) * (2 * start(n, X) + end(n, X)));
 
-                if (n == 0)
+                if (n == 0) {
                     curBuf(n, m, k, X) = -qx * dsx * w_jx;
+                }
 
                 if (n > 0 && n < ShapeSize - 1) {
                     curBuf(n, m, k, X) = curBuf(n - 1, m, k, X) - qx * dsx * w_jx;
                 }
 
-                if (m == 0)
+                if (m == 0) {
                     curBuf(n, m, k, Y) = -qy * dsy * w_jy;
+                }
                 if (m > 0 && m < ShapeSize - 1) {
                     curBuf(n, m, k, Y) = curBuf(n, m - 1, k, Y) - qy * dsy * w_jy;
                 }
-                if (k == 0)
+                if (k == 0) {
                     curBuf(n, m, k, Z) = -qz * dsz * w_jz;
+                }
                 if (k > 0 && k < ShapeSize - 1) {
                     curBuf(n, m, k, Z) = curBuf(n, m, k - 1, Z) - qz * dsz * w_jz;
                 }
@@ -287,8 +330,9 @@ void deposit_periodic_segment(const Vector3R& from_world, const Vector3R& to_wor
     // A leg may start beyond a face (the reflected leg of a path that left
     // through a periodic face first): start from its image in the box.
     for (int axis = 0; axis < 3; ++axis) {
-        if (!policy.periodic[axis])
+        if (!policy.periodic[axis]) {
             continue;
+        }
         const double length = upper[axis] - lower[axis];
         const double periods = std::floor((from[axis] - lower[axis]) / length);
         from[axis] -= periods * length;
@@ -301,8 +345,9 @@ void deposit_periodic_segment(const Vector3R& from_world, const Vector3R& to_wor
         int cut_axis = -1;
         double cut_face = 0.0, shift = 0.0;
         for (int axis = 0; axis < 3; ++axis) {
-            if (!policy.periodic[axis] || to[axis] == from[axis])
+            if (!policy.periodic[axis] || to[axis] == from[axis]) {
                 continue;
+            }
             const double length = upper[axis] - lower[axis];
             double t = 2.0, face = 0.0, axis_shift = 0.0;
             if (to[axis] >= upper[axis] && from[axis] <= upper[axis]) {
@@ -328,9 +373,10 @@ void deposit_periodic_segment(const Vector3R& from_world, const Vector3R& to_wor
         }
         Vector3R cut_point = from + t_cut * (to - from);
         cut_point[cut_axis] = cut_face;
-        if (t_cut > 0.0)
+        if (t_cut > 0.0) {
             deposit_segment_with_local_stencil<ShapeFn, Size>(from, domain.to_cell_coordinates(cut_point), domain,
                                                               deposit);
+        }
         from = cut_point;
         from[cut_axis] += shift;
         to[cut_axis] += shift;
@@ -347,10 +393,12 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
                                const Domain& domain, const PathPolicy& policy, const Deposit& deposit) {
     static_assert(Size == 4, "trajectory deposition uses a common four-node envelope");
     ParticleCurrentPath path{trial.coord, trial.coord, {}, false, false};
-    if (policy.active())
+    if (policy.active()) {
         path = current_particle_path(start, trial, domain, policy, shape_support_radius<ShapeFn>());
-    if (policy.events && path.crossing.clipped)
+    }
+    if (policy.events && path.crossing.clipped) {
         policy.events->record(trial, {path.crossing.fate, path.crossing.face});
+    }
     const Vector3R turn = domain.to_cell_coordinates(path.turn);
     // A leg leaving the box through a periodic face is cut there (rare).
     const bool turn_wraps = policy.beyond_periodic_face(path.turn, domain);
@@ -416,13 +464,15 @@ inline void move_and_calc_current_impl_reference(Array3D<std::vector<Particle>>&
             visit_current_path<ShapeFn>(start_shape, start, particle, domain, policy,
                                         [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
                                             decompose_esirkepov_current_reference(a, b, qx, qy, qz, curBuf);
-                                            if (cell_local)
+                                            if (cell_local) {
                                                 cellBuf += curBuf;
-                                            else
-                                                flush_current_buffer(fieldJ, curBuf, to_storage_index(a.origin));
+                                            } else {
+                                                flush_current_buffer(fieldJ, curBuf, to_storage_index(a.origin),
+                                                                     domain.grid, policy.periodic);
+                                            }
                                         });
         }
-        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+        flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
     }
 }
 
@@ -454,8 +504,9 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
             for (int j = 0; j < sizeY; ++j) {
                 for (int k = 0; k < sizeZ; ++k) {
                     std::vector<Particle>& particles = particlesData(i, j, k);
-                    if (particles.empty())
+                    if (particles.empty()) {
                         continue;
+                    }
 
                     const Vector3I cell_origin = deposition_origin(domain.to_cell_coordinates(particles.front().coord));
                     CurrentBuffer<SMAX> cellBuf;
@@ -477,11 +528,12 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
                                     CurrentBuffer<SMAX> scratch;
                                     scratch.zero();
                                     decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                    flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin));
+                                    flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid,
+                                                         policy.periodic);
                                 }
                             });
                     }
-                    flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
+                    flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
                 }
             }
         }

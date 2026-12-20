@@ -15,9 +15,10 @@ SpeciesParameters species_parameters_from_config(const nlohmann::json& config) {
                                  config.at("NumPartPerCell").get<int>(),
                                  0};
     if (parameters.particles_per_cell <= 0 || !std::isfinite(parameters.mass) || parameters.mass <= 0 ||
-        !std::isfinite(parameters.density) || parameters.density < 0 || !std::isfinite(parameters.charge))
+        !std::isfinite(parameters.density) || parameters.density < 0 || !std::isfinite(parameters.charge)) {
         throw std::invalid_argument(
             "species requires positive mass/NumPartPerCell and finite charge/nonnegative density");
+    }
     parameters.macro_weight = parameters.density / parameters.particles_per_cell;
     return parameters;
 }
@@ -105,12 +106,14 @@ class DistributionFactory {
 
         const std::string sampling = config.value("sampling", std::string());
         if (sampling == "halton_quiet") {
-            if (type != "initial")
+            if (type != "initial") {
                 throw std::runtime_error("halton_quiet currently supports only type=initial");
+            }
             const nlohmann::json& space = config.at("dist_space");
             const nlohmann::json& pulse = config.at("dist_pulse");
-            if (space.value("type", std::string()) != "rectangle" || pulse.value("type", std::string()) != "gaussian")
+            if (space.value("type", std::string()) != "rectangle" || pulse.value("type", std::string()) != "gaussian") {
                 throw std::runtime_error("halton_quiet requires rectangle dist_space and gaussian dist_pulse");
+            }
             const Vector3R center = util::parse_double3(space.at("center"));
             const Vector3R half_length = util::parse_double3(space.at("half_length"));
             const Vector3R mean = util::parse_double3(pulse.at("mean"));
@@ -123,8 +126,9 @@ class DistributionFactory {
             const double volume = 8.0 * half_length.x() * half_length.y() * half_length.z();
             const double calc = static_cast<double>(num_part_per_cell) * volume * dens / cell_volume;
             const int count = std::max(0, static_cast<int>(std::lround(calc)));
-            if (count <= 0 || count % 2 != 0)
+            if (count <= 0 || count % 2 != 0) {
                 throw std::runtime_error("halton_quiet requires an even positive particle count");
+            }
             SinePerturbation perturbation;
             if (config.contains("perturbation")) {
                 const nlohmann::json& p = config.at("perturbation");
@@ -138,12 +142,14 @@ class DistributionFactory {
         }
 
         if (sampling == "halton") {
-            if (type != "initial")
+            if (type != "initial") {
                 throw std::runtime_error("Halton sampling currently supports only type=initial");
+            }
             const nlohmann::json& space = config.at("dist_space");
             const nlohmann::json& pulse = config.at("dist_pulse");
-            if (space.value("type", std::string()) != "rectangle" || pulse.value("type", std::string()) != "gaussian")
+            if (space.value("type", std::string()) != "rectangle" || pulse.value("type", std::string()) != "gaussian") {
                 throw std::runtime_error("Halton sampling requires rectangle dist_space and gaussian dist_pulse");
+            }
             const Vector3R center = util::parse_double3(space.at("center"));
             const Vector3R half_length = util::parse_double3(space.at("half_length"));
             const Vector3R mean = util::parse_double3(pulse.at("mean"));
@@ -226,10 +232,11 @@ ParticleSources particle_sources_from_config(const nlohmann::json& config, const
     ParticleSources sources;
     for (std::unique_ptr<IDistribution>& distribution : distributions) {
         const std::string type = distribution->get_type();
-        if (type == "initial")
+        if (type == "initial") {
             sources.initial.push_back(std::move(distribution));
-        else if (type == "injection" || type == "injection_bound")
+        } else if (type == "injection" || type == "injection_bound") {
             sources.injection.push_back(std::move(distribution));
+        }
     }
     return sources;
 }
