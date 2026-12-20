@@ -18,11 +18,15 @@ void zero_rows_and_columns(Operator& mat, const std::vector<char>& outside) {
 #pragma omp parallel for schedule(dynamic, 1024)
     for (int row = 0; row < mat.rows(); ++row) {
         if (outside[row]) {
-            for (int p = outer[row]; p < outer[row + 1]; ++p) values[p] = 0.0;
+            for (int p = outer[row]; p < outer[row + 1]; ++p) {
+                values[p] = 0.0;
+            }
         } else {
-            for (int p = outer[row]; p < outer[row + 1]; ++p)
-                if (outside[inner[p]])
+            for (int p = outer[row]; p < outer[row + 1]; ++p) {
+                if (outside[inner[p]]) {
                     values[p] = 0.0;
+                }
+            }
         }
     }
 }
@@ -44,23 +48,37 @@ void OpenBoundaryConditionArray::apply_to_fields(Field3d& field, FieldType field
     if (field_type == FieldType::CURRENT || field_type == FieldType::ELECTRIC) {
         const Vector3I size = field.sizes();
 #pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
-                for (int k = 0; k < size.z(); ++k)
-                    for (int d = 0; d < 3; ++d) set_zero(field(i, j, k, d), i, j, k, d, domain, FieldType::ELECTRIC);
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    for (int d = 0; d < 3; ++d) {
+                        set_zero(field(i, j, k, d), i, j, k, d, domain, FieldType::ELECTRIC);
+                    }
+                }
+            }
+        }
     } else if (field_type == FieldType::MAGNETIC) {
         const Vector3I size = field.sizes();
 #pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
-                for (int k = 0; k < size.z(); ++k)
-                    for (int d = 0; d < 3; ++d) set_zero(field(i, j, k, d), i, j, k, d, domain, FieldType::MAGNETIC);
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    for (int d = 0; d < 3; ++d) {
+                        set_zero(field(i, j, k, d), i, j, k, d, domain, FieldType::MAGNETIC);
+                    }
+                }
+            }
+        }
     } else if (field_type == FieldType::DENSITY) {
         const Vector3I size = field.sizes();
 #pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
-                for (int k = 0; k < size.z(); ++k) set_zero(field(i, j, k, 0), i, j, k, 0, domain, FieldType::DENSITY);
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    set_zero(field(i, j, k, 0), i, j, k, 0, domain, FieldType::DENSITY);
+                }
+            }
+        }
     } else {
         std::cerr << "OpenBoundaryCondition: unsupported field type\n";
         assert(false);
@@ -75,8 +93,9 @@ void OpenBoundaryConditionArray::apply_to_operator(Operator& mat, const Domain& 
     for (int row = 0; row < mat.rows(); ++row) {
         const Vector3R position = electric_position(domain, storage_index[row]);
         bool beyond = false;
-        for (int bc = 0; bc < createdBc_ && !beyond; ++bc)
+        for (int bc = 0; bc < createdBc_ && !beyond; ++bc) {
             beyond = domain.geom.is_outside_face(faces_[bc], position, -gaps_[bc] + epss_[bc]);
+        }
         outside[row] = beyond;
     }
     zero_rows_and_columns(mat, outside);
@@ -98,33 +117,45 @@ void OpenBoundaryCondition::apply_to_fields(Field3d& field, FieldType field_type
     auto set_zero = [gap = gap_, eps = eps_](double& value, int i, int j, int k, int d, Face face, const Domain& dom,
                                              FieldType ft) {
         const Vector3R pos = dom.storage_node_position(i, j, k, ft, d);
-        if (dom.geom.is_outside_face(face, pos, -gap + eps))
+        if (dom.geom.is_outside_face(face, pos, -gap + eps)) {
             value = 0.0;
+        }
     };
 
     if (field_type == FieldType::CURRENT || field_type == FieldType::ELECTRIC) {
         const Vector3I size = field.sizes();
 #pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
-                for (int k = 0; k < size.z(); ++k)
-                    for (int d = 0; d < 3; ++d)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    for (int d = 0; d < 3; ++d) {
                         set_zero(field(i, j, k, d), i, j, k, d, face_, domain, FieldType::ELECTRIC);
+                    }
+                }
+            }
+        }
     } else if (field_type == FieldType::MAGNETIC) {
         const Vector3I size = field.sizes();
 #pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
-                for (int k = 0; k < size.z(); ++k)
-                    for (int d = 0; d < 3; ++d)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
+                    for (int d = 0; d < 3; ++d) {
                         set_zero(field(i, j, k, d), i, j, k, d, face_, domain, FieldType::MAGNETIC);
+                    }
+                }
+            }
+        }
     } else if (field_type == FieldType::DENSITY) {
         const Vector3I size = field.sizes();
 #pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
-                for (int k = 0; k < size.z(); ++k)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int k = 0; k < size.z(); ++k) {
                     set_zero(field(i, j, k, 0), i, j, k, 0, face_, domain, FieldType::DENSITY);
+                }
+            }
+        }
     } else {
         std::cerr << "OpenBoundaryCondition: unsupported field type\n";
         assert(false);
@@ -136,14 +167,16 @@ void OpenBoundaryCondition::apply_to_operator(Operator& mat, const Domain& domai
     RECORD_TIMER_PARAMS(sizeof(int) * (mat.rows() + mat.nonZeros()), timer::MeasureUnit::byte);
     std::vector<char> outside(mat.rows());
 #pragma omp parallel for schedule(static)
-    for (int row = 0; row < mat.rows(); ++row)
+    for (int row = 0; row < mat.rows(); ++row) {
         outside[row] = domain.geom.is_outside_face(face_, electric_position(domain, storage_index[row]), -gap_ + eps_);
+    }
     zero_rows_and_columns(mat, outside);
 }
 
 ParticleFateResult OpenBoundaryCondition::classify_particle(const Particle& p, const ParticlesArray& /*particles*/,
                                                             const Domain& domain, Face hit_face) const {
-    if (hit_face != Face::UNAVAILABLE ? hit_face != face_ : !domain.geom.is_outside_face(face_, p.coord))
+    if (hit_face != Face::UNAVAILABLE ? hit_face != face_ : !domain.geom.is_outside_face(face_, p.coord)) {
         return {};
+    }
     return {ParticleFate::Removed, face_};
 }

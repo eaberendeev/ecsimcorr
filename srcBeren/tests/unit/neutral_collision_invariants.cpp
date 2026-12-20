@@ -114,8 +114,9 @@ void reaction_probability(bool electron, CollisionScheme scheme, ElectronIonizat
             max_energy_error = std::max(max_energy_error, error);
         } else {
             check::require(!ionized, "charge exchange must not create an electron-ion pair");
-            if ((projectile - incident).norm() == 0)
+            if ((projectile - incident).norm() == 0) {
                 continue;
+            }
             ++reacted;
             check::vector(projectile, stationary, 0, "CX projectile takes neutral velocity");
             check::vector(target, incident, 0, "CX neutral takes projectile velocity");
@@ -140,8 +141,9 @@ int main() {
         const auto original_model = get_electron_ionization_model();
         for (CollisionScheme scheme : {CollisionScheme::PHYSICAL_ONLY, CollisionScheme::NULL_COLLISION}) {
             reaction_probability(false, scheme, ElectronIonizationModel::Approximation);
-            for (auto model : {ElectronIonizationModel::Approximation, ElectronIonizationModel::Opal})
+            for (auto model : {ElectronIonizationModel::Approximation, ElectronIonizationModel::Opal}) {
                 reaction_probability(true, scheme, model);
+            }
         }
         set_electron_ionization_model(original_model);
         std::cout << "PASS: neutral collisions (absolute rate, probability, CX, ionization energy)\n";

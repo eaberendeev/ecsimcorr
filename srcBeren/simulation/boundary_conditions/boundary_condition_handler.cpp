@@ -31,8 +31,9 @@ ParticleFateResult BoundaryConditionHandler::classify_particle(const Particle& p
                                                                const Domain& domain, Face hit_face) const {
     for (const ParticleBoundaryCondition* condition : particle_conditions_) {
         const ParticleFateResult result = condition->classify_particle(p, particles, domain, hit_face);
-        if (result.fate != ParticleFate::Unhandled)
+        if (result.fate != ParticleFate::Unhandled) {
             return result;
+        }
     }
     return {};
 }
@@ -57,8 +58,9 @@ void BoundaryConditionHandler::apply_to_particles(
 
     // Сортируем один раз до параллельного поиска: записи завершены после
     // барьера депозита, поэтому бинарный поиск не гоняется с ними.
-    if (captured)
+    if (captured) {
         captured->sort_for_lookup();
+    }
 
 #pragma omp parallel
     {
@@ -68,8 +70,9 @@ void BoundaryConditionHandler::apply_to_particles(
         // удалена из ячейки. Не содержит никакого разделяемого состояния — все
         // записи идут в поточные буферы local_*[tid].
         const auto classifyAndRecord = [&](const Particle& p, int ix, int iy, int iz) -> bool {
-            if (domain.contains(p.coord))
+            if (domain.contains(p.coord)) {
                 return false;
+            }
 
             if (periodic_[0] || periodic_[1] || periodic_[2]) {
                 Particle p_new = p;
@@ -85,8 +88,9 @@ void BoundaryConditionHandler::apply_to_particles(
             const ParticleFateResult res = saved ? *saved : classify_particle(p, particles, domain);
             if (res.fate == ParticleFate::Removed) {
                 local_diag[tid].add_loss(res.face, get_energy_particle(p.velocity, particles.mass(), particles.mpw()));
-                if (!emissions_[static_cast<size_t>(res.face)].empty())
+                if (!emissions_[static_cast<size_t>(res.face)].empty()) {
                     local_candidates[tid].push_back({p, res.face, (static_cast<int64_t>(ix) * ny + iy) * nz + iz});
+                }
             } else if (res.fate == ParticleFate::Reflected) {
                 Particle reflected = p;
                 reflected.coord = wrap_periodic(domain.geom.reflect_from_face(res.face, p.coord), domain);
@@ -146,8 +150,9 @@ void BoundaryConditionHandler::apply_to_particles(
         for (int t = 0; t < nthreads; ++t) {
             candidates.insert(candidates.end(), local_candidates[t].begin(), local_candidates[t].end());
         }
-        std::stable_sort(candidates.begin(), candidates.end(),
-                         [](const EmissionCandidate& a, const EmissionCandidate& b) { return a.order_key < b.order_key; });
+        std::stable_sort(
+            candidates.begin(), candidates.end(),
+            [](const EmissionCandidate& a, const EmissionCandidate& b) { return a.order_key < b.order_key; });
         for (const EmissionCandidate& c : candidates) {
             for (SecondaryEmissionModel& m : emissions_[static_cast<size_t>(c.face)]) {
                 m.emit(c.p, particles, all_species, emitter, domain);

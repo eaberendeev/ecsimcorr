@@ -28,14 +28,17 @@ void requested_density_has_the_scheme_shape_and_current_particles() {
         measured.request_density("Beam");
         measured.request_density("Gas");
         // Requests do not sample early: newly created particles must be visible.
-        for (const auto& [name, particles] : species)
+        for (const auto& [name, particles] : species) {
             particles->add_particle(Particle(Vector3R(2.3, 2.4, 2.2), Vector3R(0, 0, 0)));
+        }
         measured.calculate();
         const int count = species.at("Beam")->get_total_num_of_particles();
         check::near(measured.density("Beam").data().sum(), -2 * count, 1e-13, "requested charge density");
         check::near(measured.density("Gas").data().sum(), count, 1e-13, "neutral number density");
         int support = 0;
-        for (int i = 0; i < measured.density("Beam").capacity(); ++i) support += measured.density("Beam")[i] != 0;
+        for (int i = 0; i < measured.density("Beam").capacity(); ++i) {
+            support += measured.density("Beam")[i] != 0;
+        }
         check::near(support, shape == ShapeType::Linear ? 8 : 27, 0, "scheme density shape support");
         const auto total = measure_charge_density(species, domain, boundaries, shape);
         check::near((total - measured.density("Beam")).norm(), 0, 1e-13, "neutral density entered electric charge");
@@ -114,16 +117,18 @@ void selected_steps_capture_both_endpoints_and_restart(const fs::path& root) {
         // A source before transport belongs in BOTH endpoints of this step.
         beam.add_particle(Particle(Vector3R(2.3, 2.4, 2.2), Vector3R(0, 0, 0)));
         sim->make_step(step);
-        if (step % 2 == 0)
+        if (step % 2 == 0) {
             // A particle created after transport belongs to output, not to the
             // completed transport residual (as with emission/product creation).
             beam.add_particle(Particle(Vector3R(2.3, 2.4, 2.2), Vector3R(0, 0, 0)));
+        }
         Diagnostics values(sim->species);
         corr.diagnostic_values(values);
         check::require(values.charge_continuity.has_value() == (step % 2 == 0),
                        "continuity result survived a skipped step or missed a selected step");
-        if (values.charge_continuity)
+        if (values.charge_continuity) {
             check::near(values.charge_continuity->l2, 0, 1e-13, "endpoints span a diagnostic gap or include a source");
+        }
         sim->make_diagnostic(step);
         if (step % 2 == 0) {
             Field3d density(sim->domain.size(), 1);

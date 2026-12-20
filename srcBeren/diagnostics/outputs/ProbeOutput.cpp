@@ -26,23 +26,30 @@ ProbeOutput::ProbeOutput(const std::vector<std::string>& species_names, const st
 }
 
 void ProbeOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
-    if (timestep % interval_ == 0)
-        for (const auto& point : points_) measured.request_probe(point, species_names_);
+    if (timestep % interval_ == 0) {
+        for (const auto& point : points_) {
+            measured.request_probe(point, species_names_);
+        }
+    }
 }
 
 void ProbeOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0)
+    if (timestep % interval_ != 0) {
         return;
-    if (points_.empty())
+    }
+    if (points_.empty()) {
         return;
+    }
 
     if (!header_written_) {
         fProbes_ << "# Time x y z";
         fProbes_ << " Ex Ey Ez Bx By Bz";
         fProbes_ << " Enx Eny Enz Bnx Bny Bnz";
         fProbes_ << " E_ex_x E_ex_y E_ex_z B_init_x B_init_y B_init_z";
-        for (const auto& name : species_names_) fProbes_ << " dens_" << name;
+        for (const auto& name : species_names_) {
+            fProbes_ << " dens_" << name;
+        }
         fProbes_ << "\n";
         header_written_ = true;
     }
@@ -52,8 +59,12 @@ void ProbeOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasu
 
         const auto& sample = measured.probe(pt);
         fProbes_ << std::scientific << std::setprecision(6);
-        for (const auto& value : sample.fields) fProbes_ << " " << value.x() << " " << value.y() << " " << value.z();
-        for (const auto& name : species_names_) fProbes_ << " " << sample.densities.at(name);
+        for (const auto& value : sample.fields) {
+            fProbes_ << " " << value.x() << " " << value.y() << " " << value.z();
+        }
+        for (const auto& name : species_names_) {
+            fProbes_ << " " << sample.densities.at(name);
+        }
         fProbes_ << "\n";
     }
     flush_output(fProbes_, "Probes/probes.txt");

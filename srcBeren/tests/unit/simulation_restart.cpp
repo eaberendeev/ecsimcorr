@@ -60,7 +60,7 @@ class RestartPlasma : public Scheme {
         EndpointState state{this->fieldEn, this->fieldBn, {}};
         for (const auto& [name, species] : this->species) {
             auto& particles = state.particles[name];
-            for (int cell = 0; cell < species->size(); ++cell)
+            for (int cell = 0; cell < species->size(); ++cell) {
                 for (const Particle& particle : (*species)(cell)) {
                     ParticleState values;
                     for (int axis = 0; axis < 3; ++axis) {
@@ -71,6 +71,7 @@ class RestartPlasma : public Scheme {
                     }
                     particles.push_back(values);
                 }
+            }
             // Redistribution may change insertion order without changing the state.
             std::sort(particles.begin(), particles.end());
         }
@@ -80,35 +81,43 @@ class RestartPlasma : public Scheme {
 
 template <typename Scheme>
 void populate(RestartPlasma<Scheme>& simulation) {
-    for (int i = 0; i < cells; ++i)
-        for (int j = 0; j < cells; ++j)
+    for (int i = 0; i < cells; ++i) {
+        for (int j = 0; j < cells; ++j) {
             for (int k = 0; k < cells; ++k) {
                 const Vector3R position(i + 0.99, j + 0.35, k + 0.65);
                 const double phase = i + 2 * j + 3 * k + 0.5;
                 const Vector3R velocity(0.04 * std::sin(phase), 0.04 * std::cos(phase), 0.03);
-                for (auto& [name, species] : simulation.species)
-                    for (int sign : {-1, 1})
+                for (auto& [name, species] : simulation.species) {
+                    for (int sign : {-1, 1}) {
                         species->add_particle(Particle(position, velocity * (sign / std::sqrt(species->mass()))));
+                    }
+                }
             }
-    for (auto& [name, species] : simulation.species)
+        }
+    }
+    for (auto& [name, species] : simulation.species) {
         species->step_state.kinetic_energy_before_step = species->get_kinetic_energy();
+    }
 }
 
 void compare_endpoints(const EndpointState& actual, const EndpointState& expected, const std::string& label) {
     for (const std::pair<const Field3d*, const Field3d*>& pair :
          {std::pair{&actual.electric, &expected.electric}, std::pair{&actual.magnetic, &expected.magnetic}}) {
         check::equal(pair.first->capacity(), pair.second->capacity(), label + ": field size");
-        for (int i = 0; i < pair.first->capacity(); ++i)
+        for (int i = 0; i < pair.first->capacity(); ++i) {
             check::near((*pair.first)[i], (*pair.second)[i], tolerance, label + ": endpoint field");
+        }
     }
     check::equal(actual.particles.size(), expected.particles.size(), label + ": species count");
     for (const auto& [name, particles] : expected.particles) {
         const auto& observed = actual.particles.at(name);
         check::equal(observed.size(), particles.size(), label + ": " + name + " count");
-        for (size_t i = 0; i < particles.size(); ++i)
-            for (int component = 0; component < 6; ++component)
+        for (size_t i = 0; i < particles.size(); ++i) {
+            for (int component = 0; component < 6; ++component) {
                 check::near(observed[i][component], particles[i][component], tolerance,
                             label + ": " + name + " coordinate/velocity");
+            }
+        }
     }
 }
 
@@ -119,8 +128,9 @@ void check_step_timing(int first_step, int last_step) {
     std::string line;
     int expected = first_step + 1;
     while (std::getline(file, line)) {
-        if (line.find("Step wall time:") == std::string::npos)
+        if (line.find("Step wall time:") == std::string::npos) {
             continue;
+        }
         std::istringstream row(line);
         char opening, closing;
         int step = -1;
@@ -147,7 +157,9 @@ void continuous_matches_restarted(const std::string& scheme) {
     const auto continuous_directory = directory / "continuous";
     const auto split_directory = directory / "split";
     const auto resumed_directory = split_directory / "resumed";
-    for (const auto& path : {continuous_directory, resumed_directory}) std::filesystem::create_directories(path);
+    for (const auto& path : {continuous_directory, resumed_directory}) {
+        std::filesystem::create_directories(path);
+    }
     const nlohmann::json particles = {{"particles", nlohmann::json::array({check::species("Electrons", -1, 1, 1, 2),
                                                                            check::species("Ions", 1, 1836, 1, 2)})}};
     char program[] = "simulation_restart";
@@ -186,9 +198,10 @@ void continuous_matches_restarted(const std::string& scheme) {
                  "restart must observe initialization and every remaining step");
     compare_endpoints(resumed.endpoints.at(0), continuous.endpoints.at(split_step),
                       scheme + ": restored endpoint before continuation");
-    for (int step = split_step + 1; step <= final_step; ++step)
+    for (int step = split_step + 1; step <= final_step; ++step) {
         compare_endpoints(resumed.endpoints.at(step), continuous.endpoints.at(step),
                           scheme + ": resumed production step " + std::to_string(step));
+    }
     std::filesystem::current_path(root);
 }
 }   // namespace

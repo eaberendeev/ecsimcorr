@@ -3,6 +3,9 @@
 #include "Diagnostic.h"
 #include "utils/containers.h"
 
+void collect_per_species_diagnostics(Diagnostics& values, const Species& species, double& kinetic_before,
+                                     double& kinetic_after, double& lost_energy);
+
 // Read-only temporal levels of one completed step. Ep is the ECSIM predictor;
 // prescribed fields are time independent. Species currents are prepared by the
 // scheme before measuring: point current for ECSIM, path current for Corr.
