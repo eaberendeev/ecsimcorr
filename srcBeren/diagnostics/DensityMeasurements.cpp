@@ -11,12 +11,13 @@
 
 // Unfolded deposit: the caller applies the density boundary condition.
 static void deposit_density(const ParticlesArray& species, ShapeType shape, Field3d& density) {
-    if (shape == ShapeType::Linear)
+    if (shape == ShapeType::Linear) {
         coupling::deposit_density<ShapeType::Linear>(species, density);
-    else if (shape == ShapeType::Quadratic)
+    } else if (shape == ShapeType::Quadratic) {
         coupling::deposit_density<ShapeType::Quadratic>(species, density);
-    else
+    } else {
         throw std::invalid_argument("Density measurement supports Linear and Quadratic shapes");
+    }
 }
 
 Field3d measure_density(const ParticlesArray& species, const Domain& domain, const BoundaryConditionHandler& boundaries,
@@ -38,24 +39,28 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
     coupling::CellLayers selected;
     for (int axis = 0; axis < 3; ++axis) {
         selected[axis].assign(cells[axis], 0);
-        for (int position : planes[axis])
+        for (int position : planes[axis]) {
             for (int node = 0; node < nodes[axis]; ++node) {
                 const bool periodic = boundaries.is_periodic(axis);
                 const bool alias =
                     domain.node_owner(node, axis, periodic) == domain.node_owner(position, axis, periodic);
-                if (!alias)
+                if (!alias) {
                     continue;
-                for (int cell = std::max(0, node - 2); cell <= std::min(cells[axis] - 1, node + 1); ++cell)
+                }
+                for (int cell = std::max(0, node - 2); cell <= std::min(cells[axis] - 1, node + 1); ++cell) {
                     selected[axis][cell] = 1;
+                }
             }
+        }
     }
     Field3d density(domain.size(), 1);
-    if (shape == ShapeType::Linear)
+    if (shape == ShapeType::Linear) {
         coupling::deposit_density<ShapeType::Linear>(species, density, selected);
-    else if (shape == ShapeType::Quadratic)
+    } else if (shape == ShapeType::Quadratic) {
         coupling::deposit_density<ShapeType::Quadratic>(species, density, selected);
-    else
+    } else {
         throw std::invalid_argument("Density measurement supports Linear and Quadratic shapes");
+    }
     boundaries.apply_to_fields(density, FieldType::DENSITY, domain);
     return density;
 }
@@ -66,8 +71,9 @@ Field3d measure_charge_density(const Species& species, const Domain& domain, con
     Field3d charge = Field3d::Zero(domain.size(), 1);
     Field3d density(domain.size(), 1);
     for (const Species::value_type& entry : species) {
-        if (entry.second->is_neutral())
+        if (entry.second->is_neutral()) {
             continue;
+        }
         deposit_density(*entry.second, shape, density);
         charge += density;
     }
@@ -83,8 +89,9 @@ static ChargeContinuityResidual measure_charge_continuity_impl(const Field3d& be
     RECORD_TIMER;
     // Both endpoints belong to this one step, after injection and before
     // secondary emission is flushed. J is its full-step trajectory current.
-    if (!std::isfinite(dt) || dt <= 0)
+    if (!std::isfinite(dt) || dt <= 0) {
         throw std::invalid_argument("Charge continuity requires a positive finite dt");
+    }
     Field3d residual = (after - before) * (1.0 / dt);
     // div maps a three-component current to a scalar field. Supply the scalar
     // result explicitly: matrix * Field3d otherwise keeps the input dimensions.
@@ -99,11 +106,13 @@ static ChargeContinuityResidual measure_charge_continuity_impl(const Field3d& be
         nonfinite = nonfinite || !std::isfinite(value);
         linf = std::max(linf, std::abs(value));
     }
-    if (nonfinite)
+    if (nonfinite) {
         throw std::runtime_error("Nonfinite charge continuity residual");
+    }
     const ChargeContinuityResidual norms{residual.norm(), linf};
-    if (!std::isfinite(norms.l2) || !std::isfinite(norms.linf))
+    if (!std::isfinite(norms.l2) || !std::isfinite(norms.linf)) {
         throw std::runtime_error("Nonfinite charge continuity norm");
+    }
     return norms;
 }
 

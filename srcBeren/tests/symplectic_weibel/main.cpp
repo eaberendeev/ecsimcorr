@@ -30,11 +30,12 @@ class WeibelSimulation : public SimulationSymplectic {
             const int unique = g + ((i - g) % nx + nx) % nx;
             const Vector3R xb = domain.storage_node_position(unique, g, g, FieldType::MAGNETIC, 2);
             const Vector3R xe = domain.storage_node_position(unique, g, g, FieldType::ELECTRIC, 1);
-            for (int j = 0; j < size[1]; ++j)
+            for (int j = 0; j < size[1]; ++j) {
                 for (int k = 0; k < size[2]; ++k) {
                     magnetic(i, j, k, 2) = amplitude * std::cos(wavenumber * xb[0]);
                     electric(i, j, k, 1) = -gamma / discrete_k * amplitude * std::sin(wavenumber * xe[0]);
                 }
+            }
         }
     }
 
@@ -46,8 +47,9 @@ class WeibelSimulation : public SimulationSymplectic {
             experiment_.at("velocities").get<std::vector<std::vector<double>>>();
         for (int i = 0; i < domain.num_cells(0); ++i) {
             const Vector3R x((i + 0.5) * domain.cell_size(0), 0.5 * domain.cell_size(1), 0.5 * domain.cell_size(2));
-            for (const std::vector<double>& v : velocities)
+            for (const std::vector<double>& v : velocities) {
                 electrons.add_particle(Particle(x, {v.at(0), v.at(1), v.at(2)}));
+            }
             // m_i/m_e=1e12 approximates immobile ions, while preserving exact
             // initial nodal neutrality without an implicit background charge.
             ions.add_particle(Particle(x, {0, 0, 0}));
@@ -61,8 +63,9 @@ class WeibelSimulation : public SimulationSymplectic {
 int main(int argc, char** argv) {
     try {
         std::ifstream input("weibel.json");
-        if (!input)
+        if (!input) {
             throw std::runtime_error("missing weibel.json; use Weibel_symplectic/run.py");
+        }
         nlohmann::json experiment;
         input >> experiment;
         nlohmann::json system = experiment.at("system"), particles = experiment.at("particles");
@@ -82,17 +85,21 @@ int main(int argc, char** argv) {
                 sim.prepare_step(step);
                 sim.make_step(step);
             }
-            if (step % interval != 0 && step != last)
+            if (step % interval != 0 && step != last) {
                 continue;
+            }
             // Energy and particle moments of the complete step.
             sim.synchronize();
             sim.make_diagnostic(step);
             const double wb = sim.field_energy(sim.magnetic), we = sim.field_energy(sim.electric);
             double kinetic = 0;
-            for (const Species::value_type& entry : sim.species) kinetic += entry.second->get_kinetic_energy();
+            for (const Species::value_type& entry : sim.species) {
+                kinetic += entry.second->get_kinetic_energy();
+            }
             const double energy = kinetic + we + wb;
-            if (step == 0)
+            if (step == 0) {
                 initial_energy = energy;
+            }
             const double relative_error = (energy - initial_energy) / initial_energy;
             std::complex<double> bmode(0, 0), emode(0, 0);
             const double gauss = sim.gauss_defect().data().lpNorm<Eigen::Infinity>();
@@ -105,23 +112,29 @@ int main(int argc, char** argv) {
             }
             Vector3R second_moment(0, 0, 0);
             const ParticlesArray& electrons = *sim.species.at("Electrons");
-            for (int cell = 0; cell < electrons.size(); ++cell)
-                for (const Particle& p : electrons(cell))
-                    for (int d = 0; d < 3; ++d) second_moment[d] += p.velocity[d] * p.velocity[d];
+            for (int cell = 0; cell < electrons.size(); ++cell) {
+                for (const Particle& p : electrons(cell)) {
+                    for (int d = 0; d < 3; ++d) {
+                        second_moment[d] += p.velocity[d] * p.velocity[d];
+                    }
+                }
+            }
             second_moment /= static_cast<double>(electrons.get_total_num_of_particles());
             if (!std::isfinite(energy) || !std::isfinite(std::abs(bmode)) || !std::isfinite(gauss) ||
-                !std::isfinite(div_b) || std::abs(relative_error) > 0.05 || gauss > 1e-9 || div_b > 1e-11)
+                !std::isfinite(div_b) || std::abs(relative_error) > 0.05 || gauss > 1e-9 || div_b > 1e-11) {
                 throw std::runtime_error(
                     "Weibel monitor rejected non-finite state, energy drift or constraint violation");
+            }
             const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
             csv << step << ',' << step * dt << ',' << wb << ',' << we << ',' << kinetic << ',' << relative_error << ','
                 << gauss << ',' << div_b << ',' << bmode.real() << ',' << bmode.imag() << ',' << emode.real() << ','
                 << emode.imag() << ',' << second_moment[0] << ',' << second_moment[1] << ',' << second_moment[2] << ','
                 << elapsed << '\n';
             csv.flush();
-            if (step == 0 || step % (10 * interval) == 0 || step == last)
+            if (step == 0 || step % (10 * interval) == 0 || step == last) {
                 std::cout << "step=" << step << '/' << last << " t=" << step * dt << " |B_k|=" << std::abs(bmode)
                           << " dH/H=" << relative_error << " Gauss=" << gauss << " wall=" << elapsed << std::endl;
+            }
         }
         sim.finalize();
         return 0;

@@ -363,8 +363,9 @@ struct SinePerturbation {
     // Inverse of the cumulative fraction of the modulated density: the
     // position of the stratified fraction u. Safeguarded Newton (xpic).
     double inverse_cdf(double u) const {
-        if (amplitude == 0.0)
+        if (amplitude == 0.0) {
             return u;
+        }
         const double k = 2.0 * M_PI * mode;
         double x = u, lo = 0.0, hi = 1.0;
         for (int it = 0; it < 64; ++it) {
@@ -372,10 +373,12 @@ struct SinePerturbation {
             const double pdf = 1.0 + amplitude * std::sin(k * x + phase);
             (cdf < u ? lo : hi) = x;
             double next = x - (cdf - u) / pdf;
-            if (next <= lo || next >= hi)
+            if (next <= lo || next >= hi) {
                 next = 0.5 * (lo + hi);
-            if (std::abs(next - x) < 16.0 * std::numeric_limits<double>::epsilon())
+            }
+            if (std::abs(next - x) < 16.0 * std::numeric_limits<double>::epsilon()) {
                 return next;
+            }
             x = next;
         }
         return x;
@@ -400,12 +403,15 @@ class QuietStartDistribution : public IDistribution {
           count_(count),
           stratified_axis_(stratified_axis),
           perturbation_(perturbation) {
-        if (count_ <= 0 || count_ % 2 != 0)
+        if (count_ <= 0 || count_ % 2 != 0) {
             throw std::invalid_argument("halton_quiet requires a positive even particle count");
-        if (stratified_axis_ < 0 || stratified_axis_ > 2)
+        }
+        if (stratified_axis_ < 0 || stratified_axis_ > 2) {
             throw std::invalid_argument("halton_quiet stratified axis must be x, y or z");
-        if (!(std::abs(perturbation_.amplitude) < 1.0) || perturbation_.mode < 1)
+        }
+        if (!(std::abs(perturbation_.amplitude) < 1.0) || perturbation_.mode < 1) {
             throw std::invalid_argument("halton_quiet perturbation needs |amplitude| < 1 and mode >= 1");
+        }
     }
 
     int get_count_to_inject() override {

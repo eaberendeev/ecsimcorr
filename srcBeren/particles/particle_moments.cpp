@@ -116,10 +116,12 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
     for (int k = 0; k < size(); ++k) {
         for (const Particle& particle : cells_(k)) {
             double e = get_energy_particle(particle.velocity, mass(), mpw());
-            if (e < min_energy)
+            if (e < min_energy) {
                 min_energy = e;
-            if (e > max_energy)
+            }
+            if (e > max_energy) {
                 max_energy = e;
+            }
         }
     }
 

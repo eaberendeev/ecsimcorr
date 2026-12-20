@@ -26,8 +26,9 @@ class BicgstabSolverBase {
     }
 
     void setTolerance(double tolerance) {
-        if (!std::isfinite(tolerance) || tolerance <= 0.0)
+        if (!std::isfinite(tolerance) || tolerance <= 0.0) {
             throw std::invalid_argument("solver tolerance must be finite and positive");
+        }
         m_tolerance = tolerance;
     }
 
@@ -93,8 +94,9 @@ class BicgstabSolver : public BicgstabSolverBase<VectorType> {
    private:
     void computeDiagonalPreconditioner(const VectorType& diag) {
         const int rows = m_A.rows();
-        if (std::ssize(diag) != rows)
+        if (std::ssize(diag) != rows) {
             throw std::invalid_argument("preconditioner dimension differs from matrix");
+        }
         RECORD_TIMER_PARAMS(sizeof(diag[0]) * std::ssize(diag), timer::MeasureUnit::byte);
         m_diagonal.resize(rows);
         bool valid = true;
@@ -102,11 +104,13 @@ class BicgstabSolver : public BicgstabSolverBase<VectorType> {
         for (int i = 0; i < rows; ++i) {
             const double value = diag[i];
             m_diagonal[i] = value;
-            if (!std::isfinite(value) || value == 0.0)
+            if (!std::isfinite(value) || value == 0.0) {
                 valid = false;
+            }
         }
-        if (!valid)
+        if (!valid) {
             throw std::invalid_argument("diagonal preconditioner must be finite and nonzero");
+        }
     }
 
     void initializePreconditioner(int rows) {

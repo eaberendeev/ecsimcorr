@@ -28,8 +28,9 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
 template <ShapeType ST>
 void predict_velocity(ParticlesArray& particles, const Field3d& fieldEp, const Field3d& fieldB, const double dt) {
     RECORD_TIMER;
-    if (particles.is_neutral())
+    if (particles.is_neutral()) {
         return;
+    }
 
     static_assert(ST == ShapeType::Linear, "Predict velocity supports Linear shape only");
     predict_velocity_impl_linear(particles, fieldEp, fieldB, dt);

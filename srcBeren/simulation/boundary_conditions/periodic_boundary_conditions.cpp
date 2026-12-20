@@ -3,12 +3,15 @@
 
 namespace {
 int periodic_axis(Face face) {
-    if (face == Face::XMIN || face == Face::XMAX)
+    if (face == Face::XMIN || face == Face::XMAX) {
         return 0;
-    if (face == Face::YMIN || face == Face::YMAX)
+    }
+    if (face == Face::YMIN || face == Face::YMAX) {
         return 1;
-    if (face == Face::ZMIN || face == Face::ZMAX)
+    }
+    if (face == Face::ZMIN || face == Face::ZMAX) {
         return 2;
+    }
     assert(false && "Periodic boundary requires a Cartesian face");
     return 0;
 }
@@ -20,8 +23,8 @@ void fold_short_periodic_axis(Field3d& field, const Grid& grid, int axis) {
     const Vector3I sizes = field.sizes();
     const int a = (axis + 1) % 3, b = (axis + 2) % 3;
     std::vector<double> sums(period);
-    for (int i = 0; i < sizes[a]; ++i)
-        for (int j = 0; j < sizes[b]; ++j)
+    for (int i = 0; i < sizes[a]; ++i) {
+        for (int j = 0; j < sizes[b]; ++j) {
             for (int d = 0; d < field.nd(); ++d) {
                 std::fill(sums.begin(), sums.end(), 0.0);
                 Vector3I node;
@@ -36,14 +39,17 @@ void fold_short_periodic_axis(Field3d& field, const Grid& grid, int axis) {
                     field(node.x(), node.y(), node.z(), d) = sums[grid.periodic_node_owner(k, axis) - ghost];
                 }
             }
+        }
+    }
 }
 
 }   // namespace
 
 void PeriodicBoundaryCondition::apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) {
     RECORD_TIMER;
-    if (field_type != FieldType::CURRENT && field_type != FieldType::DENSITY)
+    if (field_type != FieldType::CURRENT && field_type != FieldType::DENSITY) {
         return;
+    }
 
     auto sizes = field.sizes();
     auto nd = field.nd();

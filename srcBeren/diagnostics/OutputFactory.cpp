@@ -26,34 +26,42 @@ namespace {
 
 int read_integer(const nlohmann::json& value, const std::string& name) {
     if (!value.is_number_integer() || value.get<double>() < std::numeric_limits<int>::min() ||
-        value.get<double>() > std::numeric_limits<int>::max())
+        value.get<double>() > std::numeric_limits<int>::max()) {
         invalid_setting(name, "must be an integer in the int range");
+    }
     return value.get<int>();
 }
 
 double read_coordinate(const nlohmann::json& value, const std::string& name) {
-    if (!value.is_number() || !std::isfinite(value.get<double>()))
+    if (!value.is_number() || !std::isfinite(value.get<double>())) {
         invalid_setting(name, "must contain finite numeric coordinates");
+    }
     return value.get<double>();
 }
 
 DiagnosticPlanes parse_planes(const nlohmann::json& config, const Domain& domain) {
     DiagnosticPlanes planes;
-    if (!config.contains("planes"))
+    if (!config.contains("planes")) {
         return planes;
+    }
     const auto& entries = config["planes"];
-    if (!entries.is_object())
+    if (!entries.is_object()) {
         invalid_setting("planes", "must be an object with x/y/z arrays");
-    for (const auto& entry : entries.items())
-        if (entry.key() != "x" && entry.key() != "y" && entry.key() != "z")
+    }
+    for (const auto& entry : entries.items()) {
+        if (entry.key() != "x" && entry.key() != "y" && entry.key() != "z") {
             invalid_setting("planes", "has unknown axis '" + entry.key() + "'");
+        }
+    }
     const std::array<std::vector<double>*, 3> coordinates{&planes.x, &planes.y, &planes.z};
     for (int axis = 0; axis < 3; ++axis) {
         const std::string name(1, "xyz"[axis]);
-        if (!entries.contains(name))
+        if (!entries.contains(name)) {
             continue;
-        if (!entries[name].is_array())
+        }
+        if (!entries[name].is_array()) {
             invalid_setting("planes." + name, "must be an array");
+        }
         for (const auto& entry : entries[name]) {
             const double coordinate = read_coordinate(entry, "planes." + name);
             // Same storage index as slice_indices(); check representability before rounding.
@@ -61,8 +69,9 @@ DiagnosticPlanes parse_planes(const nlohmann::json& config, const Domain& domain
             point[axis] = coordinate;
             const double index = domain.to_storage_cell_coordinates(point)[axis];
             if (!std::isfinite(index) || index <= std::numeric_limits<int>::min() + 1.0 ||
-                index >= std::numeric_limits<int>::max() - 1.0)
+                index >= std::numeric_limits<int>::max() - 1.0) {
                 invalid_setting("planes." + name, "cannot be represented as a plane index");
+            }
             coordinates[axis]->push_back(coordinate);
         }
     }
@@ -71,8 +80,9 @@ DiagnosticPlanes parse_planes(const nlohmann::json& config, const Domain& domain
 
 int get_interval(const nlohmann::json& config, int default_val = 1) {
     const int interval = config.contains("interval") ? read_integer(config["interval"], "interval") : default_val;
-    if (interval <= 0)
+    if (interval <= 0) {
         invalid_setting("interval", "must be > 0");
+    }
     return interval;
 }
 
@@ -83,26 +93,32 @@ int get_slice_interval(const nlohmann::json& config) {
 
 int get_average_steps(const nlohmann::json& config) {
     const int steps = config.contains("average_steps") ? read_integer(config["average_steps"], "average_steps") : 0;
-    if (steps < 0)
+    if (steps < 0) {
         invalid_setting("average_steps", "must be >= 0");
+    }
     return steps;
 }
 
 std::vector<std::string> resolve_species_names(const Species& all_species, const nlohmann::json& config) {
     std::vector<std::string> names;
     if (!config.contains("species") || (config["species"].is_string() && config["species"] == "all")) {
-        for (const auto& kv : all_species) names.push_back(kv.first);
+        for (const auto& kv : all_species) {
+            names.push_back(kv.first);
+        }
         return names;
     }
     const auto& entries = config["species"];
-    if (!entries.is_array())
+    if (!entries.is_array()) {
         invalid_setting("species", "must be 'all' or an array of species names");
+    }
     for (const auto& entry : entries) {
-        if (!entry.is_string())
+        if (!entry.is_string()) {
             invalid_setting("species", "must contain only species names");
+        }
         const auto name = entry.get<std::string>();
-        if (!all_species.contains(name))
+        if (!all_species.contains(name)) {
             invalid_setting("species", "contains unknown species '" + name + "'");
+        }
         names.push_back(name);
     }
     return names;
@@ -117,8 +133,9 @@ SliceOutputSettings parse_slice_settings(const nlohmann::json& config, const Dom
 std::vector<OutputField> parse_fields(const nlohmann::json& config, const Field3d& en, const Field3d& bn,
                                       const Field3d& external_e, const Field3d& external_b) {
     const auto entries = config.contains("fields") ? config["fields"] : nlohmann::json::array({"E", "B"});
-    if (!entries.is_array())
+    if (!entries.is_array()) {
         invalid_setting("fields", "must be an array of field names");
+    }
     const std::array<std::pair<const char*, OutputField>, 6> fields{{{"E", {"FieldE", &en, &external_e}},
                                                                      {"B", {"FieldB", &bn, &external_b}},
                                                                      {"En", {"FieldEn", &en}},
@@ -127,14 +144,16 @@ std::vector<OutputField> parse_fields(const nlohmann::json& config, const Field3
                                                                      {"B_init", {"FieldBInit", &external_b}}}};
     std::vector<OutputField> selected;
     for (const auto& entry : entries) {
-        if (!entry.is_string())
+        if (!entry.is_string()) {
             invalid_setting("fields", "must contain only field names");
+        }
         const auto name = entry.get<std::string>();
         const auto field =
             std::find_if(fields.begin(), fields.end(), [&](const auto& candidate) { return name == candidate.first; });
-        if (field == fields.end() || (name == "B_init" && config["type"] != "fields_2d"))
+        if (field == fields.end() || (name == "B_init" && config["type"] != "fields_2d")) {
             invalid_setting("fields",
                             "contains unsupported field '" + name + "' for " + config["type"].get<std::string>());
+        }
         selected.push_back(field->second);
     }
     return selected;
@@ -142,14 +161,17 @@ std::vector<OutputField> parse_fields(const nlohmann::json& config, const Field3
 
 std::vector<int> parse_timesteps(const nlohmann::json& config) {
     std::vector<int> steps;
-    if (!config.contains("timesteps"))
+    if (!config.contains("timesteps")) {
         return steps;
-    if (!config["timesteps"].is_array())
+    }
+    if (!config["timesteps"].is_array()) {
         invalid_setting("timesteps", "must be an array");
+    }
     for (const auto& entry : config["timesteps"]) {
         const int step = read_integer(entry, "timesteps");
-        if (step < 0)
+        if (step < 0) {
             invalid_setting("timesteps", "must contain nonnegative steps");
+        }
         steps.push_back(step);
     }
     return steps;
@@ -157,32 +179,38 @@ std::vector<int> parse_timesteps(const nlohmann::json& config) {
 
 std::vector<Vector3R> parse_probe_points(const nlohmann::json& config, const Domain& domain) {
     std::vector<Vector3R> points;
-    if (!config.contains("points"))
+    if (!config.contains("points")) {
         return points;
-    if (!config["points"].is_array())
+    }
+    if (!config["points"].is_array()) {
         invalid_setting("points", "must be an array of [x,y,z] points");
+    }
     for (const auto& entry : config["points"]) {
-        if (!entry.is_array() || entry.size() != 3)
+        if (!entry.is_array() || entry.size() != 3) {
             invalid_setting("points", "must contain [x,y,z] points");
+        }
         const Vector3R point(read_coordinate(entry[0], "points"), read_coordinate(entry[1], "points"),
                              read_coordinate(entry[2], "points"));
         const Vector3R normalized = domain.to_cell_coordinates(point);
         for (int axis = 0; axis < 3; ++axis) {
             if (!std::isfinite(normalized[axis]) || normalized[axis] <= std::numeric_limits<int>::min() + 1.0 ||
-                normalized[axis] >= std::numeric_limits<int>::max() - 1.0)
+                normalized[axis] >= std::numeric_limits<int>::max() - 1.0) {
                 invalid_setting("points", "has a probe outside the interpolation stencil");
+            }
         }
         const Stencil3D<2> integer = make_point_stencil<ShapeType::Linear>(normalized);
         const Stencil3D<2> half = make_point_stencil<ShapeType::Linear>(normalized, Vector3R::Constant(0.5));
         const Vector3I integer_start = to_storage_index(integer.origin);
         const Vector3I half_start = to_storage_index(half.origin);
-        for (int axis = 0; axis < 3; ++axis)
+        for (int axis = 0; axis < 3; ++axis) {
             for (const Vector3I* start : {&integer_start, &half_start}) {
                 const int lower = (*start)[axis];
                 // Both nodes are read even when the weight of one is zero.
-                if (lower < 0 || lower >= domain.size()[axis] - 1)
+                if (lower < 0 || lower >= domain.size()[axis] - 1) {
                     invalid_setting("points", "has a probe outside the interpolation stencil");
+                }
             }
+        }
         points.push_back(point);
     }
     return points;
@@ -199,10 +227,12 @@ std::vector<std::unique_ptr<IDiagnosticOutput>> OutputFactory::create(const nloh
                                                                       const Field3d& fieldEn, const Field3d& fieldBn,
                                                                       const Field3d& fieldE_external,
                                                                       const Field3d& fieldBInit) {
-    if (!diag_config.is_object())
+    if (!diag_config.is_object()) {
         invalid_setting("diagnostics", "must be an object");
-    if (!diag_config.contains("outputs"))
+    }
+    if (!diag_config.contains("outputs")) {
         return {};
+    }
     if (!diag_config["outputs"].is_array()) {
         throw std::runtime_error(
             "OutputFactory: missing 'outputs' array in diagnostics config. "
@@ -218,13 +248,15 @@ std::vector<std::unique_ptr<IDiagnosticOutput>> OutputFactory::create_from_list(
     std::vector<std::unique_ptr<IDiagnosticOutput>> result;
 
     for (const auto& cfg : outputs) {
-        if (!cfg.is_object() || !cfg.contains("type") || !cfg["type"].is_string())
+        if (!cfg.is_object() || !cfg.contains("type") || !cfg["type"].is_string()) {
             invalid_setting("type", "must be specified as a string in every output object");
+        }
         const std::string type = cfg["type"].get<std::string>();
 
         if (type == "charge_continuity") {
-            if (system_config.value("Scheme", std::string()) != "ecsim_corr")
+            if (system_config.value("Scheme", std::string()) != "ecsim_corr") {
                 invalid_setting("charge_continuity", "requires the ECSIM-Corr trajectory current");
+            }
             result.push_back(
                 std::make_unique<ChargeContinuityOutput>(get_checked<double>(system_config, "Dt"), get_interval(cfg)));
         } else if (type == "energy_balance") {

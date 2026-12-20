@@ -33,10 +33,15 @@ nlohmann::json settings_corr() {
 
 void fill_constant(Field3d& field, const Vector3R& value) {
     const auto sizes = field.sizes();
-    for (int i = 0; i < sizes[0]; ++i)
-        for (int j = 0; j < sizes[1]; ++j)
-            for (int k = 0; k < sizes[2]; ++k)
-                for (int d = 0; d < 3; ++d) field(i, j, k, d) = value[d];
+    for (int i = 0; i < sizes[0]; ++i) {
+        for (int j = 0; j < sizes[1]; ++j) {
+            for (int k = 0; k < sizes[2]; ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    field(i, j, k, d) = value[d];
+                }
+            }
+        }
+    }
 }
 
 void test_constant_fields_with_zero_lmat2() {
@@ -66,15 +71,18 @@ void test_constant_fields_with_zero_lmat2() {
                                       simulation.fieldB, simulation.fieldJp);
 
     const auto sizes = simulation.fieldEp.sizes();
-    for (int i = 0; i < sizes[0]; ++i)
-        for (int j = 0; j < sizes[1]; ++j)
-            for (int k = 0; k < sizes[2]; ++k)
+    for (int i = 0; i < sizes[0]; ++i) {
+        for (int j = 0; j < sizes[1]; ++j) {
+            for (int k = 0; k < sizes[2]; ++k) {
                 for (int d = 0; d < 3; ++d) {
                     const double expected =
                         e_value[d] - 0.5 * simulation.dt_ * j_value[d] + 0.5 * simulation.dt_ * curl_b(i, j, k, d);
                     check::near(simulation.fieldEp(i, j, k, d), expected, 1e-11,
                                 "zero-Lmat2 predictor must give Ep = E + 0.5*dt*(curlB - J)");
                 }
+            }
+        }
+    }
 
     const Field3d rhs = simulation.fieldE - 0.5 * simulation.dt_ * simulation.fieldJp + 0.5 * simulation.dt_ * curl_b;
     const EcsimFieldSystem& system = simulation.field_system;
@@ -104,8 +112,9 @@ void test_synthetic_diagonal_lmat2() {
     // L keeps its fixed pattern: write alpha on the diagonal.
     const double alpha = 0.25;
     simulation.field_system.zero_response();
-    for (int row = 0; row < simulation.field_system.L.rows(); ++row)
+    for (int row = 0; row < simulation.field_system.L.rows(); ++row) {
         simulation.field_system.L.coeffRef(row, row) = alpha;
+    }
 
     Field3d curl_b(simulation.domain.size(), 3);
     curl_b = simulation.maxwell.curlB * simulation.fieldB;
@@ -115,9 +124,9 @@ void test_synthetic_diagonal_lmat2() {
                                       simulation.fieldB, simulation.fieldJp);
 
     const auto sizes = simulation.fieldEp.sizes();
-    for (int i = 0; i < sizes[0]; ++i)
-        for (int j = 0; j < sizes[1]; ++j)
-            for (int k = 0; k < sizes[2]; ++k)
+    for (int i = 0; i < sizes[0]; ++i) {
+        for (int j = 0; j < sizes[1]; ++j) {
+            for (int k = 0; k < sizes[2]; ++k) {
                 for (int d = 0; d < 3; ++d) {
                     const double expected =
                         (e_value[d] - 0.5 * simulation.dt_ * j_value[d] + 0.5 * simulation.dt_ * curl_b(i, j, k, d)) /
@@ -125,6 +134,9 @@ void test_synthetic_diagonal_lmat2() {
                     check::near(simulation.fieldEp(i, j, k, d), expected, 1e-11,
                                 "diagonal Lmat2 must scale the predictor by 1/(1+alpha)");
                 }
+            }
+        }
+    }
 
     const EcsimFieldSystem& system = simulation.field_system;
     const Field3d rhs =
@@ -153,8 +165,9 @@ void test_external_field_path() {
     // L keeps its fixed pattern: write alpha on the diagonal.
     const double alpha = 0.25;
     simulation.field_system.zero_response();
-    for (int row = 0; row < simulation.field_system.L.rows(); ++row)
+    for (int row = 0; row < simulation.field_system.L.rows(); ++row) {
         simulation.field_system.L.coeffRef(row, row) = alpha;
+    }
 
     Field3d curl_b(simulation.domain.size(), 3);
     curl_b = simulation.maxwell.curlB * simulation.fieldB;
@@ -166,9 +179,9 @@ void test_external_field_path() {
                                       simulation.fieldB, simulation.fieldJp);
 
     const auto sizes = simulation.fieldEp.sizes();
-    for (int i = 0; i < sizes[0]; ++i)
-        for (int j = 0; j < sizes[1]; ++j)
-            for (int k = 0; k < sizes[2]; ++k)
+    for (int i = 0; i < sizes[0]; ++i) {
+        for (int j = 0; j < sizes[1]; ++j) {
+            for (int k = 0; k < sizes[2]; ++k) {
                 for (int d = 0; d < 3; ++d) {
                     const double expected = (e_value[d] + 0.5 * simulation.dt_ * (curl_b(i, j, k, d) - j_value[d]) -
                                              alpha * e_external_value[d]) /
@@ -176,6 +189,9 @@ void test_external_field_path() {
                     check::near(simulation.fieldEp(i, j, k, d), expected, 1e-11,
                                 "external-field predictor must subtract Lmat2*E_external");
                 }
+            }
+        }
+    }
 
     const EcsimFieldSystem& system = simulation.field_system;
     const Field3d rhs = system.restrict(simulation.fieldE + 0.5 * simulation.dt_ * (curl_b - simulation.fieldJp)) -
@@ -210,15 +226,18 @@ void test_ecsim_corr_correct_e_constant_fields() {
                                                            simulation.fieldJe, simulation.dt_);
 
     const auto sizes = simulation.fieldEn.sizes();
-    for (int i = 0; i < sizes[0]; ++i)
-        for (int j = 0; j < sizes[1]; ++j)
-            for (int k = 0; k < sizes[2]; ++k)
+    for (int i = 0; i < sizes[0]; ++i) {
+        for (int j = 0; j < sizes[1]; ++j) {
+            for (int k = 0; k < sizes[2]; ++k) {
                 for (int d = 0; d < 3; ++d) {
                     const double expected = e_value[d] - simulation.dt_ * j_value[d];
                     check::near(
                         simulation.fieldEn(i, j, k, d), expected, 1e-11,
                         "Corr solve_electric_field_from_deposited_current must give En = E - dt*J for constant fields");
                 }
+            }
+        }
+    }
 
     const Field3d rhs = simulation.fieldE - simulation.dt_ * simulation.fieldJe;
     const EcsimFieldSystem& system = simulation.field_system;
