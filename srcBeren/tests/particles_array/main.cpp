@@ -126,34 +126,38 @@ bool run_multi_step_test(const nlohmann::json& config) {
         J_orig.setZero();
 
         auto t0 = Clock::now();
-        if (shape_type == ShapeType::Linear)
+        if (shape_type == ShapeType::Linear) {
             coupling::drift_and_deposit_current_reference<ShapeType::Linear>(ref_arr, dt, J_ref,
                                                                              bc_handler.path_policy());
-        else
+        } else {
             coupling::drift_and_deposit_current_reference<ShapeType::Quadratic>(ref_arr, dt, J_ref,
                                                                                 bc_handler.path_policy());
+        }
         timings.funcs["move_and_calc_current_ref"].add(elapsed(t0));
 
         t0 = Clock::now();
-        if (shape_type == ShapeType::Linear)
+        if (shape_type == ShapeType::Linear) {
             coupling::drift_and_deposit_current<ShapeType::Linear>(test_arr, dt, J_test, bc_handler.path_policy());
-        else
+        } else {
             coupling::drift_and_deposit_current<ShapeType::Quadratic>(test_arr, dt, J_test, bc_handler.path_policy());
+        }
         timings.funcs["move_and_calc_current"].add(elapsed(t0));
 
         t0 = Clock::now();
-        if (shape_type == ShapeType::Linear)
+        if (shape_type == ShapeType::Linear) {
             move_and_calc_current_original<ShapeType::Linear>(orig_arr, dt, J_orig, bc_handler.path_policy());
-        else
+        } else {
             move_and_calc_current_original<ShapeType::Quadratic>(orig_arr, dt, J_orig, bc_handler.path_policy());
+        }
         timings.funcs["move_and_calc_current_orig"].add(elapsed(t0));
 
         const double errJ = (J_ref - J_test).norm();
         const double normJ = J_ref.norm();
         const double rel_errJ = normJ > 0 ? errJ / normJ : errJ;
         std::cout << "  Step " << step << ": ||J_ref - J_test|| = " << errJ;
-        if (normJ > 0)
+        if (normJ > 0) {
             std::cout << " (rel: " << rel_errJ << ")";
+        }
         std::cout << std::endl;
 
         if (!std::isfinite(rel_errJ) || rel_errJ >= tolerance) {
@@ -164,8 +168,9 @@ bool run_multi_step_test(const nlohmann::json& config) {
         const double errJ_orig = (J_ref - J_orig).norm();
         const double rel_errJ_orig = normJ > 0 ? errJ_orig / normJ : errJ_orig;
         std::cout << "  Step " << step << ": ||J_ref - J_orig|| = " << errJ_orig;
-        if (normJ > 0)
+        if (normJ > 0) {
             std::cout << " (rel: " << rel_errJ_orig << ")";
+        }
         std::cout << std::endl;
 
         if (!std::isfinite(rel_errJ_orig) || rel_errJ_orig >= tolerance) {
@@ -212,25 +217,28 @@ bool run_multi_step_test(const nlohmann::json& config) {
     if (all_ok) {
         Field3d reference_density(domain.size(), 1), test_density(domain.size(), 1);
         auto t0 = Clock::now();
-        if (shape_type == ShapeType::Linear)
+        if (shape_type == ShapeType::Linear) {
             coupling::deposit_density_reference<ShapeType::Linear>(ref_arr, reference_density);
-        else
+        } else {
             coupling::deposit_density_reference<ShapeType::Quadratic>(ref_arr, reference_density);
+        }
         timings.funcs["density_on_grid_update_ref"].add(elapsed(t0));
 
         t0 = Clock::now();
-        if (shape_type == ShapeType::Linear)
+        if (shape_type == ShapeType::Linear) {
             coupling::deposit_density<ShapeType::Linear>(test_arr, test_density);
-        else
+        } else {
             coupling::deposit_density<ShapeType::Quadratic>(test_arr, test_density);
+        }
         timings.funcs["density_on_grid_update"].add(elapsed(t0));
 
         const double errDens = (reference_density - test_density).norm();
         const double normDens = reference_density.norm();
         const double rel_errDens = normDens > 0 ? errDens / normDens : errDens;
         std::cout << "  Density: ||ref - test|| = " << errDens;
-        if (normDens > 0)
+        if (normDens > 0) {
             std::cout << " (rel: " << rel_errDens << ")";
+        }
         std::cout << std::endl;
 
         if (!std::isfinite(rel_errDens) || rel_errDens >= tolerance) {

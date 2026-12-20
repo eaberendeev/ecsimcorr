@@ -20,8 +20,8 @@ void verify_plane(const std::string& filename, const Field3d& field, int axis, i
     const int second = axis == 2 ? 1 : 2;
     check::near(n1, field.sizes()[first], 0, "plane width");
     check::near(n2, field.sizes()[second], 0, "plane height");
-    for (int d = 0; d < 3; ++d)
-        for (int i = 0; i < n1; ++i)
+    for (int d = 0; d < 3; ++d) {
+        for (int i = 0; i < n1; ++i) {
             for (int j = 0; j < n2; ++j) {
                 float stored = 0;
                 file.read(reinterpret_cast<char*>(&stored), sizeof(float));
@@ -34,6 +34,8 @@ void verify_plane(const std::string& filename, const Field3d& field, int axis, i
                 check::near(actual, field(node.x(), node.y(), node.z(), d) + offset, 1e-6,
                             "arithmetic mean at plane node");
             }
+        }
+    }
     check::require(file.peek() == std::char_traits<char>::eof(), "extra data in averaged plane");
     file.close();
     std::filesystem::remove(filename);
@@ -43,10 +45,15 @@ void selected_planes_have_correct_mean_and_storage() {
     Domain domain;
     domain.init(Vector3I(4, 6, 8), Vector3R(0.5, 1, 2));
     Field3d field(domain.size(), 3), extra(domain.size(), 3);
-    for (int i = 0; i < field.sizes().x(); ++i)
-        for (int j = 0; j < field.sizes().y(); ++j)
-            for (int k = 0; k < field.sizes().z(); ++k)
-                for (int d = 0; d < 3; ++d) field(i, j, k, d) = 1000 * d + 100 * i + 10 * j + k;
+    for (int i = 0; i < field.sizes().x(); ++i) {
+        for (int j = 0; j < field.sizes().y(); ++j) {
+            for (int k = 0; k < field.sizes().z(); ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    field(i, j, k, d) = 1000 * d + 100 * i + 10 * j + k;
+                }
+            }
+        }
+    }
     extra.data().setConstant(2);
     AveragedField2D avg;
     avg.set_planes({0.5}, {2}, {6}, domain);   // Physical nodes 1, 2, 3, stored past the ghost layer.
@@ -77,10 +84,11 @@ void selected_planes_have_correct_mean_and_storage() {
     avg.add("E", field);
     ++avg.count;
     avg.write("E", "partial", 1);
-    for (int axis = 0; axis < 3; ++axis)
+    for (int axis = 0; axis < 3; ++axis) {
         verify_plane(
             std::string("partial_Plane") + "XYZ"[axis] + "_00" + std::to_string(axis + 1 + GHOST_CELLS) + "_avg0001",
             field, axis, axis + 1 + GHOST_CELLS, 0);
+    }
     avg.reset();
     check::near(avg.stored_values(), expected, 0, "storage is reused between windows");
 }
@@ -97,10 +105,15 @@ void unequal_axis_lists_and_parallel_slices_preserve_samples() {
     const SliceIndices empty = slice_indices({}, {3}, {}, domain);
     check::require(empty[0].empty() && empty[2].empty(), "empty axes gained slice coordinates");
     Field3d field(domain.size(), 3), extra(domain.size(), 3);
-    for (int i = 0; i < field.sizes().x(); ++i)
-        for (int j = 0; j < field.sizes().y(); ++j)
-            for (int k = 0; k < field.sizes().z(); ++k)
-                for (int d = 0; d < 3; ++d) field(i, j, k, d) = 10000 * d + 100 * i + 3 * j + k;
+    for (int i = 0; i < field.sizes().x(); ++i) {
+        for (int j = 0; j < field.sizes().y(); ++j) {
+            for (int k = 0; k < field.sizes().z(); ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    field(i, j, k, d) = 10000 * d + 100 * i + 3 * j + k;
+                }
+            }
+        }
+    }
     extra.data().setConstant(2);
     const int original_threads = omp_get_max_threads();
     for (int threads : {1, 2, 4}) {
@@ -111,15 +124,18 @@ void unequal_axis_lists_and_parallel_slices_preserve_samples() {
         add_field_to_slices(slices, field);
         for (const FieldSlice& plane : slices) {
             const Vector3I sizes = plane.values.sizes();
-            for (int i = 0; i < sizes.x(); ++i)
-                for (int j = 0; j < sizes.y(); ++j)
+            for (int i = 0; i < sizes.x(); ++i) {
+                for (int j = 0; j < sizes.y(); ++j) {
                     for (int k = 0; k < sizes.z(); ++k) {
                         Vector3I node(i, j, k);
                         node[plane.axis] = plane.position;
-                        for (int d = 0; d < 3; ++d)
+                        for (int d = 0; d < 3; ++d) {
                             check::near(plane.values(i, j, k, d), 2 * field(node.x(), node.y(), node.z(), d) + 2, 0,
                                         "parallel slice changed a sample or lost an accumulation");
+                        }
                     }
+                }
+            }
         }
     }
     omp_set_num_threads(original_threads);

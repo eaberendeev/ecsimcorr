@@ -168,10 +168,14 @@ static inline void fill(Eigen::VectorX<T>& a, T value) {
     RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
     if (useOmp(size)) {
 #pragma omp parallel for schedule(static)
-        for (int i = 0; i < size; ++i) a[i] = value;
+        for (int i = 0; i < size; ++i) {
+            a[i] = value;
+        }
     } else {
 #pragma omp simd
-        for (int i = 0; i < size; ++i) a[i] = value;
+        for (int i = 0; i < size; ++i) {
+            a[i] = value;
+        }
     }
 }
 
@@ -182,10 +186,14 @@ static inline void scale(Eigen::VectorX<T>& a, T coeff) {
     RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
     if (useOmp(size)) {
 #pragma omp parallel for simd schedule(static)
-        for (int i = 0; i < size; ++i) a[i] *= coeff;
+        for (int i = 0; i < size; ++i) {
+            a[i] *= coeff;
+        }
     } else {
 #pragma omp simd
-        for (int i = 0; i < size; ++i) a[i] *= coeff;
+        for (int i = 0; i < size; ++i) {
+            a[i] *= coeff;
+        }
     }
 }
 
@@ -245,10 +253,14 @@ static inline void sum(const T alpha, const Eigen::VectorX<T>& x, const T beta, 
     if (alpha == T{1} && beta == T{1}) {
         if (useOmp(size)) {
 #pragma omp parallel for simd schedule(static)
-            for (int i = 0; i < size; ++i) z[i] = x[i] + y[i];
+            for (int i = 0; i < size; ++i) {
+                z[i] = x[i] + y[i];
+            }
         } else {
 #pragma omp simd
-            for (int i = 0; i < size; ++i) z[i] = x[i] + y[i];
+            for (int i = 0; i < size; ++i) {
+                z[i] = x[i] + y[i];
+            }
         }
     } else {
         const inner_t alpha2 = static_cast<inner_t>(alpha);
@@ -280,10 +292,14 @@ static inline void copy(const Eigen::VectorX<T1>& x, Eigen::VectorX<T2>& y) {
 
     if (useOmp(size)) {
 #pragma omp parallel for schedule(static)
-        for (int i = 0; i < size; ++i) y[i] = static_cast<T2>(x[i]);
+        for (int i = 0; i < size; ++i) {
+            y[i] = static_cast<T2>(x[i]);
+        }
     } else {
 #pragma omp simd
-        for (int i = 0; i < size; ++i) y[i] = static_cast<T2>(x[i]);
+        for (int i = 0; i < size; ++i) {
+            y[i] = static_cast<T2>(x[i]);
+        }
     }
 }
 
@@ -296,10 +312,14 @@ static inline void cwise_mul(Eigen::VectorX<T>& a, const Eigen::VectorX<T>& b) {
 
     if (useOmp(size)) {
 #pragma omp parallel for simd schedule(static)
-        for (int i = 0; i < size; ++i) a[i] *= b[i];
+        for (int i = 0; i < size; ++i) {
+            a[i] *= b[i];
+        }
     } else {
 #pragma omp simd
-        for (int i = 0; i < size; ++i) a[i] *= b[i];
+        for (int i = 0; i < size; ++i) {
+            a[i] *= b[i];
+        }
     }
 }
 
@@ -312,10 +332,14 @@ static inline void cwise_mul(const Eigen::VectorX<T>& a, const Eigen::VectorX<T>
 
     if (useOmp(size)) {
 #pragma omp parallel for simd schedule(static)
-        for (int i = 0; i < size; ++i) c[i] = a[i] * b[i];
+        for (int i = 0; i < size; ++i) {
+            c[i] = a[i] * b[i];
+        }
     } else {
 #pragma omp simd
-        for (int i = 0; i < size; ++i) c[i] = a[i] * b[i];
+        for (int i = 0; i < size; ++i) {
+            c[i] = a[i] * b[i];
+        }
     }
 }
 
@@ -328,13 +352,15 @@ static inline bool allFinite(const Eigen::VectorX<T>& x) {
     if (useOmp(size)) {
 #pragma omp parallel for reduction(& : finite)
         for (int i = 0; i < size; ++i) {
-            if (!std::isfinite(x[i]))
+            if (!std::isfinite(x[i])) {
                 finite = 0;
+            }
         }
     } else {
         for (int i = 0; i < size; ++i) {
-            if (!std::isfinite(x[i]))
+            if (!std::isfinite(x[i])) {
                 finite = 0;
+            }
         }
     }
     return finite != 0;

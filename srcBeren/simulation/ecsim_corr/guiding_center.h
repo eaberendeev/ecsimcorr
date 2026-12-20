@@ -47,19 +47,22 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
            const Sample& sample, const Orbit* initial_guess = nullptr, const Vector3R* displacement_scale = nullptr) {
     const auto evaluate = [&](const Orbit& state) -> Orbit {
         Fields f;
-        if constexpr (std::is_invocable_v<Sample, const Vector3R&, const Vector3R&>)
+        if constexpr (std::is_invocable_v<Sample, const Vector3R&, const Vector3R&>) {
             f = sample(start, state.displacement);
-        else
+        } else {
             f = sample(start + 0.5 * state.displacement);
+        }
         const double strength = f.magnetic.norm();
-        if (!(strength > 0) || !std::isfinite(strength))
+        if (!(strength > 0) || !std::isfinite(strength)) {
             throw std::runtime_error("DriftKinetic requires a nonzero guide field");
+        }
         const Vector3R b = f.magnetic / strength;
         const double u = 0.5 * (parallel + state.parallel);
         const Vector3R effective = f.magnetic + (mass * u / charge) * f.curl_direction;
         const double denominator = b.dot(effective);
-        if (!(denominator > 1e-8 * strength))
+        if (!(denominator > 1e-8 * strength)) {
             throw std::runtime_error("DriftKinetic singular parallel effective field");
+        }
         const Vector3R force = charge * f.electric - mu * f.grad_strength;
         const Vector3R velocity = (u * effective + force.cross(b) / charge) / denominator;
         return {dt * velocity, parallel + dt * force.dot(effective) / (mass * denominator)};
@@ -72,8 +75,9 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
     Orbit guess = initial_guess ? *initial_guess : Orbit{{}, parallel};
     for (int iteration = 0; iteration < 20; ++iteration) {
         const Orbit next = evaluate(guess);
-        if (converged(guess, next))
+        if (converged(guess, next)) {
             return next;
+        }
         guess = next;
     }
 
@@ -103,8 +107,9 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
     };
     Orbit mapped = guess;
     Eigen::Vector4d residual = residual_of(guess, mapped);
-    if (converged(guess, mapped))
+    if (converged(guess, mapped)) {
         return mapped;
+    }
     for (int iteration = 0; iteration < 16; ++iteration) {
         Eigen::Matrix4d jacobian;
         for (int col = 0; col < 4; ++col) {
@@ -112,17 +117,19 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
             const double scale = col < 3 ? len_scale[col] : vel_scale;
             const double eps = 1e-7 * std::max(scale, std::abs(base));
             Orbit perturbed = guess;
-            if (col < 3)
+            if (col < 3) {
                 perturbed.displacement[col] += eps;
-            else
+            } else {
                 perturbed.parallel += eps;
+            }
             Orbit perturbed_mapped;
             const Eigen::Vector4d shifted = residual_of(perturbed, perturbed_mapped);
             jacobian.col(col) = (shifted - residual) / eps;
         }
         const Eigen::Vector4d step = jacobian.partialPivLu().solve(-residual);
-        if (!step.allFinite())
+        if (!step.allFinite()) {
             break;
+        }
         const double current_merit = merit(residual);
         double alpha = 1.0;
         bool accepted = false;
@@ -140,8 +147,9 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
             }
             Orbit candidate_mapped;
             const Eigen::Vector4d candidate_residual = residual_of(candidate, candidate_mapped);
-            if (converged(candidate, candidate_mapped))
+            if (converged(candidate, candidate_mapped)) {
                 return candidate_mapped;
+            }
             if (merit(candidate_residual) < current_merit) {
                 guess = candidate;
                 mapped = candidate_mapped;
@@ -151,8 +159,9 @@ Orbit push(const Vector3R& start, double parallel, double mu, double charge, dou
             }
             alpha *= 0.5;
         }
-        if (!accepted)
+        if (!accepted) {
             break;
+        }
     }
     std::ostringstream message;
     message << "DriftKinetic midpoint did not converge, reduce Dt (|res|=" << residual.norm() << " dr=["

@@ -23,8 +23,9 @@ class BlockJacobi {
     // Uniform 3x3 block layout: three consecutive components per spatial node.
     void compute(const Operator& mat) {
         RECORD_TIMER;
-        if (mat.rows() != mat.cols() || mat.rows() % 3 != 0)
+        if (mat.rows() != mat.cols() || mat.rows() % 3 != 0) {
             throw std::invalid_argument("block-Jacobi requires a square matrix with three components per node");
+        }
         rows_ = static_cast<int>(mat.rows());
         uniform_3x3_ = true;
         block_offsets_.clear();
@@ -36,8 +37,9 @@ class BlockJacobi {
             Eigen::Matrix3d block = Eigen::Matrix3d::Zero();
             for (int c1 = 0; c1 < 3; ++c1) {
                 for (Operator::InnerIterator it(mat, 3 * b + c1); it; ++it) {
-                    if (it.col() / 3 == b)
+                    if (it.col() / 3 == b) {
                         block(c1, it.col() % 3) = it.value();
+                    }
                 }
             }
             inverse_[static_cast<size_t>(b)] = invert_3x3(block);
@@ -48,8 +50,9 @@ class BlockJacobi {
     // Consecutive unknowns sharing a spatial node form one 1x1, 2x2, or 3x3 block.
     void compute(const Operator& mat, const std::vector<int>& storage_index) {
         RECORD_TIMER;
-        if (mat.rows() != mat.cols() || static_cast<int>(storage_index.size()) != mat.rows())
+        if (mat.rows() != mat.cols() || static_cast<int>(storage_index.size()) != mat.rows()) {
             throw std::invalid_argument("block-Jacobi requires square matrix matching storage_index");
+        }
         rows_ = static_cast<int>(mat.rows());
         block_offsets_.clear();
         block_offsets_.reserve(static_cast<size_t>(rows_ / 3 + 2));
@@ -59,9 +62,12 @@ class BlockJacobi {
         while (u < rows_) {
             const int node = storage_index[static_cast<size_t>(u)] / 3;
             int end = u + 1;
-            while (end < rows_ && end - u < 3 && storage_index[static_cast<size_t>(end)] / 3 == node) ++end;
-            if (end - u != 3)
+            while (end < rows_ && end - u < 3 && storage_index[static_cast<size_t>(end)] / 3 == node) {
+                ++end;
+            }
+            if (end - u != 3) {
                 all_three = false;
+            }
             block_offsets_.push_back(end);
             u = end;
         }
@@ -94,8 +100,9 @@ class BlockJacobi {
                 for (int r = 0; r < 2; ++r) {
                     for (Operator::InnerIterator it(mat, r0 + r); it; ++it) {
                         const int c = it.col() - r0;
-                        if (c >= 0 && c < 2)
+                        if (c >= 0 && c < 2) {
                             block(r, c) = it.value();
+                        }
                     }
                 }
                 inv.topLeftCorner<2, 2>() = invert_2x2(block);
@@ -104,8 +111,9 @@ class BlockJacobi {
                 for (int r = 0; r < 3; ++r) {
                     for (Operator::InnerIterator it(mat, r0 + r); it; ++it) {
                         const int c = it.col() - r0;
-                        if (c >= 0 && c < 3)
+                        if (c >= 0 && c < 3) {
                             block(r, c) = it.value();
+                        }
                     }
                 }
                 inv = invert_3x3(block);
@@ -115,8 +123,9 @@ class BlockJacobi {
     }
 
     void apply(const Vector& b, Vector& x) const {
-        if (b.rows() != rows_)
+        if (b.rows() != rows_) {
             throw std::invalid_argument("block-Jacobi rhs size mismatch");
+        }
         RECORD_TIMER_PARAMS(static_cast<int64_t>(b.rows()) * (2 + 3) * sizeof(double), timer::MeasureUnit::byte);
         x.resize(b.rows());
         const int blocks = static_cast<int>(inverse_.size());
@@ -157,24 +166,28 @@ class BlockJacobi {
    private:
     static Eigen::Matrix2d invert_2x2(const Eigen::Matrix2d& block) {
         Eigen::FullPivLU<Eigen::Matrix2d> lu(block);
-        if (lu.isInvertible())
+        if (lu.isInvertible()) {
             return lu.inverse();
+        }
         Eigen::Matrix2d fallback = Eigen::Matrix2d::Zero();
         for (int i = 0; i < 2; ++i) {
-            if (block(i, i) != 0.0)
+            if (block(i, i) != 0.0) {
                 fallback(i, i) = 1.0 / block(i, i);
+            }
         }
         return fallback;
     }
 
     static Eigen::Matrix3d invert_3x3(const Eigen::Matrix3d& block) {
         Eigen::FullPivLU<Eigen::Matrix3d> lu(block);
-        if (lu.isInvertible())
+        if (lu.isInvertible()) {
             return lu.inverse();
+        }
         Eigen::Matrix3d fallback = Eigen::Matrix3d::Zero();
         for (int i = 0; i < 3; ++i) {
-            if (block(i, i) != 0.0)
+            if (block(i, i) != 0.0) {
                 fallback(i, i) = 1.0 / block(i, i);
+            }
         }
         return fallback;
     }
@@ -193,8 +206,9 @@ class DiagonalPreconditioner {
 
     void compute(const Operator& mat) {
         RECORD_TIMER;
-        if (mat.rows() != mat.cols())
+        if (mat.rows() != mat.cols()) {
             throw std::invalid_argument("diagonal preconditioner requires a square matrix");
+        }
         const int rows = static_cast<int>(mat.rows());
         inv_diag_.resize(rows);
 #pragma omp parallel for schedule(static) if (blas::useOmp(rows))
@@ -211,8 +225,9 @@ class DiagonalPreconditioner {
     }
 
     void apply(const Vector& b, Vector& x) const {
-        if (b.rows() != inv_diag_.rows())
+        if (b.rows() != inv_diag_.rows()) {
             throw std::invalid_argument("diagonal preconditioner rhs size mismatch");
+        }
         x.resize(b.rows());
         blas::cwise_mul(inv_diag_, b, x);
     }

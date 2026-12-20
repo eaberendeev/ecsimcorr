@@ -48,8 +48,9 @@ void mixed_precision_refines_to_double_accuracy() {
             check::require(std::isfinite(residual) && residual / rhs.norm() <= 1e-9,
                            "mixed solve failed the independent residual criterion");
             check::near(reported_residual, residual, 1e-12 * rhs.norm(), "mixed solve reported an incorrect residual");
-            if (!float_singular)
+            if (!float_singular) {
                 check::near((actual - expected).norm(), 0, 1e-8, "diagonal system has a known solution");
+            }
         }
     }
 }
@@ -67,10 +68,12 @@ void solve_known_system(KnownSystem problem) {
     std::vector<Eigen::Triplet<double>> entries;
     for (int row = 0; row < size; ++row) {
         entries.emplace_back(row, row, identity ? 1 : 4 + row);
-        if (coupled && row + 1 < size)
+        if (coupled && row + 1 < size) {
             entries.emplace_back(row, row + 1, -0.3);
-        if (coupled && row > 0)
+        }
+        if (coupled && row > 0) {
             entries.emplace_back(row, row - 1, 0.2);
+        }
     }
     matrix.setFromTriplets(entries.begin(), entries.end());
     Field3d expected(Vector3I(2, 1, 1), 3), rhs(expected.sizes(), 3), guess(expected.sizes(), 3), diagonal(size);
@@ -91,10 +94,12 @@ void solve_known_system(KnownSystem problem) {
     check::require(solver.info(), "well-conditioned system reported failure");
     check::require(std::isfinite(residual) && residual < 1e-9, "solver returned an incorrect or non-finite solution");
     check::near(solver.error(), residual / rhs.norm(), 1e-10, "reported residual differs from actual");
-    if (exact_guess)
+    if (exact_guess) {
         check::require(solver.iterations() == 0, "exact initial guess should require no iterations");
-    if (identity)
+    }
+    if (identity) {
         check::require(solver.iterations() <= 2, "identity should converge in one alpha step per precision stage");
+    }
 
     rhs.setZero();
     const auto zero = solver.solveWithGuess(rhs, expected);
@@ -184,7 +189,9 @@ void gmres_and_block_jacobi_solve_skew_and_boundary_systems() {
     hall_matrix.makeCompressed();
 
     Eigen::VectorXd expected(n);
-    for (int i = 0; i < n; ++i) expected[i] = std::sin(0.3 * i + 0.2);
+    for (int i = 0; i < n; ++i) {
+        expected[i] = std::sin(0.3 * i + 0.2);
+    }
     const Eigen::VectorXd rhs = hall_matrix * expected;
 
     solvers::BlockJacobi precond;
@@ -218,7 +225,9 @@ void gmres_and_block_jacobi_solve_skew_and_boundary_systems() {
     };
     const int m = static_cast<int>(storage_index.size());
     std::vector<Eigen::Triplet<double>> mixed_entries;
-    for (int i = 0; i < m; ++i) mixed_entries.emplace_back(i, i, 2.0 + 0.5 * i);
+    for (int i = 0; i < m; ++i) {
+        mixed_entries.emplace_back(i, i, 2.0 + 0.5 * i);
+    }
     // Skew couplings inside the 2x2 and 3x3 blocks and weak coupling between nodes.
     mixed_entries.emplace_back(1, 2, -15.0);
     mixed_entries.emplace_back(2, 1, 15.0);
@@ -228,13 +237,17 @@ void gmres_and_block_jacobi_solve_skew_and_boundary_systems() {
     mixed_entries.emplace_back(5, 4, -3.0);
     mixed_entries.emplace_back(7, 8, -8.0);
     mixed_entries.emplace_back(8, 7, 8.0);
-    for (int i = 0; i + 1 < m; ++i) mixed_entries.emplace_back(i, i + 1, -0.15);
+    for (int i = 0; i + 1 < m; ++i) {
+        mixed_entries.emplace_back(i, i + 1, -0.15);
+    }
     Operator mixed(m, m);
     mixed.setFromTriplets(mixed_entries.begin(), mixed_entries.end());
     mixed.makeCompressed();
 
     Eigen::VectorXd mixed_expected(m);
-    for (int i = 0; i < m; ++i) mixed_expected[i] = 0.4 * (i + 1) - 1.3;
+    for (int i = 0; i < m; ++i) {
+        mixed_expected[i] = 0.4 * (i + 1) - 1.3;
+    }
     const Eigen::VectorXd mixed_rhs = mixed * mixed_expected;
 
     precond.compute(mixed, storage_index);

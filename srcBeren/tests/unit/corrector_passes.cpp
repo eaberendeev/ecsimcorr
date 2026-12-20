@@ -84,27 +84,38 @@ Vector3R field_mismatch_after_run(int corrector_passes, bool quadratic_predictor
         const double kinetic = values.values.at("Electrons") + values.values.at("Ions");
         check::require(kinetic > 0, "the plasma must carry kinetic energy");
         // The work at the walls is balanced separately (wall trajectory work).
-        if (er0_mode.empty())
+        if (er0_mode.empty()) {
             check::near(values.values.at("energyConserve") / kinetic, 0, 1e-12, "energy balance of the corrected step");
+        }
         check::require(values.charge_continuity.has_value(), "continuity was requested on every step");
         check::near(values.charge_continuity->linf, 0, 1e-12, "charge continuity of the corrected step");
-        for (const ElectricDirichletEntry& entry : corr.bc_handler.electric_dirichlet(corr.domain))
+        for (const ElectricDirichletEntry& entry : corr.bc_handler.electric_dirichlet(corr.domain)) {
             check::near(corr.fieldEp[entry.row], entry.value, 0, "the predicted field keeps the er0 Dirichlet values");
+        }
     }
     const Field3d mismatch = 0.5 * (corr.fieldE + corr.fieldEn) - corr.fieldEp;
     Vector3R norms(0, 0, 0);
     const Vector3I size = mismatch.sizes();
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
-            for (int k = 0; k < size.z(); ++k)
-                for (int d = 0; d < 3; ++d) norms[d] += mismatch(i, j, k, d) * mismatch(i, j, k, d);
-    for (int d = 0; d < 3; ++d) norms[d] = std::sqrt(norms[d]);
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
+            for (int k = 0; k < size.z(); ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    norms[d] += mismatch(i, j, k, d) * mismatch(i, j, k, d);
+                }
+            }
+        }
+    }
+    for (int d = 0; d < 3; ++d) {
+        norms[d] = std::sqrt(norms[d]);
+    }
     return norms;
 }
 
 void passes_shrink_field_mismatch() {
     std::array<double, 3> mismatch;
-    for (int passes = 0; passes < 3; ++passes) mismatch[passes] = field_mismatch_after_run(passes).norm();
+    for (int passes = 0; passes < 3; ++passes) {
+        mismatch[passes] = field_mismatch_after_run(passes).norm();
+    }
     check::require(mismatch[0] > 1e-8, "the single-pass scheme must leave a predicted-field mismatch to remove");
     check::require(mismatch[1] < 0.3 * mismatch[0], "the first corrector pass must shrink the field mismatch");
     check::require(mismatch[2] < 0.3 * mismatch[1], "the second corrector pass must shrink the field mismatch");
@@ -124,9 +135,10 @@ void quadratic_predictor_at_walls() {
     for (const std::string mode : {"solv", "overwrite"}) {
         const Vector3R linear = field_mismatch_after_run(0, false, mode);
         const Vector3R quadratic = field_mismatch_after_run(0, true, mode);
-        for (int d = 0; d < 2; ++d)
+        for (int d = 0; d < 2; ++d) {
             check::require(quadratic[d] < 0.5 * linear[d],
                            "er0 " + mode + ": the quadratic point predictor must shrink the mismatch along the walls");
+        }
     }
 }
 
@@ -142,18 +154,22 @@ void tiled_trial_current_matches_particle_deposit() {
         std::uniform_real_distribution<double> unit(0.0, 1.0);
         std::normal_distribution<double> normal(0.0, 0.2);
         const Vector3R size = domain.cell_size();
-        for (int p = 0; p < 6 * cells.x() * cells.y() * cells.z(); ++p)
+        for (int p = 0; p < 6 * cells.x() * cells.y() * cells.z(); ++p) {
             sp.add_particle(Particle(Vector3R(cells.x() * size.x() * unit(rng), cells.y() * size.y() * unit(rng),
                                               cells.z() * size.z() * unit(rng)),
                                      Vector3R(normal(rng), normal(rng), normal(rng))));
+        }
         Field3d electric(domain.size(), 3), magnetic(domain.size(), 3);
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
-                for (int k = 0; k < domain.size().z(); ++k)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
+                for (int k = 0; k < domain.size().z(); ++k) {
                     for (int d = 0; d < 3; ++d) {
                         electric(i, j, k, d) = normal(rng);
                         magnetic(i, j, k, d) = normal(rng);
                     }
+                }
+            }
+        }
         const double dt = 1.2;
         Field3d tiled(domain.size(), 3), expected(domain.size(), 3);
         tiled.setZero();
@@ -161,7 +177,7 @@ void tiled_trial_current_matches_particle_deposit() {
         deposit_trial_point_current<ShapeType::Quadratic>(sp, electric, magnetic, dt, tiled);
 
         const double qm = sp.charge() / sp.mass();
-        for (int cell = 0; cell < sp.cells().capacity(); ++cell)
+        for (int cell = 0; cell < sp.cells().capacity(); ++cell) {
             for (const Particle& particle : sp.cells()(cell)) {
                 const Vector3R coord = domain.to_cell_coordinates(particle.coord);
                 const Vector3I point = checked_floor_index(coord);
@@ -178,6 +194,7 @@ void tiled_trial_current_matches_particle_deposit() {
                     shape, sh, 0.5 * sp.charge() * sp.mpw() * (particle.velocity + trial.velocity), buffer);
                 flush_current_buffer(expected, buffer, to_storage_index(shape.origin));
             }
+        }
         check::require(
             (tiled.data() - expected.data()).cwiseAbs().maxCoeff() <= 1e-13 * expected.data().cwiseAbs().maxCoeff(),
             "tiled trial current equals the particle-by-particle deposit");
@@ -265,8 +282,9 @@ void periodic_drift() {
     corr.init();
     // Equal opposite charges cancel the grid source. The guiding centers
     // cross the long periodic axis without sampling their Larmor orbits.
-    for (const Species::value_type& entry : corr.species)
+    for (const Species::value_type& entry : corr.species) {
         entry.second->add_particle(Particle({79.99, 3, 19.99}, {0.1, 0.2, 0.1}));
+    }
     for (int step = 1; step <= 64; ++step) {
         corr.prepare_step(step);
         corr.make_step(step);
@@ -274,9 +292,11 @@ void periodic_drift() {
         for (const Species::value_type& entry : corr.species) {
             const ParticlesArray& sp = *entry.second;
             check::equal(sp.get_total_num_of_particles(), int64_t(1), "periodic marker count");
-            for (int cell = 0; cell < sp.size(); ++cell)
-                for (const Particle& p : sp(cell))
+            for (int cell = 0; cell < sp.size(); ++cell) {
+                for (const Particle& p : sp(cell)) {
                     check::vector(p.coord, expected, 1e-11, "periodic E cross B displacement");
+                }
+            }
         }
     }
 }
@@ -308,8 +328,9 @@ void grid_mirror() {
     std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
     SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
     corr.init();
-    for (const Species::value_type& entry : corr.species)
+    for (const Species::value_type& entry : corr.species) {
         entry.second->add_particle(Particle({4, 3, 0}, {0.2, 0, 0.05}));
+    }
     const ParticlesArray& sp = *corr.species.at("Minus");
     const double k = std::acos(-1.) / 4;
     const double mu = 0.2 * 0.2 / (2 * 80);
@@ -360,7 +381,7 @@ void drift_balance(bool nonuniform) {
     // Independent scalar quadratic (S2) interpolation of Bz on x-shifted Yee faces.
     const auto perpendicular = [&](bool moment) {
         double sum = 0;
-        for (int cell = 0; cell < electrons.size(); ++cell)
+        for (int cell = 0; cell < electrons.size(); ++cell) {
             for (const Particle& p : electrons(cell)) {
                 const double u = p.coord.x() / 10 - 0.5;
                 const int center = static_cast<int>(std::floor(u + 0.5));
@@ -375,6 +396,7 @@ void drift_balance(bool nonuniform) {
                 sum += 0.5 * (p.velocity.x() * p.velocity.x() + p.velocity.y() * p.velocity.y()) /
                        (moment ? strength : 1.);
             }
+        }
         return sum;
     };
     const double initial = perpendicular(true);
@@ -403,9 +425,11 @@ void drift_balance(bool nonuniform) {
 
 const Particle& single_marker(const ParticlesArray& sp) {
     check::equal(sp.get_total_num_of_particles(), int64_t(1), "one marker");
-    for (int cell = 0; cell < sp.size(); ++cell)
-        if (!sp(cell).empty())
+    for (int cell = 0; cell < sp.size(); ++cell) {
+        if (!sp(cell).empty()) {
             return sp(cell).front();
+        }
+    }
     throw std::runtime_error("marker lost");
 }
 
@@ -528,7 +552,9 @@ void measure_bounce(int cells, double dt) {
 }
 
 void hybrid_bounce() {
-    for (double dt : {4., 2., 1., 0.5, 0.25}) measure_bounce(32, dt);
+    for (double dt : {4., 2., 1., 0.5, 0.25}) {
+        measure_bounce(32, dt);
+    }
 }
 
 // At rest in a uniform guide the frozen matrix is the derivative of
@@ -564,7 +590,9 @@ void hybrid_response() {
         corr_drift::Paths& path = paths["Reduced"];
         corr_drift::assemble_response(system, corr.species, paths, domain, guide, dt);
         Field3d probe(system.unknowns());
-        for (int i = 0; i < system.unknowns(); ++i) probe[i] = std::sin(1.7 * i) + 0.4 * std::cos(2.8 * i);
+        for (int i = 0; i < system.unknowns(); ++i) {
+            probe[i] = std::sin(1.7 * i) + 0.4 * std::cos(2.8 * i);
+        }
         const auto current = [&](double scale) {
             Field3d field(domain.size(), 3);
             system.prolong(probe, field);
@@ -630,16 +658,20 @@ void hybrid_step() {
                     w[a][2] = 0.5 * (0.5 + d) * (0.5 + d);
                     for (int m = 0; m < 3; ++m) {
                         int wrapped = (center - 1 + m) % n[a];
-                        if (wrapped < 0)
+                        if (wrapped < 0) {
                             wrapped += n[a];
+                        }
                         idx[a][m] = wrapped + GHOST_CELLS;
                     }
                 }
                 double sum = 0;
-                for (int i = 0; i < 3; ++i)
-                    for (int j = 0; j < 3; ++j)
-                        for (int k = 0; k < 3; ++k)
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        for (int k = 0; k < 3; ++k) {
                             sum += w[0][i] * w[1][j] * w[2][k] * field(idx[0][i], idx[1][j], idx[2][k], c);
+                        }
+                    }
+                }
                 result[c] = sum;
             }
             return result;
@@ -656,8 +688,9 @@ void hybrid_step() {
         std::cout << "hybrid energy " << error << " continuity " << values.charge_continuity->linf << "\n";
         check::near(error, 0, 1e-12, "hybrid energy");
         check::near(values.charge_continuity->linf, 0, 1e-12, "hybrid continuity");
-        if (step != 1)
+        if (step != 1) {
             continue;
+        }
         // A dilute ion rotates by the Boris angle up to O(dt E / m).
         // Bound its displacement error using the maximum predicted field.
         const double t = 50. / 1836;
@@ -686,7 +719,9 @@ void hybrid_step() {
             exact_betatron_dir(sample_b_s2(corr.fieldBInit, p.coord), sample_b_s2(trial_bend, p.coord));
         const auto s2_periodic = [](double u, int index, int period) {
             double total = 0;
-            for (int shift = -1; shift <= 1; ++shift) total += Shape2(u - (index + shift * period));
+            for (int shift = -1; shift <= 1; ++shift) {
+                total += Shape2(u - (index + shift * period));
+            }
             return total;
         };
         const auto moment_at = [&](int i, int j, int k, int c) {
@@ -703,8 +738,8 @@ void hybrid_step() {
         };
         double magnetic_work = 0;
         double field_work = 0;
-        for (int i = 0; i < 8; ++i)
-            for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 8; ++i) {
+            for (int j = 0; j < 2; ++j) {
                 for (int k = 0; k < 2; ++k) {
                     const int x = i + GHOST_CELLS;
                     const int y = j + GHOST_CELLS;
@@ -729,6 +764,8 @@ void hybrid_step() {
                         field_work += curl(x, y, z, d) * corr.fieldEn(x, y, z, d);
                     }
                 }
+            }
+        }
         check::require(std::abs(magnetic_work) > 1e-14, "nonzero magnetization work");
         check::near(field_work, magnetic_work, 1e-15, "dt E_mid curl M = -M delta B");
     }
@@ -777,8 +814,8 @@ void discrete_gradient_and_betatron() {
     // Construct a genuinely 3D, non-uniform magnetic field and a large Faraday
     // rotation dB = -dt curl_E E_mid with |dB_perp| ~ 0.3 |B|.
     const double two_pi = 2.0 * std::acos(-1.0);
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
             for (int k = 0; k < size.z(); ++k) {
                 const double x = (i - GHOST_CELLS) * two_pi / 6.0;
                 const double y = (j - GHOST_CELLS) * two_pi / 6.0;
@@ -790,6 +827,8 @@ void discrete_gradient_and_betatron() {
                 e_mid(i, j, k, 1) = -0.15 * std::cos(x + z);
                 e_mid(i, j, k, 2) = 0.12 * std::sin(x - y);
             }
+        }
+    }
     const double dt = 2.0;
     const Field3d delta_b = -dt * (corr.maxwell.curlE * e_mid);
     b_end = b_start + delta_b;
@@ -838,13 +877,15 @@ void discrete_gradient_and_betatron() {
     electrons.add_particle(Particle(start, 0.2 * b_at));
     corr_drift::Paths paths;
     paths.first.assign(electrons.size() + 1, 0);
-    for (int c = 0; c < electrons.size(); ++c) paths.first[c + 1] = paths.first[c] + electrons(c).size();
+    for (int c = 0; c < electrons.size(); ++c) {
+        paths.first[c + 1] = paths.first[c] + electrons(c).size();
+    }
     paths.endpoints = {{start, 0.3, 0.05}, {start, 0.2, 0.0}};
     const double b_strength = guide.magnetic(start).norm();
     const double delta_k = 0.05 * b_strength - 0.5 * 1e-28;
     corr_drift::finish_paths(electrons, paths, guide, delta_k);
     int seen = 0;
-    for (int c = 0; c < electrons.size(); ++c)
+    for (int c = 0; c < electrons.size(); ++c) {
         for (const Particle& p : electrons(c)) {
             if (seen == 0) {
                 check::near(p.velocity.dot(b_at), 0.3, 1e-13, "near-aligned finish_paths preserves parallel speed");
@@ -857,6 +898,7 @@ void discrete_gradient_and_betatron() {
             }
             ++seen;
         }
+    }
     check::equal(seen, 2, "two finish_paths markers");
 }
 
@@ -876,8 +918,9 @@ void mirror_second_reflection() {
     std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
     SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
     corr.init();
-    for (const Species::value_type& entry : corr.species)
+    for (const Species::value_type& entry : corr.species) {
         entry.second->add_particle(Particle({4, 3, 0}, {0.2, 0, 0.05}));
+    }
     const ParticlesArray& sp = *corr.species.at("Minus");
     const double k = std::acos(-1.) / 4;
     const double mu = 0.2 * 0.2 / (2 * 80);
@@ -890,8 +933,9 @@ void mirror_second_reflection() {
         const Particle& p = single_marker(sp);
         check::near(p.velocity.squaredNorm(), 0.0425, 1e-12, "64-cell mirror energy across both reflections");
         const double z = std::remainder(p.coord.z(), 8.);
-        if (previous < 0 && z >= 0)
+        if (previous < 0 && z >= 0) {
             crossing = 0.5 * (step - 1 - previous / (z - previous));
+        }
         previous = z;
     }
     check::near(crossing, period, period * std::pow(k * (8.0 / 64.0), 2), "64-cell full mirror bounce period");
@@ -954,7 +998,9 @@ void newton_fallback_and_guards() {
     const double mu_p = 0.5 * v_perp * v_perp / b_mag;
     corr_drift::Paths paths;
     paths.first.assign(electrons.size() + 1, 0);
-    for (int c = 0; c < electrons.size(); ++c) paths.first[c + 1] = paths.first[c] + electrons(c).size();
+    for (int c = 0; c < electrons.size(); ++c) {
+        paths.first[c + 1] = paths.first[c] + electrons(c).size();
+    }
     paths.endpoints = {{p0, 0.0, mu_p}};
     // Tiny defect scaled by energy (1e-14 * 50 = 5e-13 > 1e-13 unscaled, but < 1e-13 * 50) must be accepted.
     corr_drift::finish_paths(electrons, paths, guide, 5e-13);
@@ -1003,7 +1049,9 @@ void nonuniform_open_hybrid_response() {
     corr.bc_handler.apply_to_operator(system.L, domain, system.storage_index);
 
     Field3d probe(system.unknowns());
-    for (int i = 0; i < system.unknowns(); ++i) probe[i] = std::sin(1.3 * i) + 0.5 * std::cos(2.1 * i);
+    for (int i = 0; i < system.unknowns(); ++i) {
+        probe[i] = std::sin(1.3 * i) + 0.5 * std::cos(2.1 * i);
+    }
     const auto current = [&](double scale) {
         Field3d field(domain.size(), 3);
         system.prolong(probe, field);
@@ -1111,13 +1159,15 @@ void drift_open_walls_and_er0() {
         corr.init();
         ParticlesArray& electrons = *corr.species.at("Electrons");
         ParticlesArray& ions = *corr.species.at("Ions");
-        for (int ix = 1; ix < 5; ++ix)
-            for (int iy = 1; iy < 5; ++iy)
+        for (int ix = 1; ix < 5; ++ix) {
+            for (int iy = 1; iy < 5; ++iy) {
                 for (int iz = 1; iz < 5; ++iz) {
                     const Vector3R pos(2.0 * (ix + 0.5), 2.0 * (iy + 0.5), 2.0 * (iz + 0.5));
                     electrons.add_particle(Particle(pos, {0.06, -0.04, 0.05}));
                     ions.add_particle(Particle(pos, {0.01, 0.0, -0.01}));
                 }
+            }
+        }
         Field3d expected_e0(corr.domain.size(), 3);
         expected_e0.setZero();
         corr.bc_handler.init_electric_field(expected_e0, corr.domain);
@@ -1219,18 +1269,21 @@ void drift_cylinder_walls() {
         double interior_continuity = 0.0;
         int interior_nodes = 0;
         const Vector3I sizes = corr.domain.size();
-        for (int i = 1; i < sizes.x() - 1; ++i)
-            for (int j = 1; j < sizes.y() - 1; ++j)
+        for (int i = 1; i < sizes.x() - 1; ++i) {
+            for (int j = 1; j < sizes.y() - 1; ++j) {
                 for (int k = 1; k < sizes.z() - 1; ++k) {
                     const bool all_solved = solved_edges(i, j, k, 0) != 0.0 && solved_edges(i - 1, j, k, 0) != 0.0 &&
                                             solved_edges(i, j, k, 1) != 0.0 && solved_edges(i, j - 1, k, 1) != 0.0 &&
                                             solved_edges(i, j, k, 2) != 0.0 && solved_edges(i, j, k - 1, 2) != 0.0;
-                    if (!all_solved)
+                    if (!all_solved) {
                         continue;
+                    }
                     ++interior_nodes;
                     const double res = (charge_after(i, j, k, 0) - charge_before(i, j, k, 0)) / 0.5 + div_j(i, j, k, 0);
                     interior_continuity = std::max(interior_continuity, std::abs(res));
                 }
+            }
+        }
         check::require(interior_nodes > 0, "cylinder has interior solved nodes");
         Diagnostics values(corr.species);
         corr.diagnostic_values(values);
@@ -1275,9 +1328,10 @@ void scenarios() {
 }   // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string(argv[1]) == "--bounce-scan")
+    if (argc == 2 && std::string(argv[1]) == "--bounce-scan") {
         return check::run(hybrid_bounce);
-    if (argc == 4 && std::string(argv[1]) == "--bounce")
+    }
+    if (argc == 4 && std::string(argv[1]) == "--bounce") {
         return check::run([&]() {
             const int cells = std::stoi(argv[2]);
             const double dt = std::stod(argv[3]);
@@ -1285,6 +1339,7 @@ int main(int argc, char** argv) {
                            "use an even grid and a resolved bounce step");
             measure_bounce(cells, dt);
         });
+    }
     if (argc != 1) {
         std::cerr << "usage: corrector_passes [--bounce-scan | --bounce CELLS DT]\n";
         return 2;

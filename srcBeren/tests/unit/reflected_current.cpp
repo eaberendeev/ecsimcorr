@@ -23,14 +23,16 @@ void periodic_corner_keeps_full_current() {
     Domain domain;
     domain.init(Vector3I(4, 1, 4), Vector3R(1, 1, 1));
     BoundaryConditionHandler handler = boundary_conditions_from_config(
-        nlohmann::json::parse(R"({"Boundary_conditions":[{"periodic":[{"face":"XMIN"},{"face":"YMIN"},{"face":"ZMIN"}]}]})"),
+        nlohmann::json::parse(
+            R"({"Boundary_conditions":[{"periodic":[{"face":"XMIN"},{"face":"YMIN"},{"face":"ZMIN"}]}]})"),
         domain);
     const IndexRange physical = handler.active_range(domain.grid);
     const Field3d zero = Field3d::Zero(domain.size(), 3);
     for (double sign : {1.0, -1.0}) {
         const Vector3R start = sign > 0 ? Vector3R(3.92, 0.92, 1.3) : Vector3R(0.08, 0.08, 2.7);
         const Vector3R velocity = sign * Vector3R(0.7, 0.7, 0.15);
-        for (DepositMethod method : {DepositMethod::Buffered, DepositMethod::Reference, DepositMethod::BorisAndDeposit}) {
+        for (DepositMethod method :
+             {DepositMethod::Buffered, DepositMethod::Reference, DepositMethod::BorisAndDeposit}) {
             ParticlesArray sp(check::species("Electrons", -1, 1, 1, 1), domain);
             sp.add_particle(Particle(start, velocity));
             const PathPolicy policy = handler.path_policy(sp, domain);
@@ -54,16 +56,17 @@ void periodic_corner_keeps_full_current() {
             handler.apply_to_fields(after, FieldType::DENSITY, domain);
             handler.apply_to_fields(current, FieldType::CURRENT, domain);
             Vector3R sum = Vector3R::Zero();
-            for (int i = physical.start.x(); i < physical.end.x(); ++i)
-                for (int j = physical.start.y(); j < physical.end.y(); ++j)
+            for (int i = physical.start.x(); i < physical.end.x(); ++i) {
+                for (int j = physical.start.y(); j < physical.end.y(); ++j) {
                     for (int k = physical.start.z(); k < physical.end.z(); ++k) {
-                        const double div = current(i, j, k, 0) - current(i - 1, j, k, 0) +
-                                           current(i, j, k, 1) - current(i, j - 1, k, 1) +
-                                           current(i, j, k, 2) - current(i, j, k - 1, 2);
+                        const double div = current(i, j, k, 0) - current(i - 1, j, k, 0) + current(i, j, k, 1) -
+                                           current(i, j - 1, k, 1) + current(i, j, k, 2) - current(i, j, k - 1, 2);
                         check::near(after(i, j, k, 0) - before(i, j, k, 0) + div, 0, 1e-13,
                                     "nodal continuity across a periodic corner");
                         sum += Vector3R(current(i, j, k, 0), current(i, j, k, 1), current(i, j, k, 2));
                     }
+                }
+            }
             check::vector(sum, sp.charge() * sp.mpw() * velocity, 1e-13, "integrated periodic current");
         }
     }
@@ -72,11 +75,11 @@ void periodic_corner_keeps_full_current() {
 void reflected_particle_wraps_at_periodic_corner() {
     Domain domain;
     domain.init(Vector3I(4, 4, 4), Vector3R(1, 1, 1));
-    BoundaryConditionHandler handler = boundary_conditions_from_config(
-        nlohmann::json::parse(R"({"Boundary_conditions":[{"periodic":{"face":"XMIN"}},
+    BoundaryConditionHandler handler =
+        boundary_conditions_from_config(nlohmann::json::parse(R"({"Boundary_conditions":[{"periodic":{"face":"XMIN"}},
             {"electron_reflection":{"face":"ZMIN","radius":10,"energy_threshold":100}},
             {"open":[{"face":"ZMAX"}]}]})"),
-        domain);
+                                        domain);
     ParticlesArray electrons(check::species("Electrons", -1, 1), domain);
     electrons.add_particle(Particle(Vector3R(3.84, 2, 0.1), Vector3R(0.4, 0, -0.2)));
     electrons.currentOnGrid.setZero();
@@ -128,8 +131,11 @@ void frozen_boundary_fates_survive_particle_removal() {
     domain.init(Vector3I(4, 4, 4), Vector3R(1, 1, 1));
     auto cfg = nlohmann::json::parse(R"({"Name":"Electrons","Mass":1,"NumPartPerCell":1,"distribution":[]})");
     ParticlesArray sp(cfg, domain);
-    for (double x : {1.0, 2.0, 3.0})
-        for (double vz : {-0.5, -5.0, -0.4, -6.0}) sp.add_particle(Particle(Vector3R(x, 2, -0.25), Vector3R(0, 0, vz)));
+    for (double x : {1.0, 2.0, 3.0}) {
+        for (double vz : {-0.5, -5.0, -0.4, -6.0}) {
+            sp.add_particle(Particle(Vector3R(x, 2, -0.25), Vector3R(0, 0, vz)));
+        }
+    }
     BoundaryConditionHandler handler;
     handler = boundary_conditions_from_config(
         nlohmann::json::parse(
@@ -139,12 +145,17 @@ void frozen_boundary_fates_survive_particle_removal() {
     // Each cell has three frozen decisions and one unsaved absorbing particle.
     // Different cells can be recorded and consumed by different OpenMP threads.
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int cell = 0; cell < sp.size(); ++cell)
-        for (size_t i = 0; i + 1 < sp(cell).size(); ++i)
+    for (int cell = 0; cell < sp.size(); ++cell) {
+        for (size_t i = 0; i + 1 < sp(cell).size(); ++i) {
             captured.record(sp(cell)[i], handler.classify_particle(sp(cell)[i], sp, domain));
+        }
+    }
     require(captured.size() == 9, "snapshot stores three decisions per boundary cell");
-    for (int cell = 0; cell < sp.size(); ++cell)
-        for (Particle& p : sp(cell)) p.velocity *= 100;
+    for (int cell = 0; cell < sp.size(); ++cell) {
+        for (Particle& p : sp(cell)) {
+            p.velocity *= 100;
+        }
+    }
     Species empty;
     handler.apply_to_particles(sp, empty, domain, &captured);
     require(captured.size() == 9, "boundary handling must not mutate the saved decisions");
@@ -197,8 +208,11 @@ void reflected_electron_obeys_continuity(const std::string& condition, Face face
     }
     require(fates.size() == 1, "deposit must save just the outgoing particle event");
     // Cross the reflection threshold after depositing: the stored fate must win.
-    for (int cell = 0; cell < sp.size(); ++cell)
-        for (Particle& p : sp(cell)) p.velocity *= 100;
+    for (int cell = 0; cell < sp.size(); ++cell) {
+        for (Particle& p : sp(cell)) {
+            p.velocity *= 100;
+        }
+    }
     Species empty;
     handler.apply_to_particles(sp, empty, domain, &fates);
     sp.update_cells(domain);
@@ -211,8 +225,8 @@ void reflected_electron_obeys_continuity(const std::string& condition, Face face
     }
     coupling::deposit_density<ST>(sp, density);
     double max_residual = 0;
-    for (int i = 1; i < domain.size().x() - 1; ++i)
-        for (int j = 1; j < domain.size().y() - 1; ++j)
+    for (int i = 1; i < domain.size().x() - 1; ++i) {
+        for (int j = 1; j < domain.size().y() - 1; ++j) {
             for (int k = 1; k < domain.size().z() - 1; ++k) {
                 const auto& current = sp.currentOnGrid;
                 const double div = current(i, j, k, 0) - current(i - 1, j, k, 0) + current(i, j, k, 1) -
@@ -221,8 +235,11 @@ void reflected_electron_obeys_continuity(const std::string& condition, Face face
                 require(std::isfinite(residual), "nonfinite reflected-current continuity residual");
                 max_residual = std::max(max_residual, std::abs(residual));
             }
-    if (max_residual > 1e-12)
+        }
+    }
+    if (max_residual > 1e-12) {
         std::cerr << "residual=" << max_residual << '\n';
+    }
     require(max_residual < 1e-12, "reflected current violates charge continuity");
 
     // Same face and geometry, but energy above threshold: absorption, no return leg.
@@ -251,10 +268,12 @@ void first_wall_determines_current_and_absorption(bool reverse_order, DepositMet
     sp.add_particle(Particle(start, velocity));
     auto conditions = nlohmann::json::parse(
         R"([{"open":[{"face":"XMAX"}]},{"electron_reflection":{"face":"ZMIN","radius":10,"energy_threshold":100}}])");
-    if (both_absorbing)
+    if (both_absorbing) {
         conditions[1] = nlohmann::json::parse(R"({"open":[{"face":"ZMIN"}]})");
-    if (reverse_order)
+    }
+    if (reverse_order) {
         std::reverse(conditions.begin(), conditions.end());
+    }
     BoundaryConditionHandler handler;
     handler = boundary_conditions_from_config({{"Boundary_conditions", conditions}}, domain);
     ParticleBoundaryEvents events;
@@ -287,8 +306,8 @@ void first_wall_determines_current_and_absorption(bool reverse_order, DepositMet
     wall_charge.add_particle(Particle(path.end, velocity));
     coupling::deposit_density<ST>(wall_charge, density);
     double error = 0;
-    for (int i = 1; i < domain.size().x() - 1; ++i)
-        for (int j = 1; j < domain.size().y() - 1; ++j)
+    for (int i = 1; i < domain.size().x() - 1; ++i) {
+        for (int j = 1; j < domain.size().y() - 1; ++j) {
             for (int k = 1; k < domain.size().z() - 1; ++k) {
                 const auto& J = sp.currentOnGrid;
                 const double div = J(i, j, k, 0) - J(i - 1, j, k, 0) + J(i, j, k, 1) - J(i, j - 1, k, 1) +
@@ -297,6 +316,8 @@ void first_wall_determines_current_and_absorption(bool reverse_order, DepositMet
                 check::require(std::isfinite(residual), "finite mixed-wall continuity");
                 error = std::max(error, std::abs(residual));
             }
+        }
+    }
     check::near(error, 0, 1e-12, "mixed-wall continuity including wall endpoint charge");
     Species empty;
     handler.apply_to_particles(sp, empty, domain, &events);
@@ -339,16 +360,19 @@ void absorbed_charge_leaves_interior_nodes(Face face, const Vector3R& start, con
     check::near(events.size(), 1, 0, "the particle hits the wall");
     const Field3d& J = sp.currentOnGrid;
     double interior = 0;
-    for (int i = 1; i < domain.size().x() - 1; ++i)
-        for (int j = 1; j < domain.size().y() - 1; ++j)
+    for (int i = 1; i < domain.size().x() - 1; ++i) {
+        for (int j = 1; j < domain.size().y() - 1; ++j) {
             for (int k = 1; k < domain.size().z() - 1; ++k) {
                 const Vector3R node = domain.storage_node_position(i, j, k, FieldType::DENSITY, 0);
-                if (node.x() <= 0 || node.x() >= 4 || node.z() <= 0 || node.z() >= 4)
+                if (node.x() <= 0 || node.x() >= 4 || node.z() <= 0 || node.z() >= 4) {
                     continue;
+                }
                 const double div = J(i, j, k, 0) - J(i - 1, j, k, 0) + J(i, j, k, 1) - J(i, j - 1, k, 1) +
                                    J(i, j, k, 2) - J(i, j, k - 1, 2);
                 interior = std::max(interior, std::abs(density(i, j, k, 0) - div));
             }
+        }
+    }
     check::near(interior, 0, 1e-12, std::string("charge left on interior nodes at ") + wall_name(face));
     Species empty;
     handler.apply_to_particles(sp, empty, domain, &events);
@@ -413,8 +437,8 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
     double interior = 0;
     double continuity = 0;
     int interior_nodes = 0;
-    for (int i = 1; i < domain.size().x() - 1; ++i)
-        for (int j = 1; j < domain.size().y() - 1; ++j)
+    for (int i = 1; i < domain.size().x() - 1; ++i) {
+        for (int j = 1; j < domain.size().y() - 1; ++j) {
             for (int k = 1; k < domain.size().z() - 1; ++k) {
                 const double div = J(i, j, k, 0) - J(i - 1, j, k, 0) + J(i, j, k, 1) - J(i, j - 1, k, 1) +
                                    J(i, j, k, 2) - J(i, j, k - 1, 2);
@@ -422,11 +446,14 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
                 const bool all_edges_solved = solved(i, j, k, 0) != 0 && solved(i - 1, j, k, 0) != 0 &&
                                               solved(i, j, k, 1) != 0 && solved(i, j - 1, k, 1) != 0 &&
                                               solved(i, j, k, 2) != 0 && solved(i, j, k - 1, 2) != 0;
-                if (!all_edges_solved)
+                if (!all_edges_solved) {
                     continue;
+                }
                 ++interior_nodes;
                 interior = std::max(interior, std::abs(before(i, j, k, 0) - div));
             }
+        }
+    }
     check::require(interior_nodes > 0, "the cylinder has solved nodes");
     check::near(continuity, 0, 1e-12, "continuity up to the tail-end charge");
     check::near(interior, 0, 1e-12, "charge left on nodes solved inside the cylinder");
@@ -438,8 +465,11 @@ void cylinder_absorbed_charge_leaves_interior_nodes(double angle, DepositMethod 
 
 std::vector<Particle> stored_particles(const ParticlesArray& sp) {
     std::vector<Particle> particles;
-    for (int cell = 0; cell < sp.size(); ++cell)
-        for (const Particle& p : sp(cell)) particles.push_back(p);
+    for (int cell = 0; cell < sp.size(); ++cell) {
+        for (const Particle& p : sp(cell)) {
+            particles.push_back(p);
+        }
+    }
     return particles;
 }
 
@@ -471,9 +501,10 @@ void trial_deposit_matches_committed_push() {
     trial_push_and_deposit<ST>(sp, E, B, 2.0, trial, handler.path_policy(sp, domain));
     const std::vector<Particle> after_trial = stored_particles(sp);
     require(after_trial.size() == before.size(), "trial deposit changed the particle count");
-    for (size_t i = 0; i < before.size(); ++i)
+    for (size_t i = 0; i < before.size(); ++i) {
         require(after_trial[i].coord == before[i].coord && after_trial[i].velocity == before[i].velocity,
                 "trial deposit moved a particle");
+    }
 
     ParticleBoundaryEvents fates;
     Field3d committed(domain.size(), 3);
@@ -504,14 +535,17 @@ void compatible_force_matches_short_path_current(const std::string& boundary) {
     const Grid& grid = domain.grid;
     Field3d electric(domain.size(), 3), magnetic(domain.size(), 3);
     magnetic.setZero();
-    for (int i = 0; i < grid.size().x(); ++i)
-        for (int j = 0; j < grid.size().y(); ++j)
+    for (int i = 0; i < grid.size().x(); ++i) {
+        for (int j = 0; j < grid.size().y(); ++j) {
             for (int k = 0; k < grid.size().z(); ++k) {
                 const Vector3I owner(grid.periodic_node_owner(i, 0), grid.periodic_node_owner(j, 1),
                                      grid.periodic_node_owner(k, 2));
-                for (int d = 0; d < 3; ++d)
+                for (int d = 0; d < 3; ++d) {
                     electric(i, j, k, d) = std::sin(1.3 * owner.x() - 0.7 * owner.y() + 2.1 * owner.z() + d);
+                }
             }
+        }
+    }
     handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
     const nlohmann::json config = nlohmann::json::parse(
         R"({"Name":"Electrons","Charge":-1,"Mass":1,"Density":1,"NumPartPerCell":1,"distribution":[]})");
@@ -571,7 +605,7 @@ int main() {
                 });
             }
         }
-        for (auto method : methods)
+        for (auto method : methods) {
             for (double angle : {0.0, 0.3, 0.7853981633974483, 1.2, 2.5, 4.0}) {
                 const std::string where = "angle " + std::to_string(angle) + ", " + std::string(method_name(method));
                 check::scenario("Linear charge absorbed by the cylinder leaves solved nodes, " + where, [&] {
@@ -581,7 +615,8 @@ int main() {
                     cylinder_absorbed_charge_leaves_interior_nodes<ShapeType::Quadratic>(angle, method);
                 });
             }
-        for (bool reverse : {false, true})
+        }
+        for (bool reverse : {false, true}) {
             for (auto method : methods) {
                 const std::string name =
                     std::string(method_name(method)) + (reverse ? ", reversed JSON order" : ", original JSON order");
@@ -598,11 +633,13 @@ int main() {
                     first_wall_determines_current_and_absorption<ShapeType::Quadratic>(reverse, method, true);
                 });
             }
-        for (const std::string boundary : {"open", "periodic"})
+        }
+        for (const std::string boundary : {"open", "periodic"}) {
             check::scenario("Compatible Corr force matches the short-path current, " + boundary + " walls",
                             [&] { compatible_force_matches_short_path_current(boundary); });
-        for (const std::string condition : {"electron_reflection", "bphi"})
-            for (Face face : {Face::ZMIN, Face::ZMAX})
+        }
+        for (const std::string condition : {"electron_reflection", "bphi"}) {
+            for (Face face : {Face::ZMIN, Face::ZMAX}) {
                 for (auto method : methods) {
                     const std::string name =
                         condition + (face == Face::ZMIN ? " ZMIN: " : " ZMAX: ") + method_name(method);
@@ -613,5 +650,7 @@ int main() {
                         reflected_electron_obeys_continuity<ShapeType::Quadratic>(condition, face, method);
                     });
                 }
+            }
+        }
     });
 }

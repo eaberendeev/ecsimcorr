@@ -59,7 +59,9 @@ struct MomentBuffer {
     alignas(64) std::array<double, 3 * extent * extent * extent> data{};
 
     void configure(const Domain& domain, const std::array<bool, 3>& periodic) noexcept {
-        for (int a = 0; a < 3; ++a) active[a] = (periodic[a] && domain.num_cells(a) <= 1) ? 1 : extent;
+        for (int a = 0; a < 3; ++a) {
+            active[a] = (periodic[a] && domain.num_cells(a) <= 1) ? 1 : extent;
+        }
     }
 
     int flat_index(int i, int j, int k, int c) const noexcept {
@@ -97,30 +99,36 @@ class Guide {
 
     bool field_constant_along(const Field3d& field, int axis) const {
         const Vector3I n = domain_.num_cells();
-        if (periodic_[axis] && n[axis] <= 1)
+        if (periodic_[axis] && n[axis] <= 1) {
             return true;
+        }
         const int x_begin = periodic_[0] ? GHOST_CELLS : 0;
         const int y_begin = periodic_[1] ? GHOST_CELLS : 0;
         const int z_begin = periodic_[2] ? GHOST_CELLS : 0;
         const int x_end = periodic_[0] ? GHOST_CELLS + n.x() : size_.x();
         const int y_end = periodic_[1] ? GHOST_CELLS + n.y() : size_.y();
         const int z_end = periodic_[2] ? GHOST_CELLS + n.z() : size_.z();
-        for (int i = x_begin; i < x_end; ++i)
-            for (int j = y_begin; j < y_end; ++j)
+        for (int i = x_begin; i < x_end; ++i) {
+            for (int j = y_begin; j < y_end; ++j) {
                 for (int k = z_begin; k < z_end; ++k) {
                     const int x0 = axis == 0 ? x_begin : i;
                     const int y0 = axis == 1 ? y_begin : j;
                     const int z0 = axis == 2 ? z_begin : k;
-                    for (int c = 0; c < 3; ++c)
-                        if (field(i, j, k, c) != field(x0, y0, z0, c))
+                    for (int c = 0; c < 3; ++c) {
+                        if (field(i, j, k, c) != field(x0, y0, z0, c)) {
                             return false;
+                        }
+                    }
                 }
+            }
+        }
         return true;
     }
 
     int map_read_index(int raw_storage, int axis) const {
-        if (periodic_[axis])
+        if (periodic_[axis]) {
             return domain_.grid.periodic_node_owner(raw_storage, axis);
+        }
         return std::clamp(raw_storage, 0, size_[axis] - 1);
     }
 
@@ -149,10 +157,11 @@ class Guide {
             const double d = u - center;
             for (int m = 0; m < 3; ++m) {
                 const int raw = center - 1 + m + GHOST_CELLS;
-                if (periodic_[axis])
+                if (periodic_[axis]) {
                     a.index[shift][m] = domain_.grid.periodic_node_owner(raw, axis);
-                else
+                } else {
                     a.index[shift][m] = clamp_nonperiodic ? std::clamp(raw, 0, size_[axis] - 1) : raw;
+                }
             }
             a.weight[shift][0] = 0.5 * (0.5 - d) * (0.5 - d);
             a.weight[shift][1] = 0.75 - d * d;
@@ -172,8 +181,9 @@ class Guide {
             make_linear_stencil_at(x, linear_half_shifted_origin(x, origin), Vector3R::Constant(0.5));
         const Stencil3D<4> quadratic = make_deposition_stencil<Shape2>(x);
         const Vector3I n = domain_.num_cells();
-        if (x.x() >= 0.0 && x.x() < n.x() && x.y() >= 0.0 && x.y() < n.y() && x.z() >= 0.0 && x.z() < n.z())
+        if (x.x() >= 0.0 && x.x() < n.x() && x.y() >= 0.0 && x.y() < n.y() && x.z() >= 0.0 && x.z() < n.z()) {
             return gather_quadratic_electric(electric, quadratic, half);
+        }
 
         Vector3R result(0.0, 0.0, 0.0);
         const auto gather_comp = [&](int comp, int nx, int ny, int nz) -> double {
@@ -181,28 +191,31 @@ class Guide {
             double sum = 0.0;
             for (int ix = 0; ix < nx; ++ix) {
                 int sx = sh_storage.x() + ix;
-                if (periodic_[0])
+                if (periodic_[0]) {
                     sx = domain_.grid.periodic_node_owner(sx, 0);
-                else if (sx < 0 || sx >= size_.x())
+                } else if (sx < 0 || sx >= size_.x()) {
                     continue;
+                }
                 const double wx = comp == 0 ? quadratic_electric_weight<true>(quadratic, half, Axis::X, ix)
                                             : quadratic_electric_weight<false>(quadratic, half, Axis::X, ix);
                 double plane = 0.0;
                 for (int iy = 0; iy < ny; ++iy) {
                     int sy = sh_storage.y() + iy;
-                    if (periodic_[1])
+                    if (periodic_[1]) {
                         sy = domain_.grid.periodic_node_owner(sy, 1);
-                    else if (sy < 0 || sy >= size_.y())
+                    } else if (sy < 0 || sy >= size_.y()) {
                         continue;
+                    }
                     const double wy = comp == 1 ? quadratic_electric_weight<true>(quadratic, half, Axis::Y, iy)
                                                 : quadratic_electric_weight<false>(quadratic, half, Axis::Y, iy);
                     double row = 0.0;
                     for (int iz = 0; iz < nz; ++iz) {
                         int sz = sh_storage.z() + iz;
-                        if (periodic_[2])
+                        if (periodic_[2]) {
                             sz = domain_.grid.periodic_node_owner(sz, 2);
-                        else if (sz < 0 || sz >= size_.z())
+                        } else if (sz < 0 || sz >= size_.z()) {
                             continue;
+                        }
                         const double wz = comp == 2 ? quadratic_electric_weight<true>(quadratic, half, Axis::Z, iz)
                                                     : quadratic_electric_weight<false>(quadratic, half, Axis::Z, iz);
                         row += wz * electric(sx, sy, sz, comp);
@@ -245,7 +258,9 @@ class Guide {
                 for (int j = 0; j < ny; ++j) {
                     const int base_ij = base_i + iy[j] * sy_s;
                     double row = 0.0;
-                    for (int k = 0; k < nz; ++k) row += wz[k] * data[base_ij + iz[k] * sz_s];
+                    for (int k = 0; k < nz; ++k) {
+                        row += wz[k] * data[base_ij + iz[k] * sz_s];
+                    }
                     plane += wy[j] * row;
                 }
                 sum += wx[i] * plane;
@@ -261,7 +276,9 @@ class Guide {
     void evaluate_magnetic_and_derivatives(const Field3d& source, const MagneticPoint& s, Vector3R& magnetic_out,
                                            std::array<Vector3R, 3>& derivatives_out) const {
         magnetic_out = Vector3R(0.0, 0.0, 0.0);
-        for (int a = 0; a < 3; ++a) derivatives_out[a] = Vector3R(0.0, 0.0, 0.0);
+        for (int a = 0; a < 3; ++a) {
+            derivatives_out[a] = Vector3R(0.0, 0.0, 0.0);
+        }
         const double* data = source.data().data();
         const int sx_s = stride_[0];
         const int sy_s = stride_[1];
@@ -327,8 +344,9 @@ class Guide {
         const double h = domain_.cell_size(axis);
         const double inv_h = 1.0 / h;
         const double du = delta * inv_h;
-        if (!std::isfinite(du) || std::abs(du) > max_knot_steps)
+        if (!std::isfinite(du) || std::abs(du) > max_knot_steps) {
             throw std::runtime_error("DriftKinetic trial displacement exceeds knot bound, reduce Dt");
+        }
         const int a1 = (axis + 1) % 3;
         const int a2 = (axis + 2) % 3;
         const int n1 = from_pt.axis[a1].count;
@@ -355,8 +373,9 @@ class Guide {
             const double u1 = u0 + du;
             const int c0 = checked_floor_index(u0 + 0.5);
             const int c1 = checked_floor_index(u1 + 0.5);
-            if (std::abs(c1 - c0) > max_knot_steps)
+            if (std::abs(c1 - c0) > max_knot_steps) {
                 throw std::runtime_error("DriftKinetic trial displacement exceeds knot bound, reduce Dt");
+            }
             const auto add_piece = [&](int center, double d_mid, double theta, bool eval_end) {
                 const std::array<double, 3> dw{theta * (d_mid - 0.5) * inv_h, theta * (-2.0 * d_mid) * inv_h,
                                                theta * (0.5 + d_mid) * inv_h};
@@ -368,7 +387,9 @@ class Guide {
                     w_end[2] = 0.5 * (0.5 + d1) * (0.5 + d1);
                 }
                 std::array<int, 3> idx_a;
-                for (int m = 0; m < 3; ++m) idx_a[m] = map_read_index(center - 1 + m + GHOST_CELLS, axis);
+                for (int m = 0; m < 3; ++m) {
+                    idx_a[m] = map_read_index(center - 1 + m + GHOST_CELLS, axis);
+                }
                 double sum_start = 0.0;
                 double sum_end = 0.0;
                 double val_start = 0.0;
@@ -390,26 +411,32 @@ class Guide {
                             plane_start += w1[j] * row_start;
                             plane_end += w1[j] * row_end;
                         } else {
-                            for (int k = 0; k < n2; ++k) row_start += w2[k] * data_start[base_mj + idx2[k] * s2_stride];
+                            for (int k = 0; k < n2; ++k) {
+                                row_start += w2[k] * data_start[base_mj + idx2[k] * s2_stride];
+                            }
                             plane_start += w1[j] * row_start;
                         }
                     }
                     sum_start += dw[m] * plane_start;
-                    if (eval_end)
+                    if (eval_end) {
                         val_start += w_end[m] * plane_start;
+                    }
                     if (two_levels) {
                         sum_end += dw[m] * plane_end;
-                        if (eval_end)
+                        if (eval_end) {
                             val_end += w_end[m] * plane_end;
+                        }
                     }
                 }
                 d_start[c] += sum_start;
-                if (eval_end)
+                if (eval_end) {
                     to_start[c] = val_start;
+                }
                 if (two_levels) {
                     d_end[c] += sum_end;
-                    if (eval_end)
+                    if (eval_end) {
                         to_end[c] = val_end;
+                    }
                 }
             };
             if (c0 == c1) {
@@ -423,8 +450,9 @@ class Guide {
                     const double theta = (next_pos - pos) / du;
                     add_piece(center, 0.5 * (pos + next_pos) - center, theta, is_last && p_to_out != nullptr);
                     pos = next_pos;
-                    if (is_last)
+                    if (is_last) {
                         break;
+                    }
                 }
             }
         }
@@ -441,9 +469,10 @@ class Guide {
         } else {
             p_to = *p_to_in;
         }
-        if (two_levels)
+        if (two_levels) {
             return 0.5 * (betatron_direction(p_from.start, p_to.start).dot(d_start) +
                           betatron_direction(p_from.end, p_to.end).dot(d_end));
+        }
         return betatron_direction(p_from.start, p_to.start).dot(d_start);
     }
 
@@ -460,18 +489,22 @@ class Guide {
           stride_{domain.size().y() * domain.size().z() * 3, domain.size().z() * 3, 3},
           constant_{field(GHOST_CELLS, GHOST_CELLS, GHOST_CELLS, 0), field(GHOST_CELLS, GHOST_CELLS, GHOST_CELLS, 1),
                     field(GHOST_CELLS, GHOST_CELLS, GHOST_CELLS, 2)} {
-        if ((start_field_ == nullptr) != (end_field_ == nullptr))
+        if ((start_field_ == nullptr) != (end_field_ == nullptr)) {
             throw std::invalid_argument("Guide requires both start_field and end_field or neither");
+        }
         for (int axis = 0; axis < 3; ++axis) {
             axis_constant_[axis] = field_constant_along(field_, axis);
-            if (axis_constant_[axis] && start_field_)
+            if (axis_constant_[axis] && start_field_) {
                 axis_constant_[axis] = field_constant_along(*start_field_, axis);
-            if (axis_constant_[axis] && end_field_)
+            }
+            if (axis_constant_[axis] && end_field_) {
                 axis_constant_[axis] = field_constant_along(*end_field_, axis);
+            }
         }
         uniform_ = !start_field_ && !end_field_ && axis_constant_[0] && axis_constant_[1] && axis_constant_[2];
-        if (uniform_)
+        if (uniform_) {
             check(constant_);
+        }
     }
 
     const std::array<bool, 3>& periodic() const noexcept {
@@ -485,7 +518,9 @@ class Guide {
     // Stencil for reading B: collapses axes along which B is constant.
     MagneticPoint magnetic_point_at(const Vector3R& r) const {
         MagneticPoint s;
-        for (int axis = 0; axis < 3; ++axis) s.axis[axis] = build_axis(r[axis], axis, axis_constant_[axis], true);
+        for (int axis = 0; axis < 3; ++axis) {
+            s.axis[axis] = build_axis(r[axis], axis, axis_constant_[axis], true);
+        }
         return s;
     }
 
@@ -508,8 +543,9 @@ class Guide {
     }
 
     StrengthPair evaluate_pair(const MagneticPoint& s) const {
-        if (uniform_)
+        if (uniform_) {
             return {constant_, constant_};
+        }
         if (!start_field_ || !end_field_) {
             const Vector3R value = evaluate_magnetic(field_, s);
             return {value, value};
@@ -565,30 +601,36 @@ class Guide {
 
     static void check(const Vector3R& value) {
         const double square = value.squaredNorm();
-        if (!(square > 0) || !std::isfinite(square))
+        if (!(square > 0) || !std::isfinite(square)) {
             throw std::runtime_error("DriftKinetic requires finite nonzero total magnetic field");
+        }
     }
 
     Vector3R magnetic(const Vector3R& position) const {
-        if (uniform_)
+        if (uniform_) {
             return constant_;
+        }
         return evaluate_magnetic(field_, magnetic_point(position));
     }
 
     Fields sample(const Field3d& electric, const Vector3R& position) const {
         const Vector3R x = cell_coordinate(position);
         Fields result{gather_electric(electric, x), constant_, {}, {}};
-        if (uniform_)
+        if (uniform_) {
             return result;
+        }
         MagneticPoint s;
-        for (int axis = 0; axis < 3; ++axis) s.axis[axis] = build_axis(x[axis], axis, axis_constant_[axis], true);
+        for (int axis = 0; axis < 3; ++axis) {
+            s.axis[axis] = build_axis(x[axis], axis, axis_constant_[axis], true);
+        }
         std::array<Vector3R, 3> dB;
         evaluate_magnetic_and_derivatives(field_, s, result.magnetic, dB);
         const double strength = std::sqrt(result.magnetic.squaredNorm());
         const Vector3R b = result.magnetic / strength;
         for (int axis = 0; axis < 3; ++axis) {
-            if (axis_constant_[axis])
+            if (axis_constant_[axis]) {
                 continue;
+            }
             Vector3R unit{};
             unit[axis] = 1.0;
             const double grad_b = b.dot(dB[axis]);
@@ -606,8 +648,9 @@ class Guide {
     Fields sample_step(const Field3d& electric, const Vector3R& start, const Vector3R& displacement,
                        const Vector3R& start_r, const MagneticPoint& pt000, const StrengthPair& p000) const {
         Fields result = sample(electric, start + 0.5 * displacement);
-        if (uniform_)
+        if (uniform_) {
             return result;
+        }
         if (displacement.squaredNorm() == 0.0) {
             if (start_field_ && end_field_) {
                 Vector3R b0;
@@ -619,8 +662,9 @@ class Guide {
                 const Vector3R dir0 = b0 / std::sqrt(b0.squaredNorm());
                 const Vector3R dir1 = b1 / std::sqrt(b1.squaredNorm());
                 for (int axis = 0; axis < 3; ++axis) {
-                    if (!axis_constant_[axis])
+                    if (!axis_constant_[axis]) {
                         result.grad_strength[axis] = 0.5 * (dir0.dot(dB0[axis]) + dir1.dot(dB1[axis]));
+                    }
                 }
             }
             return result;
@@ -649,58 +693,72 @@ class Guide {
         }
 
         MagneticPoint pt111;
-        for (int axis = 0; axis < 3; ++axis)
+        for (int axis = 0; axis < 3; ++axis) {
             pt111.axis[axis] = build_axis(end_r[axis], axis, axis_constant_[axis], true);
+        }
 
         // Build intermediate corner stencils by combining 1D axis slices of pt000 and pt111.
         // Fuse each forward Itoh-Abe edge with its endpoint evaluation so every corner
         // (p100, p110, p001, p011, p111) is computed with zero extra grid reads!
         MagneticPoint pt100 = pt000;
-        if (var_x)
+        if (var_x) {
             pt100.axis[0] = pt111.axis[0];
+        }
         MagneticPoint pt001 = pt000;
-        if (var_z)
+        if (var_z) {
             pt001.axis[2] = pt111.axis[2];
+        }
         MagneticPoint pt110 = pt111;
-        if (var_z)
+        if (var_z) {
             pt110.axis[2] = pt000.axis[2];
+        }
         MagneticPoint pt011 = pt111;
-        if (var_x)
+        if (var_x) {
             pt011.axis[0] = pt000.axis[0];
+        }
 
         // Forward path 1: 000 -(x)-> 100 -(y)-> 110 -(z)-> 111
         StrengthPair p100 = p000;
         double gx1 = 0.0;
-        if (var_x)
+        if (var_x) {
             gx1 = edge_secant(start_r.x(), pt000, 0, displacement.x(), p000, nullptr, &p100);
+        }
         StrengthPair p110 = p100;
         double gy1 = 0.0;
-        if (var_y)
+        if (var_y) {
             gy1 = edge_secant(start_r.y(), pt100, 1, displacement.y(), p100, nullptr, &p110);
+        }
         StrengthPair p111 = p110;
         double gz1 = 0.0;
-        if (var_z)
+        if (var_z) {
             gz1 = edge_secant(start_r.z(), pt110, 2, displacement.z(), p110, nullptr, &p111);
+        }
 
         // Forward path 2: 000 -(z)-> 001 -(y)-> 011 -(x)-> 111
         StrengthPair p001 = p000;
         double gz2 = 0.0;
-        if (var_z)
+        if (var_z) {
             gz2 = edge_secant(start_r.z(), pt000, 2, displacement.z(), p000, nullptr, &p001);
+        }
         StrengthPair p011 = p001;
         double gy2 = 0.0;
-        if (var_y)
+        if (var_y) {
             gy2 = edge_secant(start_r.y(), pt001, 1, displacement.y(), p001, nullptr, &p011);
+        }
         double gx2 = 0.0;
-        if (var_x)
+        if (var_x) {
             gx2 = edge_secant(start_r.x(), pt011, 0, displacement.x(), p011, &p111, nullptr);
+        }
 
-        if (var_x)
+        if (var_x) {
             result.grad_strength.x() = 0.5 * (gx1 + gx2);
-        if (var_y)
+        }
+        if (var_y) {
             result.grad_strength.y() = 0.5 * (gy1 + gy2);
-        if (var_z)
+        }
+        if (var_z) {
             result.grad_strength.z() = 0.5 * (gz1 + gz2);
+        }
         return result;
     }
 
@@ -717,8 +775,9 @@ inline void deposit_moment(Field3d& moment, const MagneticPoint& s, const Vector
     const int ny = s.axis[1].count;
     const int nz = s.axis[2].count;
     for (int c = 0; c < 3; ++c) {
-        if (value[c] == 0.0)
+        if (value[c] == 0.0) {
             continue;
+        }
         const int sx = c == 0 ? 0 : 1;
         const int sy = c == 1 ? 0 : 1;
         const int sz = c == 2 ? 0 : 1;
@@ -729,14 +788,17 @@ inline void deposit_moment(Field3d& moment, const MagneticPoint& s, const Vector
         const std::array<double, 3>& wy = s.axis[1].weight[sy];
         const std::array<double, 3>& wz = s.axis[2].weight[sz];
         for (int i = 0; i < nx; ++i) {
-            if (ix[i] < 0 || ix[i] >= sizes.x())
+            if (ix[i] < 0 || ix[i] >= sizes.x()) {
                 continue;
+            }
             for (int j = 0; j < ny; ++j) {
-                if (iy[j] < 0 || iy[j] >= sizes.y())
+                if (iy[j] < 0 || iy[j] >= sizes.y()) {
                     continue;
+                }
                 for (int k = 0; k < nz; ++k) {
-                    if (iz[k] < 0 || iz[k] >= sizes.z())
+                    if (iz[k] < 0 || iz[k] >= sizes.z()) {
                         continue;
+                    }
                     const double contribution = value[c] * wx[i] * wy[j] * wz[k];
 #pragma omp atomic update
                     moment(ix[i], iy[j], iz[k], c) += contribution;
@@ -769,8 +831,9 @@ inline bool try_accumulate_moment_buffer(MomentBuffer& buffer, const Vector3I& b
             const double u = r[axis] - (shift == 1 ? 0.5 : 0.0);
             const int center = checked_floor_index(u + 0.5);
             const int first = center - 1 - buffer_origin[axis];
-            if (first < 0 || first + 2 >= buffer.active[axis])
+            if (first < 0 || first + 2 >= buffer.active[axis]) {
                 return false;
+            }
             const double d = u - center;
             local_idx[axis][shift][0] = first;
             local_idx[axis][shift][1] = first + 1;
@@ -781,8 +844,9 @@ inline bool try_accumulate_moment_buffer(MomentBuffer& buffer, const Vector3I& b
         }
     }
     for (int c = 0; c < 3; ++c) {
-        if (value[c] == 0.0)
+        if (value[c] == 0.0) {
             continue;
+        }
         const int sx = c == 0 ? 0 : 1;
         const int sy = c == 1 ? 0 : 1;
         const int sz = c == 2 ? 0 : 1;
@@ -814,28 +878,33 @@ inline void flush_moment_buffer(Field3d& moment, const MomentBuffer& buffer, con
         }
         for (int offset = 0; offset < buffer.active[axis]; ++offset) {
             const int raw = storage_origin[axis] + offset;
-            if (periodic[axis])
+            if (periodic[axis]) {
                 nodes[axis][offset] = grid.periodic_node_owner(raw, axis);
-            else
+            } else {
                 nodes[axis][offset] = (raw >= 0 && raw < sizes[axis]) ? raw : -1;
+            }
         }
     }
     for (int i = 0; i < buffer.active[0]; ++i) {
         const int ix = nodes[0][i];
-        if (ix < 0)
+        if (ix < 0) {
             continue;
+        }
         for (int j = 0; j < buffer.active[1]; ++j) {
             const int iy = nodes[1][j];
-            if (iy < 0)
+            if (iy < 0) {
                 continue;
+            }
             for (int k = 0; k < buffer.active[2]; ++k) {
                 const int iz = nodes[2][k];
-                if (iz < 0)
+                if (iz < 0) {
                     continue;
+                }
                 for (int c = 0; c < 3; ++c) {
                     const double val = buffer(i, j, k, c);
-                    if (val == 0.0)
+                    if (val == 0.0) {
                         continue;
+                    }
 #pragma omp atomic update
                     moment(ix, iy, iz, c) += val;
                 }
@@ -851,20 +920,23 @@ void for_cells(const ParticlesArray& sp, const Operation& operation) {
     std::exception_ptr failure;
 #pragma omp parallel for schedule(dynamic, 8)
     for (int cell = 0; cell < sp.size(); ++cell) {
-        if (sp(cell).empty())
+        if (sp(cell).empty()) {
             continue;
+        }
         try {
             operation(cell);
         } catch (...) {
 #pragma omp critical(corr_orbit_failure)
             {
-                if (!failure)
+                if (!failure) {
                     failure = std::current_exception();
+                }
             }
         }
     }
-    if (failure)
+    if (failure) {
         std::rethrow_exception(failure);
+    }
 }
 
 inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d& electric, double dt,
@@ -876,12 +948,15 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
     const Vector3R scale = (sp.charge() * sp.mpw() / (6 * dt)) * cell_size;
     constexpr ShapeFunction shape = ShapeKernel<SHAPE_CH>::weight;
     sp.currentOnGrid.setZero();
-    if (moment)
+    if (moment) {
         moment->setZero();
+    }
     if (first_pass) {
         paths.first.resize(sp.size() + 1);
         paths.first[0] = 0;
-        for (int cell = 0; cell < sp.size(); ++cell) paths.first[cell + 1] = paths.first[cell] + sp(cell).size();
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            paths.first[cell + 1] = paths.first[cell] + sp(cell).size();
+        }
         paths.endpoints.resize(paths.first.back());
     }
     for_cells(sp, [&](int cell) {
@@ -917,9 +992,11 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
                 return guide.sample_step(electric, start_pos, displacement, start_r, start_pt, start_pair);
             };
             const Orbit orbit = push(start_coord, u, mu, sp.charge(), sp.mass(), dt, sample, &guess, &cell_size);
-            for (int axis = 0; axis < 3; ++axis)
-                if (!(std::abs(orbit.displacement[axis]) < cell_size[axis]))
+            for (int axis = 0; axis < 3; ++axis) {
+                if (!(std::abs(orbit.displacement[axis]) < cell_size[axis])) {
                     throw std::runtime_error("DriftKinetic displacement reaches one cell, reduce Dt");
+                }
+            }
             const Vector3R end_coord = start_coord + orbit.displacement;
             const Stencil3D<4> start = make_stencil_at<shape, 4>(domain.to_cell_coordinates(start_coord), origin);
             const auto deposit_cb = [&](const Stencil3D<4>& a, const Stencil3D<4>& z, bool local) {
@@ -968,8 +1045,9 @@ inline void deposit_paths(ParticlesArray& sp, const Guide& guide, const Field3d&
             cached = {end_coord, orbit.parallel, mu};
         }
         flush_current_buffer(sp.currentOnGrid, buffer, to_storage_index(origin), domain.grid, policy.periodic);
-        if (moment && moment_buffered)
+        if (moment && moment_buffered) {
             flush_moment_buffer(*moment, moment_buffer, moment_origin, domain.grid, guide.periodic());
+        }
     });
 }
 
@@ -1001,14 +1079,17 @@ inline void finish_paths(ParticlesArray& sp, Paths& paths, const Guide& final_gu
     } else {
         double total_energy_scale = 0.0;
         for (int cell = 0; cell < sp.size(); ++cell) {
-            for (const Particle& p : sp(cell))
+            for (const Particle& p : sp(cell)) {
                 total_energy_scale += 0.5 * sp.mpw() * sp.mass() * p.velocity.squaredNorm();
+            }
         }
-        if (std::abs(defect) > 1e-13 * std::max(1.0, total_energy_scale) || !std::isfinite(defect))
+        if (std::abs(defect) > 1e-13 * std::max(1.0, total_energy_scale) || !std::isfinite(defect)) {
             throw std::runtime_error("DriftKinetic has no parallel energy for correction");
+        }
     }
-    if (!std::isfinite(lambda) || lambda <= 0)
+    if (!std::isfinite(lambda) || lambda <= 0) {
         throw std::runtime_error("DriftKinetic invalid parallel energy correction, reduce Dt");
+    }
     for_cells(sp, [&](int cell) {
         size_t index = paths.first[cell];
         for (Particle& p : sp(cell)) {
@@ -1021,8 +1102,9 @@ inline void finish_paths(ParticlesArray& sp, Paths& paths, const Guide& final_gu
                 // but must stay orthogonal to b to preserve u = p.velocity.dot(b).
                 Vector3R axis = p.velocity - p.velocity.dot(b) * b;
                 const double v2 = p.velocity.squaredNorm();
-                if (axis.squaredNorm() <= 1e-12 * v2 || axis.squaredNorm() <= 1e-28)
+                if (axis.squaredNorm() <= 1e-12 * v2 || axis.squaredNorm() <= 1e-28) {
                     axis = b.cross(std::abs(b.x()) < 0.8 ? Vector3R(1, 0, 0) : Vector3R(0, 1, 0));
+                }
                 axis -= axis.dot(b) * b;
                 p.velocity = (lambda * end.parallel) * b +
                              std::sqrt(2 * end.mu * strength / (sp.mass() * axis.squaredNorm())) * axis;

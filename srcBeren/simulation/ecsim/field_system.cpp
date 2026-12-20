@@ -11,16 +11,18 @@
 
 namespace {
 Vector3I owner_node(const Grid& grid, const FieldBoundaryConditions& boundaries, Vector3I node) {
-    for (int axis = 0; axis < 3; ++axis)
-        if (boundaries.is_periodic(axis))
-            node[axis] = grid.periodic_node_owner(node[axis], axis);
+    for (int axis = 0; axis < 3; ++axis) {
+        node[axis] = grid.node_owner(node[axis], axis, boundaries.is_periodic(axis));
+    }
     return node;
 }
 
 bool is_identity_row(const Operator& matrix, int row) {
-    for (Operator::InnerIterator it(matrix, row); it; ++it)
-        if (it.value() != (it.col() == row ? 1.0 : 0.0))
+    for (Operator::InnerIterator it(matrix, row); it; ++it) {
+        if (it.value() != (it.col() == row ? 1.0 : 0.0)) {
             return false;
+        }
+    }
     return true;
 }
 }   // namespace
@@ -41,15 +43,17 @@ void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domai
     const std::vector<ElectricDirichletEntry>& dirichlet = boundaries.electric_dirichlet(domain);
     impose_dirichlet_rows(storage_IM, dirichlet);
     std::vector<char> prescribed(n, 0);
-    for (const ElectricDirichletEntry& entry : dirichlet) prescribed[entry.row] = 1;
+    for (const ElectricDirichletEntry& entry : dirichlet) {
+        prescribed[entry.row] = 1;
+    }
 
     // Owners are enumerated in storage order, so the unknowns keep the node layout.
     std::vector<int> owner(n);
     unknown_index.assign(n, -1);
     storage_index.clear();
 
-    for (int i = 0; i < grid.size(0); ++i)
-        for (int j = 0; j < grid.size(1); ++j)
+    for (int i = 0; i < grid.size(0); ++i) {
+        for (int j = 0; j < grid.size(1); ++j) {
             for (int k = 0; k < grid.size(2); ++k) {
                 const Vector3I node = owner_node(grid, boundaries, Vector3I(i, j, k));
                 for (int d = 0; d < 3; ++d) {
@@ -61,19 +65,25 @@ void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domai
                     }
                 }
             }
+        }
+    }
     // A separate pass: an image in the lower ghost layer precedes its owner in storage.
-    for (int s = 0; s < n; ++s) unknown_index[s] = unknown_index[owner[s]];
+    for (int s = 0; s < n; ++s) {
+        unknown_index[s] = unknown_index[owner[s]];
+    }
 
     // Owner rows; the columns of all images of a node act on its one unknown.
     std::vector<Trip> trips, fixed;
     trips.reserve(storage_IM.nonZeros());
-    for (int row = 0; row < unknowns(); ++row)
+    for (int row = 0; row < unknowns(); ++row) {
         for (Operator::InnerIterator it(storage_IM, storage_index[row]); it; ++it) {
-            if (unknown_index[it.col()] >= 0)
+            if (unknown_index[it.col()] >= 0) {
                 trips.emplace_back(row, unknown_index[it.col()], it.value());
-            else
+            } else {
                 fixed.emplace_back(row, it.col(), it.value());
+            }
         }
+    }
 
     IM.resize(unknowns(), unknowns());
     IM.setFromTriplets(trips.begin(), trips.end());
@@ -113,7 +123,9 @@ void widen_flags_along_axis(const Array3D<int8_t>& flags, int axis, int radius, 
         const int lo = std::max(0, coordinate - radius) - coordinate;
         const int hi = std::min(size[axis] - 1, coordinate + radius) - coordinate;
         int8_t flagged = 0;
-        for (int d = lo; d <= hi && !flagged; ++d) flagged = flags(cell + d * stride);
+        for (int d = lo; d <= hi && !flagged; ++d) {
+            flagged = flags(cell + d * stride);
+        }
         result(cell) = flagged;
     }
 }
@@ -135,28 +147,36 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied, ShapeType tr
     const int cells = occupied.capacity();
     bool uncovered = false;
 #pragma omp parallel for schedule(static) reduction(|| : uncovered)
-    for (int cell = 0; cell < cells; ++cell) uncovered = uncovered || (occupied(cell) && !covered_cells_(cell));
-    if (!uncovered && transverse_ == transverse)
+    for (int cell = 0; cell < cells; ++cell) {
+        uncovered = uncovered || (occupied(cell) && !covered_cells_(cell));
+    }
+    if (!uncovered && transverse_ == transverse) {
         return false;
+    }
     transverse_ = transverse;
 
     timer::commonTimer timerCover("cover uncovered cells");
     // Margin: doubled after a rebuild that follows the previous one within
     // frequent_rebuild_covers steps (the plasma grows), halved otherwise.
-    if (covers_since_rebuild_ <= frequent_rebuild_covers)
+    if (covers_since_rebuild_ <= frequent_rebuild_covers) {
         cover_margin_ = std::min(2 * cover_margin_, max_cover_margin);
-    else
+    } else {
         cover_margin_ = std::max(min_cover_margin, cover_margin_ / 2);
+    }
     covers_since_rebuild_ = 0;
 
     widen_flags(occupied, cover_margin_, widen_buffer_, covered_cells_);
     int64_t covered = 0;
 #pragma omp parallel for schedule(static) reduction(+ : covered)
-    for (int cell = 0; cell < cells; ++cell) covered += covered_cells_(cell);
+    for (int cell = 0; cell < cells; ++cell) {
+        covered += covered_cells_(cell);
+    }
 
     if (covered > full_cover_fraction * cells) {
 #pragma omp parallel for schedule(static)
-        for (int cell = 0; cell < cells; ++cell) covered_cells_(cell) = 1;
+        for (int cell = 0; cell < cells; ++cell) {
+            covered_cells_(cell) = 1;
+        }
     }
 
     // A cell writes the rows of nodes from one below to one above it on each
@@ -167,11 +187,12 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied, ShapeType tr
     std::vector<int8_t> active_rows(unknowns(), 0);
 
 #pragma omp parallel for collapse(3) schedule(static)
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
             for (int k = 0; k < size.z(); ++k) {
-                if (!node_cells_(i, j, k))
+                if (!node_cells_(i, j, k)) {
                     continue;
+                }
 
                 for (int d = 0; d < 3; ++d) {
                     const int unknown = unknown_index[domain_.vind(i, j, k, d)];
@@ -181,6 +202,8 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied, ShapeType tr
                     }
                 }
             }
+        }
+    }
     timerCover.finish();
 
     build_response(active_rows);
@@ -191,10 +214,11 @@ void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     RECORD_TIMER;
     L = ecsim_response::response_pattern(domain_, periodic_, unknown_index, storage_index, active_rows, &IM,
                                          transverse_);
-    if (transverse_ == ShapeType::Linear)
+    if (transverse_ == ShapeType::Linear) {
         response_layout = ecsim_response::response_layout(L, domain_, unknown_index, storage_index);
-    else
+    } else {
         response_layout = {};
+    }
 
     // Nonzero I-M entries by their positions in L: both rows are sorted, and the
     // columns of an I-M row are a subset of the columns of the L row.
@@ -205,12 +229,16 @@ void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
 #pragma omp parallel for schedule(dynamic, 1024)
     for (int row = 0; row < n; ++row) {
         int nonzero = 0;
-        for (Operator::InnerIterator it(IM, row); it; ++it) nonzero += it.value() != 0.0;
+        for (Operator::InnerIterator it(IM, row); it; ++it) {
+            nonzero += it.value() != 0.0;
+        }
         im_start_[row + 1] = nonzero;
     }
 
     timer::commonTimer timerOffsets("I-M row offsets");
-    for (int row = 0; row < n; ++row) im_start_[row + 1] += im_start_[row];
+    for (int row = 0; row < n; ++row) {
+        im_start_[row + 1] += im_start_[row];
+    }
     timerOffsets.finish();
 
     im_position_ = SmartPtr<int>(im_start_[n]);
@@ -241,7 +269,9 @@ void EcsimFieldSystem::zero_response() {
     const VectorView<double> values(L.valuePtr(), entries);
 
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < entries; ++i) values[i] = 0.0;
+    for (int i = 0; i < entries; ++i) {
+        values[i] = 0.0;
+    }
 }
 
 // An entry of I-M+L is kept when I-M has it or its response exceeds
@@ -263,13 +293,15 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     const VectorView<const int> im_position(im_position_.get(), im_start[n]);
     const VectorView<const double> im_value(im_value_.get(), im_start[n]);
 
-    if (predictor_.rows() != n)
+    if (predictor_.rows() != n) {
         predictor_.resize(n, n);
+    }
 
     const VectorView<int> starts(predictor_.outerIndexPtr(), n + 1);
     const int chunks = (n + chunk_rows - 1) / chunk_rows;
-    if (chunk_offsets_.size != chunks + 1)
+    if (chunk_offsets_.size != chunks + 1) {
         chunk_offsets_ = SmartPtr<int>(chunks + 1);
+    }
     const VectorView<int> chunk_offsets(chunk_offsets_.get(), chunks + 1);
 
     // Kept entries: the response entries above the tolerance and the I-M
@@ -283,9 +315,12 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
         int kept = 0;
 
         for (int row = begin; row < end; ++row) {
-            for (int p = outer[row]; p < outer[row + 1]; ++p) kept += std::abs(response[p]) > LMAT_VALUE_TOLERANCE;
-            for (int k = im_start[row]; k < im_start[row + 1]; ++k)
+            for (int p = outer[row]; p < outer[row + 1]; ++p) {
+                kept += std::abs(response[p]) > LMAT_VALUE_TOLERANCE;
+            }
+            for (int k = im_start[row]; k < im_start[row + 1]; ++k) {
                 kept += std::abs(response[im_position[k]]) <= LMAT_VALUE_TOLERANCE;
+            }
             starts[row + 1] = kept;
         }
         chunk_offsets[chunk + 1] = kept;
@@ -293,7 +328,9 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     timerCount.finish();
 
     chunk_offsets[0] = 0;
-    for (int chunk = 0; chunk < chunks; ++chunk) chunk_offsets[chunk + 1] += chunk_offsets[chunk];
+    for (int chunk = 0; chunk < chunks; ++chunk) {
+        chunk_offsets[chunk + 1] += chunk_offsets[chunk];
+    }
     starts[0] = 0;
 
     timer::commonTimer timerResize("predictor_.resizeNonZeros(...)");
@@ -336,28 +373,33 @@ Field3d EcsimFieldSystem::restrict(const Field3d& field) const {
     Field3d result(unknowns());
 
 #pragma omp parallel for schedule(static)
-    for (int u = 0; u < unknowns(); ++u) result[u] = field[storage_index[u]];
+    for (int u = 0; u < unknowns(); ++u) {
+        result[u] = field[storage_index[u]];
+    }
     return result;
 }
 
 Field3d EcsimFieldSystem::restrict_rhs(const Field3d& rhs) const {
     RECORD_TIMER;
     Field3d result = restrict(rhs);
-    if (fixed_columns_.nonZeros() > 0)
+    if (fixed_columns_.nonZeros() > 0) {
         result -= fixed_columns_ * rhs;
+    }
     return result;
 }
 
 void EcsimFieldSystem::prolong(const Field3d& unknowns, const Field3d& fixed, Field3d& field) const {
     RECORD_TIMER;
 #pragma omp parallel for schedule(static)
-    for (int s = 0; s < std::ssize(unknown_index); ++s)
+    for (int s = 0; s < std::ssize(unknown_index); ++s) {
         field[s] = unknown_index[s] >= 0 ? unknowns[unknown_index[s]] : fixed[s];
+    }
 }
 
 void EcsimFieldSystem::prolong(const Field3d& unknowns, Field3d& field) const {
     RECORD_TIMER;
 #pragma omp parallel for schedule(static)
-    for (int s = 0; s < std::ssize(unknown_index); ++s)
+    for (int s = 0; s < std::ssize(unknown_index); ++s) {
         field[s] = unknown_index[s] >= 0 ? unknowns[unknown_index[s]] : 0.0;
+    }
 }

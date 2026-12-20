@@ -32,32 +32,40 @@
 void SimulationEcsimCorr::init_fields() {
     SimulationEcsimBase::init_fields();
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
-    if (corrector_passes_ < 0)
+    if (corrector_passes_ < 0) {
         throw std::invalid_argument("CorrectorPasses must not be negative");
+    }
     quadratic_point_predictor_ = system_config.value("QuadraticPointPredictor", false);
     drift_paths_.clear();
     const nlohmann::json selection = system_config.value("DriftKinetic", nlohmann::json(false));
     magnetic_feedback_ = selection.is_array();
     if (magnetic_feedback_) {
-        if (selection.empty())
+        if (selection.empty()) {
             throw std::invalid_argument("DriftKinetic needs at least one species");
-        for (const nlohmann::json& name : selection)
-            if (!name.is_string() || !drift_paths_.try_emplace(name.get<std::string>()).second)
+        }
+        for (const nlohmann::json& name : selection) {
+            if (!name.is_string() || !drift_paths_.try_emplace(name.get<std::string>()).second) {
                 throw std::invalid_argument("DriftKinetic requires unique species names");
+            }
+        }
     } else if (!selection.is_boolean()) {
         throw std::invalid_argument("DriftKinetic requires a boolean or array of charged species names");
     }
     drift_kinetic_ = magnetic_feedback_ || selection.get<bool>();
     if (drift_kinetic_) {
-        if (bc_handler.has_reflecting_condition())
+        if (bc_handler.has_reflecting_condition()) {
             throw std::invalid_argument("DriftKinetic does not support reflecting wall conditions");
-        if (system_config.contains("Collider") || system_config.value("DampingType", "None") != "None")
+        }
+        if (system_config.contains("Collider") || system_config.value("DampingType", "None") != "None") {
             throw std::invalid_argument("DriftKinetic excludes Collider and field damping");
+        }
         if (quadratic_point_predictor_ ||
-            (system_config.contains("Collisions") && !system_config.at("Collisions").empty()))
+            (system_config.contains("Collisions") && !system_config.at("Collisions").empty())) {
             throw std::invalid_argument("DriftKinetic excludes collisions and QuadraticPointPredictor");
-        if (!(fieldBInit.norm() > 0) || !fieldBInit.data().allFinite())
+        }
+        if (!(fieldBInit.norm() > 0) || !fieldBInit.data().allFinite()) {
             throw std::invalid_argument("DriftKinetic requires ExternalFieldB");
+        }
     }
     fieldJe.resize(domain.size(), 3);
     fieldJe.setZero();
@@ -67,18 +75,23 @@ void SimulationEcsimCorr::init_fields() {
         trial_B_mid_.resize(domain.size(), 3);
         trial_B_end_.resize(domain.size(), 3);
     }
-    if (magnetic_feedback_ || (!drift_kinetic_ && corrector_passes_ > 0))
+    if (magnetic_feedback_ || (!drift_kinetic_ && corrector_passes_ > 0)) {
         trial_current_.resize(domain.size(), 3);
+    }
 }
 
 void SimulationEcsimCorr::init_particles(const nlohmann::json& config) {
     Simulation::init_particles(config);
-    if (drift_kinetic_ && !magnetic_feedback_)
-        for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+    if (drift_kinetic_ && !magnetic_feedback_) {
+        for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
             drift_paths_.try_emplace(entry.first);
-    for (const std::pair<const std::string, corr_drift::Paths>& entry : drift_paths_)
-        if (!charged_species.contains(entry.first))
+        }
+    }
+    for (const std::pair<const std::string, corr_drift::Paths>& entry : drift_paths_) {
+        if (!charged_species.contains(entry.first)) {
             throw std::invalid_argument("Unknown or neutral DriftKinetic species: " + entry.first);
+        }
+    }
 }
 
 void SimulationEcsimCorr::prepare_step(int timestep) {
@@ -135,8 +148,9 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     const Field3d electric = fieldEp + fieldE_external;
     Field3d current(domain.size(), 3);
     current.setZero();
-    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
         deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt, current);
+    }
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
     return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);
@@ -152,8 +166,9 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     RECORD_TIMER;
     const Field3d endpoint = field_system.restrict_rhs(endpoint_rhs(fieldE, fieldB, fieldJe, dt_));
     const Field3d rhs = field_system.IM * field_system.restrict(0.5 * fieldE - fieldEp) + 0.5 * endpoint;
-    if (rhs.norm() == 0.0)
+    if (rhs.norm() == 0.0) {
         return;
+    }
     Field3d solution(field_system.unknowns());
     solution.setZero();
     double err = 0.0;
@@ -265,8 +280,9 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     continuity_.reset();
     const bool check_continuity = charge_continuity_requested(timestep);
     std::optional<Field3d> charge_before;
-    if (check_continuity)
+    if (check_continuity) {
         charge_before = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
+    }
     advance_neutral_particles(dt);
 
     if (drift_kinetic_) {
@@ -339,16 +355,18 @@ void SimulationEcsimCorr::advance_magnetic_field() {
 void SimulationEcsimCorr::advance_guiding_centers() {
     RECORD_TIMER;
     filtered_current_power_ = 0.0;
-    if (magnetic_feedback_)
+    if (magnetic_feedback_) {
         fieldBFull = fieldBInit + fieldB;
-    else
+    } else {
         fieldBFull = fieldBInit;
+    }
     const corr_drift::Guide start_guide(domain, bc_handler, fieldBFull);
     SecondHalfStepResults kinetic;
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
         ParticlesArray& sp = entry.second.get();
-        if (drift_paths_.contains(entry.first))
+        if (drift_paths_.contains(entry.first)) {
             continue;
+        }
         // Keep the first half current unchanged until the last pass.
         ParticleBoundaryEvents events;
         coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt_, sp.currentOnGrid,
@@ -420,15 +438,17 @@ void SimulationEcsimCorr::advance_guiding_centers() {
                 fieldJe += current;
             }
         }
-        if (commit)
+        if (commit) {
             break;
+        }
         refine_predicted_field(matrix);
     }
     solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
     advance_magnetic_field();
-    if (magnetic_feedback_)
+    if (magnetic_feedback_) {
         fieldBFull = fieldBInit + fieldBn;
+    }
     const corr_drift::Guide final_guide(domain, bc_handler, fieldBFull);
     const Field3d midpoint = 0.5 * (fieldE + fieldEn) + fieldE_external;
     for (std::pair<const std::string, corr_drift::Paths>& entry : drift_paths_) {
@@ -449,8 +469,9 @@ void SimulationEcsimCorr::advance_guiding_centers() {
 void SimulationEcsimCorr::add_wall_birth_field() {
     RECORD_TIMER;
     birth_field_energy_ = 0;
-    if (!has_wall_births(bc_handler.pending_secondaries()))
+    if (!has_wall_births(bc_handler.pending_secondaries())) {
         return;
+    }
     Field3d current(domain.size(), 3);
     current.setZero();
     deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current);

@@ -21,8 +21,9 @@ inline Vector3R response_column(const Vector3R& B, double h, double charge, doub
     Vector3R e{};
     e[column] = 1;
     const Vector3R t = (h * charge / mass) * B;
-    if (reduced)
+    if (reduced) {
         return (weight * h * charge / B.squaredNorm()) * (e.cross(B) + t[column] * B);
+    }
     // Full-orbit midpoint velocity from the Boris rotation.
     return (weight * h * h * charge * charge / (mass * (1 + t.squaredNorm()))) * (e + e.cross(t) + t[column] * t);
 }
@@ -51,7 +52,9 @@ inline Weights edge_weights(const Vector3R& x, int component) {
         const double along = Shape(x[component] - i - 0.5);
         for (int j = 0; j < 3; ++j) {
             const double transverse = Shape2(x[y] - j);
-            for (int k = 0; k < 3; ++k) weights[9 * i + 3 * j + k] = along * transverse * Shape2(x[z] - k);
+            for (int k = 0; k < 3; ++k) {
+                weights[9 * i + 3 * j + k] = along * transverse * Shape2(x[z] - k);
+            }
         }
     }
     return weights;
@@ -88,19 +91,24 @@ inline void add_response_particle(ResponseBlock& block, const ResponseParticle& 
     }
     const Vector3R x = coordinate - Vector3R(origin.x(), origin.y(), origin.z());
     std::array<Weights, 3> scatter;
-    for (int c = 0; c < 3; ++c) scatter[c] = edge_weights(x, c);
+    for (int c = 0; c < 3; ++c) {
+        scatter[c] = edge_weights(x, c);
+    }
     for (int c = 0; c < 3; ++c) {
         const Weights& gather = scatter[c];
         const Vector3R response = response_column(B, h, sp.charge(), sp.mass(), sp.mpw(), item.reduced, c);
         for (int d = 0; d < 3; ++d) {
-            if (response[d] == 0.0)
+            if (response[d] == 0.0) {
                 continue;
+            }
             const Weights& row_weights = scatter[d];
             for (int i = 0; i < edge_count; ++i) {
                 const double factor = row_weights[i] * response[d];
                 double* row = block[d * edge_count + i].data() + c * edge_count;
 #pragma omp simd
-                for (int j = 0; j < edge_count; ++j) row[j] += factor * gather[j];
+                for (int j = 0; j < edge_count; ++j) {
+                    row[j] += factor * gather[j];
+                }
             }
         }
     }
@@ -115,8 +123,9 @@ inline void scatter_response(const ResponseBlock& block, const Vector3I& node, c
         Vector3I n = node - Vector3I::Constant(1) + edge_offset(c, i % edge_count);
         bool stored = true;
         for (int a = 0; a < 3; ++a) {
-            if (periodic[a])
+            if (periodic[a]) {
                 n[a] = domain.grid.periodic_node_owner(n[a], a);
+            }
             stored = stored && n[a] >= 0 && n[a] < sizes[a];
         }
         indices[i] = stored ? system.unknown_index[domain.vind(n.x(), n.y(), n.z(), c)] : -1;
@@ -124,18 +133,21 @@ inline void scatter_response(const ResponseBlock& block, const Vector3I& node, c
     Operator& L = system.L;
     for (int i = 0; i < 3 * edge_count; ++i) {
         const int row = indices[i];
-        if (row < 0)
+        if (row < 0) {
             continue;
+        }
         const int* begin = L.innerIndexPtr() + L.outerIndexPtr()[row];
         const int* end = L.innerIndexPtr() + L.outerIndexPtr()[row + 1];
         for (int j = 0; j < 3 * edge_count; ++j) {
             const int col = indices[j];
-            if (col < 0 || block[i][j] == 0.0)
+            if (col < 0 || block[i][j] == 0.0) {
                 continue;
+            }
             const int* p = std::lower_bound(begin, end, col);
             assert(p != end && *p == col);
-            if (p != end && *p == col)
+            if (p != end && *p == col) {
                 L.valuePtr()[p - L.innerIndexPtr()] += block[i][j];
+            }
         }
     }
 }
@@ -147,10 +159,12 @@ inline void assemble_response(EcsimFieldSystem& system, const Species& species,
     static_assert(SHAPE_CH == ShapeType::Quadratic);
     ResponseScratch local_scratch;
     ResponseScratch& scratch = scratch_storage ? *scratch_storage : local_scratch;
-    if (scratch.occupied.size() != domain.size())
+    if (scratch.occupied.size() != domain.size()) {
         scratch.occupied.resize(domain.size());
-    if (scratch.heads.size() != domain.size())
+    }
+    if (scratch.heads.size() != domain.size()) {
         scratch.heads.resize(domain.size());
+    }
     const int cells = scratch.occupied.capacity();
 #pragma omp parallel for schedule(static)
     for (int cell = 0; cell < cells; ++cell) {
@@ -158,19 +172,23 @@ inline void assemble_response(EcsimFieldSystem& system, const Species& species,
         scratch.heads(cell) = 0;
     }
     size_t count = 0;
-    for (const Species::value_type& entry : species)
-        if (!entry.second->is_neutral())
+    for (const Species::value_type& entry : species) {
+        if (!entry.second->is_neutral()) {
             count += entry.second->get_total_num_of_particles();
+        }
+    }
     scratch.particles.clear();
-    if (scratch.particles.capacity() < count)
+    if (scratch.particles.capacity() < count) {
         scratch.particles.reserve(count);
+    }
 
     const std::array<bool, 3>& periodic = guide.periodic();
     const Vector3I sizes = domain.size();
     for (const Species::value_type& entry : species) {
         const ParticlesArray& sp = *entry.second;
-        if (sp.is_neutral())
+        if (sp.is_neutral()) {
             continue;
+        }
         const bool reduced = paths.contains(entry.first);
         for (int cell = 0; cell < sp.size(); ++cell) {
             for (const Particle& p : sp(cell)) {
@@ -179,13 +197,15 @@ inline void assemble_response(EcsimFieldSystem& system, const Species& species,
                     to_storage_index(linear_half_shifted_origin(x, checked_floor_index(x))) + Vector3I::Constant(1);
                 bool inside = true;
                 for (int a = 0; a < 3; ++a) {
-                    if (periodic[a])
+                    if (periodic[a]) {
                         node[a] = domain.grid.periodic_node_owner(node[a], a);
-                    else
+                    } else {
                         inside = inside && node[a] >= 0 && node[a] < sizes[a];
+                    }
                 }
-                if (!inside)
+                if (!inside) {
                     continue;
+                }
                 const int index = domain.sind(node.x(), node.y(), node.z());
                 scratch.particles.push_back({&p, &sp, reduced, scratch.heads(index)});
                 scratch.heads(index) = scratch.particles.size();
@@ -207,9 +227,12 @@ inline void assemble_response(EcsimFieldSystem& system, const Species& species,
                 try {
                     tiles.for_each_cell(color[t], [&](const Vector3I& node) {
                         size_t index = scratch.heads(node.x(), node.y(), node.z());
-                        if (!index)
+                        if (!index) {
                             return;
-                        for (std::array<double, 3 * edge_count>& row : block) row.fill(0.0);
+                        }
+                        for (std::array<double, 3 * edge_count>& row : block) {
+                            row.fill(0.0);
+                        }
                         while (index) {
                             const ResponseParticle& item = scratch.particles[index - 1];
                             add_response_particle(block, item, domain, guide, 0.5 * dt);
@@ -220,14 +243,16 @@ inline void assemble_response(EcsimFieldSystem& system, const Species& species,
                 } catch (...) {
 #pragma omp critical(corr_response_failure)
                     {
-                        if (!failure)
+                        if (!failure) {
                             failure = std::current_exception();
+                        }
                     }
                 }
             }
         }
     }
-    if (failure)
+    if (failure) {
         std::rethrow_exception(failure);
+    }
 }
 }   // namespace corr_drift
