@@ -46,8 +46,9 @@ void mixed_precision_refines_to_double_accuracy() {
             check::require(std::isfinite(residual) && residual / rhs.norm() <= 1e-9,
                            "mixed solve failed the independent residual criterion");
             check::near(reported_residual, residual, 1e-12 * rhs.norm(), "mixed solve reported an incorrect residual");
-            if (!float_singular)
+            if (!float_singular) {
                 check::near((actual - expected).norm(), 0, 1e-8, "diagonal system has a known solution");
+            }
         }
     }
 }
@@ -65,10 +66,12 @@ void solve_known_system(KnownSystem problem) {
     std::vector<Eigen::Triplet<double>> entries;
     for (int row = 0; row < size; ++row) {
         entries.emplace_back(row, row, identity ? 1 : 4 + row);
-        if (coupled && row + 1 < size)
+        if (coupled && row + 1 < size) {
             entries.emplace_back(row, row + 1, -0.3);
-        if (coupled && row > 0)
+        }
+        if (coupled && row > 0) {
             entries.emplace_back(row, row - 1, 0.2);
+        }
     }
     matrix.setFromTriplets(entries.begin(), entries.end());
     Field3d expected(Vector3I(2, 1, 1), 3), rhs(expected.sizes(), 3), guess(expected.sizes(), 3), diagonal(size);
@@ -89,10 +92,12 @@ void solve_known_system(KnownSystem problem) {
     check::require(solver.info(), "well-conditioned system reported failure");
     check::require(std::isfinite(residual) && residual < 1e-9, "solver returned an incorrect or non-finite solution");
     check::near(solver.error(), residual / rhs.norm(), 1e-10, "reported residual differs from actual");
-    if (exact_guess)
+    if (exact_guess) {
         check::require(solver.iterations() == 0, "exact initial guess should require no iterations");
-    if (identity)
+    }
+    if (identity) {
         check::require(solver.iterations() <= 2, "identity should converge in one alpha step per precision stage");
+    }
 
     rhs.setZero();
     const auto zero = solver.solveWithGuess(rhs, expected);

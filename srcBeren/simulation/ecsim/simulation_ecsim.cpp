@@ -52,10 +52,11 @@ void SimulationEcsim::advance_particle_velocities() {
     for (auto& kv : species) {
         auto& sp = *kv.second;
         // +++ get v'_{n+1} from v_{n} and E'_{n+1/2}
-        if (staggered_ == ShapeType::NGP)
+        if (staggered_ == ShapeType::NGP) {
             algorithmsECSIM::predict_velocity<SHAPE, ShapeType::NGP>(sp, fieldE_full, fieldBFull, dt);
-        else
+        } else {
             algorithmsECSIM::predict_velocity<SHAPE>(sp, fieldE_full, fieldBFull, dt);
+        }
     }
 }
 
@@ -85,10 +86,11 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
 void SimulationEcsim::prepare_diagnostic_currents() {
     for (auto& kv : species) {
         auto& sp = *kv.second;
-        if (staggered_ == ShapeType::NGP)
+        if (staggered_ == ShapeType::NGP) {
             coupling::deposit_point_current<ShapeType::NGP>(sp, sp.currentOnGrid);
-        else
+        } else {
             coupling::deposit_point_current(sp, sp.currentOnGrid);
+        }
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
 }

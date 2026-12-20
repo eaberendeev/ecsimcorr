@@ -35,14 +35,14 @@ class PhysicsValidationTest(unittest.TestCase):
             path.write_bytes(struct.pack("=3i", 2, 2, 2) + bytes(8))
             with self.assertRaises(ValueError):
                 read_field(path)
-            path.write_bytes(struct.pack("=i", 2) + bytes(48))
+            path.write_bytes(b"Beren3D particles 1 48 data\n" + struct.pack("=q", 2) + bytes(48))
             with self.assertRaises(ValueError):
                 read_particles(path)
 
     def test_particle_redistribution_order_does_not_change_comparison(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "particles"
-            path.write_bytes(struct.pack("=i12d", 2, *([2.] * 6 + [1.] * 6)))
+            path = Path(directory) / "particles.backup"
+            path.write_bytes(b"Beren3D particles 1 48 particles\n" + struct.pack("=q12d", 2, *([2.] * 6 + [1.] * 6)))
             self.assertEqual(read_particles(path), (2, [1.] * 6 + [2.] * 6))
 
     def test_executable_snapshot_survives_a_working_tree_rebuild(self):

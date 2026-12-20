@@ -48,9 +48,11 @@ Stencil3D<N> make_stencil_at(const Vector3R& coord, const Vector3I& origin, cons
             stencil(local, Axis::Z) = ShapeFn(double(stencil.node(local, Axis::Z)) - u.z());
         }
     } else {
-        for (Axis axis : {Axis::X, Axis::Y, Axis::Z})
-            for (int local = 0; local < N; ++local)
+        for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
+            for (int local = 0; local < N; ++local) {
                 stencil(local, axis) = ShapeFn(double(stencil.node(local, axis)) - u[axis]);
+            }
+        }
     }
     return stencil;
 }
@@ -62,8 +64,9 @@ inline Vector3I linear_half_shifted_origin(const Vector3R& coord, const Vector3I
     const Vector3R shifted = coord - Vector3R::Constant(0.5);
     const Vector3I offset(shifted.x() < double(cell.x()), shifted.y() < double(cell.y()),
                           shifted.z() < double(cell.z()));
-    for ([[maybe_unused]] Axis axis : {Axis::X, Axis::Y, Axis::Z})
+    for ([[maybe_unused]] Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
         assert(offset[axis] == 0 || cell[axis] > std::numeric_limits<int>::min());
+    }
     return cell - offset;
 }
 
@@ -92,20 +95,22 @@ inline Stencil3D<2> make_linear_stencil_at(const Vector3R& coord, const Vector3I
 template <ShapeType Staggered>
 inline double staggered_upper_weight(double fraction) {
     static_assert(Staggered == ShapeType::Linear || Staggered == ShapeType::NGP);
-    if constexpr (Staggered == ShapeType::NGP)
+    if constexpr (Staggered == ShapeType::NGP) {
         return fraction >= 0.5 ? 1.0 : 0.0;
-    else
+    } else {
         return fraction;
+    }
 }
 
 // A half-shifted Linear stencil with staggered weights on the same two nodes.
 template <ShapeType Staggered>
 inline Stencil3D<2> as_staggered(Stencil3D<2> half_shifted) {
-    if constexpr (Staggered != ShapeType::Linear)
+    if constexpr (Staggered != ShapeType::Linear) {
         for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
             half_shifted(1, axis) = staggered_upper_weight<Staggered>(half_shifted(1, axis));
             half_shifted(0, axis) = 1.0 - half_shifted(1, axis);
         }
+    }
     return half_shifted;
 }
 
@@ -116,9 +121,10 @@ Stencil3D<ST == ShapeType::Linear ? 2 : 3> make_point_stencil(const Vector3R& co
     constexpr int N = ST == ShapeType::Linear ? 2 : 3;
     const Vector3R u = coord - shift;
     Vector3I origin;
-    for (Axis axis : {Axis::X, Axis::Y, Axis::Z})
+    for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
         origin[axis] =
             checked_floor_index(u[axis] + (ST == ShapeType::Linear ? 0.0 : 0.5), ST == ShapeType::Linear ? 0 : -1);
+    }
     return make_stencil_at<ShapeKernel<ST>::weight, N>(coord, origin, shift);
 }
 
@@ -128,10 +134,11 @@ Stencil3D<ST == ShapeType::Linear ? 2 : 3> make_point_stencil(const Vector3R& co
 // the four-node deposition stencil of the same point.
 template <bool along>
 inline double quadratic_electric_weight(const Stencil3D<4>& quadratic, const Stencil3D<2>& sh, Axis axis, int local) {
-    if constexpr (along)
+    if constexpr (along) {
         return sh(local, axis);
-    else
+    } else {
         return quadratic(sh.origin[axis] - quadratic.origin[axis] + local, axis);
+    }
 }
 
 // Four-node deposition envelope anchored to the particle's logical cell.
@@ -140,7 +147,9 @@ inline Vector3I deposition_origin(const Vector3R& coord) {
 }
 
 inline Vector3I deposition_origin(const Vector3I& cell) {
-    for (int d = 0; d < 3; ++d) assert(cell[d] > std::numeric_limits<int>::min());
+    for (int d = 0; d < 3; ++d) {
+        assert(cell[d] > std::numeric_limits<int>::min());
+    }
     return cell - Vector3I::Constant(1);
 }
 
@@ -164,8 +173,9 @@ bool stencil_support_fits(const Stencil3D<N>& stencil, const Vector3R& point) {
         const double lower = double(stencil.origin[d]) + radius - 1.0;
         const double upper = double(stencil.origin[d]) + N - radius;
         assert(std::isfinite(point[d]));
-        if (point[d] < lower || point[d] > upper)
+        if (point[d] < lower || point[d] > upper) {
             return false;
+        }
     }
     return true;
 }
@@ -175,6 +185,8 @@ Vector3I trajectory_stencil_origin(const Vector3R& from, const Vector3R& to) {
     static_assert(ShapeFn == Shape || ShapeFn == Shape2);
     constexpr double shift = ShapeFn == Shape2 ? 0.5 : 0.0;
     Vector3I origin;
-    for (int d = 0; d < 3; ++d) origin[d] = checked_floor_index(std::min(from[d], to[d]) + shift, -1);
+    for (int d = 0; d < 3; ++d) {
+        origin[d] = checked_floor_index(std::min(from[d], to[d]) + shift, -1);
+    }
     return origin;
 }

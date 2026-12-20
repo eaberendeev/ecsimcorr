@@ -30,8 +30,9 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
 template <ShapeType ST, ShapeType Staggered>
 void predict_velocity(ParticlesArray& particles, const Field3d& fieldEp, const Field3d& fieldB, const double dt) {
     RECORD_TIMER;
-    if (particles.is_neutral())
+    if (particles.is_neutral()) {
         return;
+    }
 
     static_assert(ST == ShapeType::Linear, "Predict velocity supports Linear shape only");
     predict_velocity_impl_linear<Staggered>(particles, fieldEp, fieldB, dt);

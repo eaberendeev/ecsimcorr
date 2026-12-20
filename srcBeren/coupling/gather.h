@@ -14,8 +14,9 @@
 // GridNodeView adds GHOST_CELLS to logical indices at compile time.
 // Validate matching vector storage once before the particle loop.
 inline void require_gather_grid(const Field3d& field, const Grid& grid) {
-    if (field.sizes() != grid.size() || field.nd() != 3)
+    if (field.sizes() != grid.size() || field.nd() != 3) {
         throw std::invalid_argument("Gather requires matching vector storage");
+    }
 }
 
 // Lowest-order Whitney edge reconstruction: E_d is constant along d and
@@ -127,9 +128,10 @@ inline double gather_quadratic_electric_component(const GridNodeView<const Field
         double plane = 0.0;
         for (int y = 0; y < ny; ++y) {
             double row = 0.0;
-            for (int z = 0; z < nz; ++z)
+            for (int z = 0; z < nz; ++z) {
                 row += quadratic_electric_weight<component == 2>(quadratic, sh, Axis::Z, z) *
                        field(i + x, j + y, k + z, component);
+            }
             plane += quadratic_electric_weight<component == 1>(quadratic, sh, Axis::Y, y) * row;
         }
         result += quadratic_electric_weight<component == 0>(quadratic, sh, Axis::X, x) * plane;
@@ -140,8 +142,9 @@ inline double gather_quadratic_electric_component(const GridNodeView<const Field
 // quadratic is the deposition stencil of the point (origin one node below its cell).
 inline Vector3R gather_quadratic_electric(const GridNodeView<const Field3d>& field, const Stencil3D<4>& quadratic,
                                           const Stencil3D<2>& sh) {
-    for ([[maybe_unused]] Axis axis : {Axis::X, Axis::Y, Axis::Z})
+    for ([[maybe_unused]] Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
         assert(sh.origin[axis] - quadratic.origin[axis] == 0 || sh.origin[axis] - quadratic.origin[axis] == 1);
+    }
     return {gather_quadratic_electric_component<0>(field, quadratic, sh),
             gather_quadratic_electric_component<1>(field, quadratic, sh),
             gather_quadratic_electric_component<2>(field, quadratic, sh)};

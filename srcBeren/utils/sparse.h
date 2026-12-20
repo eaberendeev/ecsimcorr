@@ -305,18 +305,21 @@ inline Operator parallel_sparse_addition3(const Operator& A, double alpha, const
 
             if (col_a < col_b) {
                 double val = alpha * it_a.value();
-                if (val != 0.0)
+                if (val != 0.0) {
                     ++count;   // Проверяем val, а не alpha != 0
+                }
                 ++it_a;
             } else if (col_b < col_a) {
                 double val = beta * it_b.value();
-                if (val != 0.0)
+                if (val != 0.0) {
                     ++count;   // Проверяем val, а не beta != 0
+                }
                 ++it_b;
             } else {
                 double val = alpha * it_a.value() + beta * it_b.value();
-                if (val != 0.0)
+                if (val != 0.0) {
                     ++count;
+                }
                 ++it_a;
                 ++it_b;
             }
@@ -357,8 +360,9 @@ inline Operator parallel_sparse_addition3(const Operator& A, double alpha, const
                     C_inner[pos] = col_a;
                     pos++;
                 }
-                if (it_a)
+                if (it_a) {
                     ++it_a;
+                }
             } else if (col_b < col_a) {
                 double val = beta * it_b.value();
                 if (val != 0.0) {
@@ -366,8 +370,9 @@ inline Operator parallel_sparse_addition3(const Operator& A, double alpha, const
                     C_inner[pos] = col_b;
                     pos++;
                 }
-                if (it_b)
+                if (it_b) {
                     ++it_b;
+                }
             } else {
                 double val = alpha * it_a.value() + beta * it_b.value();
                 if (val != 0.0) {
@@ -375,10 +380,12 @@ inline Operator parallel_sparse_addition3(const Operator& A, double alpha, const
                     C_inner[pos] = col_a;
                     pos++;
                 }
-                if (it_a)
+                if (it_a) {
                     ++it_a;
-                if (it_b)
+                }
+                if (it_b) {
                     ++it_b;
+                }
             }
         }
     }

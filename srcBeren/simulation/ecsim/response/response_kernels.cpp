@@ -59,8 +59,9 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
     Vector3R predicted = Vector3R::Zero();
     if (current) {
         const Vector3R& v = particle.velocity;
-        for (int c = 0; c < 3; ++c)
+        for (int c = 0; c < 3; ++c) {
             predicted[c] = betaI * (matB[c][0] * v.x() + matB[c][1] * v.y() + matB[c][2] * v.z());
+        }
     }
 
     for (int i = 0; i < 3; ++i) {
@@ -240,8 +241,9 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
         }
         if (current) {
             const Vector3R& v = particles[i].velocity;
-            for (int c = 0; c < 3; ++c)
+            for (int c = 0; c < 3; ++c) {
                 predicted(i, c) = betaI * (tmp[c][0] * v.x() + tmp[c][1] * v.y() + tmp[c][2] * v.z());
+            }
         }
     }
 
@@ -262,8 +264,9 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
                         sx(l, i) * sy(l, j) * sz05(l, k),
                     };
                     sAll(ix).row(l) = weights;
-                    if (current)
+                    if (current) {
                         sums += predicted.row(l).transpose().cwiseProduct(weights);
+                    }
                 }
 
                 idxAll[ix] = {

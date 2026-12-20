@@ -41,9 +41,13 @@ std::vector<std::array<int, 4>> ordered_couplings(int c1) {
     for (int c2 = 0; c2 < 3; ++c2) {
         Vector3I lo, hi;
         coupling_box(c1, c2, lo, hi);
-        for (int dx = lo.x(); dx <= hi.x(); ++dx)
-            for (int dy = lo.y(); dy <= hi.y(); ++dy)
-                for (int dz = lo.z(); dz <= hi.z(); ++dz) keys.push_back({dx, dy, dz, c2});
+        for (int dx = lo.x(); dx <= hi.x(); ++dx) {
+            for (int dy = lo.y(); dy <= hi.y(); ++dy) {
+                for (int dz = lo.z(); dz <= hi.z(); ++dz) {
+                    keys.push_back({dx, dy, dz, c2});
+                }
+            }
+        }
     }
     std::sort(keys.begin(), keys.end());
     return keys;
@@ -54,29 +58,37 @@ std::array<int, box_entries> canonical_positions(int c1) {
     const std::vector<std::array<int, 4>> keys = ordered_couplings(c1);
     std::array<int, box_entries> positions;
     positions.fill(-1);
-    for (int p = 0; p < std::ssize(keys); ++p)
+    for (int p = 0; p < std::ssize(keys); ++p) {
         positions[box_index(keys[p][3], Vector3I(keys[p][0], keys[p][1], keys[p][2]))] = p;
+    }
     return positions;
 }
 
 template <typename RowIdx, typename ColIdx>
 void fill_block_positions(const std::array<int, box_entries>& canonical, std::array<int, layout_entries>& position) {
-    for (int x1 = 0; x1 < RowIdx::size_x; ++x1)
-        for (int y1 = 0; y1 < RowIdx::size_y; ++y1)
-            for (int z1 = 0; z1 < RowIdx::size_z; ++z1)
-                for (int x2 = 0; x2 < ColIdx::size_x; ++x2)
-                    for (int y2 = 0; y2 < ColIdx::size_y; ++y2)
+    for (int x1 = 0; x1 < RowIdx::size_x; ++x1) {
+        for (int y1 = 0; y1 < RowIdx::size_y; ++y1) {
+            for (int z1 = 0; z1 < RowIdx::size_z; ++z1) {
+                for (int x2 = 0; x2 < ColIdx::size_x; ++x2) {
+                    for (int y2 = 0; y2 < ColIdx::size_y; ++y2) {
                         for (int z2 = 0; z2 < ColIdx::size_z; ++z2) {
                             const Vector3I offset(x2 + ColIdx::offset_x - x1 - RowIdx::offset_x,
                                                   y2 + ColIdx::offset_y - y1 - RowIdx::offset_y,
                                                   z2 + ColIdx::offset_z - z1 - RowIdx::offset_z);
                             bool inside = true;
-                            for (int a = 0; a < 3; ++a) inside = inside && offset[a] >= -2 && offset[a] <= 2;
+                            for (int a = 0; a < 3; ++a) {
+                                inside = inside && offset[a] >= -2 && offset[a] <= 2;
+                            }
                             const int r = RowIdx::calculate(x1, y1, z1);
                             const int c = ColIdx::calculate(x2, y2, z2);
                             position[((RowIdx::dir * block_nodes + r) * 3 + ColIdx::dir) * block_nodes + c] =
                                 inside ? canonical[box_index(ColIdx::dir, offset)] : -1;
                         }
+                    }
+                }
+            }
+        }
+    }
 }
 
 template <typename RowIdx>
@@ -119,8 +131,9 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 #pragma omp parallel for schedule(dynamic, 1024)
     for (int row = 0; row < n; ++row) {
         const int begin = response.outerIndexPtr()[row];
-        if (response.outerIndexPtr()[row + 1] - begin != full_row)
+        if (response.outerIndexPtr()[row + 1] - begin != full_row) {
             continue;
+        }
 
         const std::array<int, 4> node = grid.pos_vind_range(storage_index[row]);
         const int c1 = node[3];
@@ -128,17 +141,21 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
         for (int c2 = 0; c2 < 3 && regular; ++c2) {
             Vector3I lo, hi;
             coupling_box(c1, c2, lo, hi);
-            for (int dx = lo.x(); dx <= hi.x() && regular; ++dx)
-                for (int dy = lo.y(); dy <= hi.y() && regular; ++dy)
+            for (int dx = lo.x(); dx <= hi.x() && regular; ++dx) {
+                for (int dy = lo.y(); dy <= hi.y() && regular; ++dy) {
                     for (int dz = lo.z(); dz <= hi.z() && regular; ++dz) {
                         const Vector3I neighbor(node[0] + dx, node[1] + dy, node[2] + dz);
                         bool stored = true;
-                        for (int a = 0; a < 3; ++a) stored = stored && neighbor[a] >= 0 && neighbor[a] < grid.size(a);
+                        for (int a = 0; a < 3; ++a) {
+                            stored = stored && neighbor[a] >= 0 && neighbor[a] < grid.size(a);
+                        }
                         const int column =
                             stored ? unknown_index[domain.vind(neighbor.x(), neighbor.y(), neighbor.z(), c2)] : -1;
                         const int p = canonical[c1][box_index(c2, Vector3I(dx, dy, dz))];
                         regular = column >= 0 && response.innerIndexPtr()[begin + p] == column;
                     }
+                }
+            }
         }
 
         layout.regular[row] = regular;
@@ -164,8 +181,7 @@ void pattern_row(int row, const Domain& domain, const std::array<bool, 3>& perio
             Vector3I neighbor(node[0] + coupling[0], node[1] + coupling[1], node[2] + coupling[2]);
             bool stored = true;
             for (int a = 0; a < 3; ++a) {
-                if (periodic[a])
-                    neighbor[a] = grid.periodic_node_owner(neighbor[a], a);
+                neighbor[a] = grid.node_owner(neighbor[a], a, periodic[a]);
                 stored = stored && neighbor[a] >= 0 && neighbor[a] < grid.size(a);
             }
             const int column =
@@ -221,7 +237,9 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
     }
 
     starts[0] = 0;
-    for (int row = 0; row < n; ++row) starts[row + 1] += starts[row];
+    for (int row = 0; row < n; ++row) {
+        starts[row + 1] += starts[row];
+    }
     pattern.resizeNonZeros(starts[n]);
     const VectorView<int> inner(pattern.innerIndexPtr(), starts[n]);
     const VectorView<double> values(pattern.valuePtr(), starts[n]);
@@ -241,9 +259,11 @@ void mark_occupied_cells(const ParticlesArray& species, Array3D<int8_t>& occupie
     RECORD_TIMER;
     assert(occupied.size() == species.cells().size() && "one flag per storage cell");
 #pragma omp parallel for schedule(static)
-    for (int cell = 0; cell < species.size(); ++cell)
-        if (!species(cell).empty())
+    for (int cell = 0; cell < species.size(); ++cell) {
+        if (!species(cell).empty()) {
             occupied(cell) = 1;
+        }
+    }
 }
 
 namespace {
@@ -257,7 +277,9 @@ void add_row(const RowBlock<3 * block_nodes>& block, Operator& response) {
 
     int p = 0;
     for (int e = 0; e < block.nnz; ++e) {
-        while (columns[p] < block.columns[e]) ++p;
+        while (columns[p] < block.columns[e]) {
+            ++p;
+        }
         assert(columns[p] == block.columns[e] && "response entry outside the fixed pattern");
         values[p] += block.values[e];
     }
@@ -280,16 +302,18 @@ void collect_block_row(int rowIdx, int i_cell, int j_cell, int k_cell, const Blo
                     const int col =
                         unknown_index[domain.vind(i_cell + x2 + ColIdx::offset_x, j_cell + y2 + ColIdx::offset_y,
                                                   k_cell + z2 + ColIdx::offset_z, ColIdx::dir)];
-                    if (col < 0)
+                    if (col < 0) {
                         continue;
+                    }
                     sorted = sorted && (rowBlock.nnz == 0 || rowBlock.columns[rowBlock.nnz - 1] < col);
                     rowBlock.push_back_value(col, val);
                 }
             }
         }
     }
-    if (!sorted)
+    if (!sorted) {
         rowBlock.sort_and_merge();
+    }
 }
 
 // Add the couplings of one block row to a regular row at their known positions.
@@ -298,14 +322,16 @@ void add_regular_row(int row, int rowIdx, const Block_t& block, const ResponseLa
                      Operator& response) {
     double* values = response.valuePtr() + response.outerIndexPtr()[row];
     const int* position = &layout.position[(baseDir / 3 * block_nodes + rowIdx) * 3 * block_nodes];
-    for (int c2 = 0; c2 < 3; ++c2)
+    for (int c2 = 0; c2 < 3; ++c2) {
         for (int c = 0; c < block_nodes; ++c) {
             const double val = block(rowIdx, c, baseDir + c2);
             const int p = position[c2 * block_nodes + c];
             assert((p >= 0 || val == 0.0) && "a particle couples outside the response pattern");
-            if (p >= 0 && std::abs(val) > tolerance)
+            if (p >= 0 && std::abs(val) > tolerance) {
                 values[p] += val;
+            }
         }
+    }
 }
 
 template <typename RowIdx, int baseDir, typename Block_t>
@@ -319,8 +345,9 @@ void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, co
                     unknown_index[domain.vind(i_cell + x1 + RowIdx::offset_x, j_cell + y1 + RowIdx::offset_y,
                                               k_cell + z1 + RowIdx::offset_z, RowIdx::dir)];
 
-                if (row < 0)
+                if (row < 0) {
                     continue;
+                }
 
                 const int rowIdx = RowIdx::calculate(x1, y1, z1);
                 if (layout.regular[row]) {
@@ -414,9 +441,10 @@ void accumulate_cell_particles(const std::vector<Particle>& currVec, const Parti
             assert(accumulated == offset);
         }
     } else {
-        for (const Particle& particle : currVec)
+        for (const Particle& particle : currVec) {
             update_Lmat2<Staggered>(particle, domain, species.charge(), species.mass(), species.mpw(), fieldB, dt,
                                     tmpBlock, current);
+        }
     }
 
     assert(to_storage_index(cell_origin) == storage_cell && "particles are grouped by their storage cell");
@@ -433,10 +461,13 @@ void add_predicted_current(const PredictedCurrent& buffer, const Vector3I& stora
             const int iy = start.y() + m;
             for (int l = 0; l < 3; ++l) {
                 const int iz = start.z() + l;
-                if (ix < 0 || iy < 0 || iz < 0 || ix >= sizes.x() || iy >= sizes.y() || iz >= sizes.z())
+                if (ix < 0 || iy < 0 || iz < 0 || ix >= sizes.x() || iy >= sizes.y() || iz >= sizes.z()) {
                     continue;
+                }
 
-                for (int d = 0; d < 3; ++d) field(ix, iy, iz, d) += buffer(n, m, l, d);
+                for (int d = 0; d < 3; ++d) {
+                    field(ix, iy, iz, d) += buffer(n, m, l, d);
+                }
             }
         }
     }
@@ -454,8 +485,9 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
     bool isEmpty = true;
     for (const ParticlesArray* species : charged) {
         const std::vector<Particle>& currVec = (*species)(i, j, k);
-        if (currVec.empty())
+        if (currVec.empty()) {
             continue;
+        }
 
         if (isEmpty) {
             tmpBlock.setZero();
@@ -465,14 +497,16 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
         accumulate_cell_particles<Staggered>(currVec, *species, fieldB, domain, dt, storage_cell, tmpBlock,
                                              current ? &cellCurrent : nullptr);
     }
-    if (isEmpty)
+    if (isEmpty) {
         return;
+    }
 
     add_block_rows<XIndexer, 0>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
     add_block_rows<YIndexer, 3>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
     add_block_rows<ZIndexer, 6>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
-    if (current)
+    if (current) {
         add_predicted_current(cellCurrent, storage_cell, *current);
+    }
 }
 
 }   // namespace
@@ -490,15 +524,19 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
     static_assert(ST == ShapeType::Linear, "ECSIM response supports Linear shape only");
     RECORD_TIMER;
     std::vector<const ParticlesArray*> charged;
-    for (const Species::value_type& entry : species)
-        if (!entry.second->is_neutral())
+    for (const Species::value_type& entry : species) {
+        if (!entry.second->is_neutral()) {
             charged.push_back(entry.second.get());
-    if (charged.empty())
+        }
+    }
+    if (charged.empty()) {
         return;
+    }
 
     const Vector3I cells = charged.front()->cells().size();
-    for ([[maybe_unused]] const ParticlesArray* sp : charged)
+    for ([[maybe_unused]] const ParticlesArray* sp : charged) {
         assert(sp->cells().size() == cells && "species share the cell grid");
+    }
 
     const CellTiles tiles(cells, domain.num_cells(), 2, omp_get_max_threads());
 
@@ -508,11 +546,12 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
         Block tmpBlock;
         for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
 #pragma omp for schedule(dynamic, 1)
-            for (int t = 0; t < std::ssize(tiles_of_color); ++t)
+            for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
                 tiles.for_each_cell(tiles_of_color[t], [&](const Vector3I& cell) {
                     accumulate_cell<Staggered>(charged, fieldB, domain, dt, unknown_index, layout, cell, tmpBlock,
                                                response, current);
                 });
+            }
         }
     }
 }

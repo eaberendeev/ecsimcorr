@@ -44,9 +44,10 @@ inline void decompose_quadratic_point_component(const Stencil3D<4>& quadratic, c
         const double wx = value * quadratic_electric_weight<component == 0>(quadratic, sh, Axis::X, x);
         for (int y = 0; y < ny; ++y) {
             const double wxy = wx * quadratic_electric_weight<component == 1>(quadratic, sh, Axis::Y, y);
-            for (int z = 0; z < nz; ++z)
+            for (int z = 0; z < nz; ++z) {
                 buffer(offset.x() + x, offset.y() + y, offset.z() + z, component) +=
                     wxy * quadratic_electric_weight<component == 2>(quadratic, sh, Axis::Z, z);
+            }
         }
     }
 }
@@ -72,16 +73,18 @@ void deposit_point_current(const ParticlesArray& particles, Field3d& fieldJ);
 template <ShapeType ST = SHAPE>
 inline void drift_and_deposit_current(ParticlesArray& sp, double dt, Field3d& fieldJ,
                                       const PathPolicy& policy = PathPolicy::none()) {
-    if (sp.is_neutral())
+    if (sp.is_neutral()) {
         return;
+    }
     ::move_and_calc_current<ST>(sp.cells(), sp.get_domain(), sp.charge(), sp.mpw(), dt, fieldJ, policy);
 }
 
 template <ShapeType ST = SHAPE>
 inline void drift_and_deposit_current_reference(ParticlesArray& sp, double dt, Field3d& fieldJ,
                                                 const PathPolicy& policy = PathPolicy::none()) {
-    if (sp.is_neutral())
+    if (sp.is_neutral()) {
         return;
+    }
     ::move_and_calc_current_reference<ST>(sp.cells(), sp.get_domain(), sp.charge(), sp.mpw(), dt, fieldJ, policy);
 }
 

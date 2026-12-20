@@ -31,13 +31,16 @@ void yee_gather_reproduces_affine_fields() {
     domain.init(Vector3I(6, 5, 4), Vector3R(0.7, 1.1, 0.9));
     Field3d e(domain.size(), 3), b(domain.size(), 3);
     const auto value = [](const Vector3R& r, int d) { return 1.3 + d + 0.2 * r.x() - 0.3 * r.y() + 0.4 * r.z(); };
-    for (int i = 0; i < domain.size().x(); ++i)
-        for (int j = 0; j < domain.size().y(); ++j)
-            for (int k = 0; k < domain.size().z(); ++k)
+    for (int i = 0; i < domain.size().x(); ++i) {
+        for (int j = 0; j < domain.size().y(); ++j) {
+            for (int k = 0; k < domain.size().z(); ++k) {
                 for (int d = 0; d < 3; ++d) {
                     e(i, j, k, d) = value(domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d), d);
                     b(i, j, k, d) = value(domain.storage_node_position(i, j, k, FieldType::MAGNETIC, d), d);
                 }
+            }
+        }
+    }
     for (int sample = 0; sample < 20; ++sample) {
         const Vector3R normalized(1.1 + sample * 0.11, 1.3 + sample * 0.07, 1.2 + sample * 0.03);
         const Vector3R physical(normalized.x() * 0.7, normalized.y() * 1.1, normalized.z() * 0.9);
@@ -60,8 +63,9 @@ void deposit_preserves_charge_or_particle_number() {
     domain.init(Vector3I(6, 5, 4), Vector3R(0.7, 1.1, 0.9));
     for (bool neutral : {false, true}) {
         ParticlesArray sp(check::species("species", neutral ? 0 : -2, 3, 2, 10), domain);
-        for (int i = 0; i < 12; ++i)
+        for (int i = 0; i < 12; ++i) {
             sp.add_particle(Particle(Vector3R(0.8 + i * 0.15, 1.4, 1.3), Vector3R(0.03, 0.02, 0.01)));
+        }
         Field3d density(domain.size(), 1);
         coupling::deposit_density<ST>(sp, density);
         const Field3d actual = density;
@@ -87,10 +91,15 @@ void common_deposits_have_explicit_accumulation_contracts() {
     for (int repeat = 1; repeat <= 2; ++repeat) {
         coupling::deposit_point_current(species, current);
         Vector3R integral(0, 0, 0);
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
-                for (int k = 0; k < domain.size().z(); ++k)
-                    for (int d = 0; d < 3; ++d) integral[d] += current(i, j, k, d);
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
+                for (int k = 0; k < domain.size().z(); ++k) {
+                    for (int d = 0; d < 3; ++d) {
+                        integral[d] += current(i, j, k, d);
+                    }
+                }
+            }
+        }
         check::vector(integral, double(repeat) * expected_current, 1e-13, "point current accumulates q*mpw*v");
     }
     Field3d moment(domain.size(), 1);
@@ -110,13 +119,17 @@ void kinetic_moments_are_independent_of_threads() {
     domain.init(Vector3I(8, 6, 4), Vector3R(1, 1, 1));
     ParticlesArray sp(check::species("beam", -1, 2, 1, 1), domain);
     long double expected[3] = {};
-    for (int i = 0; i < 8; ++i)
-        for (int j = 0; j < 6; ++j)
+    for (int i = 0; i < 8; ++i) {
+        for (int j = 0; j < 6; ++j) {
             for (int k = 0; k < 4; ++k) {
                 const Vector3R velocity(0.01 * (1 + i), 0.03 * (1 + j), 0.07 * (1 + k));
                 sp.add_particle(Particle(Vector3R(i + 0.25, j + 0.25, k + 0.25), velocity));
-                for (int d = 0; d < 3; ++d) expected[d] += static_cast<long double>(velocity[d]) * velocity[d];
+                for (int d = 0; d < 3; ++d) {
+                    expected[d] += static_cast<long double>(velocity[d]) * velocity[d];
+                }
             }
+        }
+    }
     const int original_threads = omp_get_max_threads();
     omp_set_num_threads(1);
     const ParticleMoments baseline = sp.diagnostic_moments();
@@ -128,9 +141,10 @@ void kinetic_moments_are_independent_of_threads() {
     }
     omp_set_num_threads(original_threads);
     check::equal(baseline.count, 8 * 6 * 4, "moments lost particles");
-    for (int d = 0; d < 3; ++d)
+    for (int d = 0; d < 3; ++d) {
         check::near(baseline.kinetic[d], static_cast<double>(expected[d]), 1e-13,
                     "kinetic moment differs from the independent particle sum");
+    }
 }
 
 void cylindrical_second_moment_has_correct_energy_trace() {
@@ -167,28 +181,34 @@ void current_buffer_flush_uses_actual_grid_footprint() {
         const std::array<Vector3I, 5> raw_origins{{Vector3I(0, 1, 2), Vector3I(-1, 1, 2), sizes - Vector3I(3, 2, 1),
                                                    Vector3I(-5, 0, 0), Vector3I(sizes.x() + 1, 0, 0)}};
         CurrentBuffer<4> buffer;
-        for (int x = 0; x < 4; ++x)
-            for (int y = 0; y < 4; ++y)
-                for (int z = 0; z < 4; ++z)
-                    for (int d = 0; d < 3; ++d) buffer(x, y, z, d) = 1 + x + 4 * y + 16 * z + 64 * d;
+        for (int x = 0; x < 4; ++x) {
+            for (int y = 0; y < 4; ++y) {
+                for (int z = 0; z < 4; ++z) {
+                    for (int d = 0; d < 3; ++d) {
+                        buffer(x, y, z, d) = 1 + x + 4 * y + 16 * z + 64 * d;
+                    }
+                }
+            }
+        }
         for (const Vector3I& raw_origin : raw_origins) {
             Field3d field(sizes, 3);
             field.data().setConstant(0.125);
             const Vector3I logical_origin = raw_origin - Vector3I::Constant(ghost);
             flush_current_buffer(field, buffer, to_storage_index(logical_origin));
-            for (int i = 0; i < sizes.x(); ++i)
-                for (int j = 0; j < sizes.y(); ++j)
+            for (int i = 0; i < sizes.x(); ++i) {
+                for (int j = 0; j < sizes.y(); ++j) {
                     for (int k = 0; k < sizes.z(); ++k) {
                         const Vector3I local = Vector3I(i, j, k) - raw_origin;
                         const bool inside = local.x() >= 0 && local.x() < 4 && local.y() >= 0 && local.y() < 4 &&
                                             local.z() >= 0 && local.z() < 4;
                         for (int d = 0; d < 3; ++d) {
-                            const double expected =
-                                0.125 + (inside ? buffer(local.x(), local.y(), local.z(), d) : 0);
+                            const double expected = 0.125 + (inside ? buffer(local.x(), local.y(), local.z(), d) : 0);
                             check::near(field(i, j, k, d), expected, 0,
                                         "current flush matches raw footprint, ghost=" + std::to_string(ghost));
                         }
                     }
+                }
+            }
         }
     }
 }
@@ -235,8 +255,8 @@ void trajectory_current_uses_actual_halo() {
         coupling::deposit_density<ST>(optimized, density);
         Vector3R total_current(0.0, 0.0, 0.0);
         const std::string context = "trajectory deposit, ghost=" + std::to_string(ghost);
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
                 for (int k = 0; k < domain.size().z(); ++k) {
                     const auto& current = optimized.currentOnGrid;
                     const double div = (current(i, j, k, 0) - (i > 0 ? current(i - 1, j, k, 0) : 0)) / cell_size.x() +
@@ -250,6 +270,8 @@ void trajectory_current_uses_actual_halo() {
                         total_current[d] += current(i, j, k, d);
                     }
                 }
+            }
+        }
         check::vector(total_current, expected_current, 2e-13, context + " total current equals q*mpw*displacement/dt");
     }
 }
@@ -267,7 +289,9 @@ void second_moment_uses_actual_halo() {
         Vector3R expected_first(0.0, 0.0, 0.0);
         for (size_t n = 0; n < positions.size(); ++n) {
             Vector3R position;
-            for (int d = 0; d < 3; ++d) position[d] = positions[n][d] * cell_size[d];
+            for (int d = 0; d < 3; ++d) {
+                position[d] = positions[n][d] * cell_size[d];
+            }
             const Vector3R velocity(1.5 + n, -2, 0.75);
             species.add_particle(Particle(position, velocity));
             const double moment = 3 * 0.5 * velocity.x() * velocity.x();
@@ -280,8 +304,8 @@ void second_moment_uses_actual_halo() {
         coupling::deposit_second_moment(species, moment, vx, vx);
         double actual_total = 0;
         Vector3R actual_first(0.0, 0.0, 0.0);
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
                 for (int k = 0; k < domain.size().z(); ++k) {
                     const double value = moment(i, j, k, 0);
                     check::require(std::isfinite(value), "finite second-moment deposit with negative lower halo point");
@@ -289,6 +313,8 @@ void second_moment_uses_actual_halo() {
                     actual_first += value * Vector3R((i - ghost) * cell_size.x(), (j - ghost) * cell_size.y(),
                                                      (k - ghost) * cell_size.z());
                 }
+            }
+        }
         check::near(actual_total, expected_total, 1e-13, "second-moment total for actual grid halo");
         check::vector(actual_first, expected_first, 1e-13, "second-moment spatial first moment for actual grid halo");
     }
@@ -323,9 +349,10 @@ void esirkepov_stencil_kernels_agree() {
     }};
     for (const auto& [from, to] : segments) {
         Vector3I origin;
-        for (int d = 0; d < 3; ++d)
+        for (int d = 0; d < 3; ++d) {
             origin[d] =
                 static_cast<int>(std::floor(std::min(from[d], to[d]) + (ST == ShapeType::Quadratic ? 0.5 : 0.0))) - 1;
+        }
         const auto start = make_stencil_at<weight, 4>(from, origin);
         const auto end = make_stencil_at<weight, 4>(to, origin);
         CurrentBuffer<4> reference, optimized;
@@ -346,8 +373,8 @@ void oblique_trajectories_obey_charge_continuity() {
     Domain domain;
     const Vector3R cell_size(0.7, 1.1, 0.9);
     domain.init(Vector3I(8, 8, 8), cell_size);
-    for (double displacement : {0.8, 1.0})
-        for (int direction : {-1, 1})
+    for (double displacement : {0.8, 1.0}) {
+        for (int direction : {-1, 1}) {
             for (int impl = 0; impl < 3; ++impl) {
                 ParticlesArray sp(check::species("beam"), domain);
                 sp.add_particle(Particle(
@@ -358,11 +385,11 @@ void oblique_trajectories_obey_charge_continuity() {
                 coupling::deposit_density<ST>(sp, density);
                 const Field3d before = density;
                 sp.currentOnGrid.setZero();
-                if (impl == 0)
+                if (impl == 0) {
                     coupling::drift_and_deposit_current<ST>(sp, 1.0, sp.currentOnGrid);
-                else if (impl == 1)
+                } else if (impl == 1) {
                     coupling::drift_and_deposit_current_reference<ST>(sp, 1.0, sp.currentOnGrid);
-                else {
+                } else {
                     Field3d zero(domain.size(), 3);
                     zero.setZero();
                     double work = 0;
@@ -371,8 +398,8 @@ void oblique_trajectories_obey_charge_continuity() {
                 sp.update_cells(domain);
                 coupling::deposit_density<ST>(sp, density);
                 double error = 0;
-                for (int i = 1; i < domain.size().x() - 1; ++i)
-                    for (int j = 1; j < domain.size().y() - 1; ++j)
+                for (int i = 1; i < domain.size().x() - 1; ++i) {
+                    for (int j = 1; j < domain.size().y() - 1; ++j) {
                         for (int k = 1; k < domain.size().z() - 1; ++k) {
                             const auto& current = sp.currentOnGrid;
                             const double div = (current(i, j, k, 0) - current(i - 1, j, k, 0)) / cell_size.x() +
@@ -382,8 +409,12 @@ void oblique_trajectories_obey_charge_continuity() {
                             check::require(std::isfinite(residual), "nonfinite moving-charge continuity residual");
                             error = std::max(error, std::abs(residual));
                         }
+                    }
+                }
                 check::near(error, 0, 1e-13, "charge continuity for an oblique trajectory up to one cell per axis");
             }
+        }
+    }
 }
 
 // Predicted current J = q w (v + v x b + b (v . b)) / (1 + b^2), b = dt/2 q/m B,
@@ -394,7 +425,7 @@ void predicted_current_reference(const ParticlesArray& particles, const Field3d&
     const double q_m = particles.charge() / particles.mass();
     const double qw = particles.charge() * particles.mpw();
     const Domain& domain = particles.get_domain();
-    for (int pk = 0; pk < particles.size(); ++pk)
+    for (int pk = 0; pk < particles.size(); ++pk) {
         for (const Particle& particle : particles(pk)) {
             const Vector3R cell_coord = domain.to_cell_coordinates(particle.coord);
             const Stencil3D<2> shape = make_point_stencil<ShapeType::Linear>(cell_coord);
@@ -410,6 +441,7 @@ void predicted_current_reference(const ParticlesArray& particles, const Field3d&
             decompose_point_current(shape, shape05, current, buffer, origin);
             flush_current_buffer(fieldJ, buffer, to_storage_index(origin));
         }
+    }
 }
 
 template <ShapeType Staggered>
@@ -471,19 +503,24 @@ void response_pass_predicted_current_matches_reference() {
                  .first->second;
         // Dense cells for the batched kernels, sparse ones for the single kernel,
         // and cells at the box edges.
-        for (int p = 0; p < count; ++p)
+        for (int p = 0; p < count; ++p) {
             sp.add_particle(Particle(Vector3R(0.7 * (1 + unit(gen)), 1.1 * (2 + unit(gen)), 0.9 * (3 + unit(gen))),
                                      Vector3R(unit(gen) - 0.5, unit(gen) - 0.5, unit(gen) - 0.5)));
-        for (int p = 0; p < 40; ++p)
+        }
+        for (int p = 0; p < 40; ++p) {
             sp.add_particle(Particle(Vector3R(3.5 * unit(gen), 4.4 * unit(gen), 5.4 * unit(gen)),
                                      Vector3R(unit(gen) - 0.5, unit(gen) - 0.5, unit(gen) - 0.5)));
+        }
     }
     Field3d b(domain.size(), 3), expected(domain.size(), 3), fused(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+    for (int i = 0; i < b.capacity(); ++i) {
+        b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
+    }
     expected.setZero();
     fused.setZero();
-    for (const Species::value_type& entry : species)
+    for (const Species::value_type& entry : species) {
         predicted_current_reference<Staggered>(*entry.second, b, expected, dt);
+    }
 
     std::vector<int> unknowns(3 * domain.total_size());
     std::iota(unknowns.begin(), unknowns.end(), 0);
