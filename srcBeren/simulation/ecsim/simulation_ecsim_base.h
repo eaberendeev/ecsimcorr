@@ -39,7 +39,7 @@ class SimulationEcsimBase : public Simulation {
     Field3d restrict_field_rhs(Field3d& storage_rhs) const;
     // Returns the predictor matrix I-M+L; it stays valid until the next predictor_matrix() call.
     const Operator& predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
-                                           Field3d& J);
+                                           Field3d& J, double tolerance = SLE_SOLVER_TOLERANCE);
 
     // Response L of the charged species and their predicted current, added to fieldJp.
     void assembleLmat2(double dt);
