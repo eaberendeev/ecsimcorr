@@ -51,8 +51,11 @@ class GuidingCenterMoments : public SpeciesMomentSource {
 
     void for_each_marker(const MarkerVisitor& visit) const override {
         const DriftKineticParticles& sp = particles();
-        for (int cell = 0; cell < sp.size(); ++cell)
-            for (const GuidingCenter& p : sp(cell)) visit(p.position, p.v_parallel, p.mu, p.weight);
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            for (const GuidingCenter& p : sp(cell)) {
+                visit(p.position, p.v_parallel, p.mu, p.weight);
+            }
+        }
     }
 
    private:

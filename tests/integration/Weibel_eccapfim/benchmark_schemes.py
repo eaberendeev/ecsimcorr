@@ -9,11 +9,34 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
 
 import numpy as np
+
+STEP_WALL_TIME_RE = re.compile(r"^\[(\d+)\]\s+Step wall time:\s+([0-9eE.+-]+)\s+s\s*$")
+
+
+def read_step_timings(directory):
+    for log_name in ("beren3d.log", "run.log"):
+        log_path = directory / log_name
+        if not log_path.is_file():
+            continue
+        steps, totals = [], []
+        for line in log_path.read_text().splitlines():
+            match = STEP_WALL_TIME_RE.match(line.strip())
+            if match:
+                steps.append(int(match.group(1)))
+                totals.append(float(match.group(2)))
+        if steps:
+            return np.array(steps, dtype=int), np.array(totals, dtype=float)
+    legacy = directory / "Performance/globalFunctions.time"
+    if legacy.is_file():
+        timing = np.atleast_1d(np.genfromtxt(legacy, names=True))
+        return np.asarray(timing["Time"], dtype=int), np.asarray(timing["Total"], dtype=float)
+    raise ValueError(f"No step wall times found in {directory} (expected beren3d.log with VerboseStep=true)")
 
 
 def run_trial(binary, directory, cfg, particles):
@@ -37,8 +60,8 @@ def run_trial(binary, directory, cfg, particles):
     drift = float(np.max(np.abs(total - total[0])) / total[0])
     if drift > 1e-7:
         raise ValueError(f"Energy drift exceeds 1e-7: {directory}")
-    timing = np.genfromtxt(directory / "Performance/globalFunctions.time", names=True)
-    values = timing["Total"][timing["Time"] > 5]
+    steps, totals = read_step_timings(directory)
+    values = totals[steps > 5]
     if len(values) != 25 or not np.all(np.isfinite(values)) or np.any(values <= 0):
         raise ValueError(f"Invalid warm-step timings: {directory}")
     return {
@@ -70,7 +93,8 @@ def main():
             order = ("ecsim_corr", "eccapfim") if trial % 2 == 0 else ("eccapfim", "ecsim_corr")
             for scheme in order:
                 name = f"{scheme}_dt{dt:g}_trial{trial + 1}"
-                cfg = dict(cfg_base, Scheme=scheme, Dt=dt, StartFromTime=120, StartTimeStep=0, LastTimestep=30)
+                cfg = dict(cfg_base, Scheme=scheme, Dt=dt, StartFromTime=120, StartTimeStep=0, LastTimestep=30,
+                           VerboseStep=True)
                 cfg["diagnostics"] = {"outputs": [{"type": "energy_balance", "interval": 1}]}
                 # The shared parent Recovery stays read-only: trials write no recovery output.
                 record = run_trial(binary, root / name, cfg, particles)

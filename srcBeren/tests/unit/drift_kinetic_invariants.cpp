@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "diagnostics/DiagnosticMeasurements.h"
+#include "eccapfim_test_charge.h"
 #include "simulation/drift_kinetic/drift_kinetic_adaptive.h"
 #include "simulation/drift_kinetic/drift_kinetic_particles.h"
 #include "simulation/drift_kinetic/drift_kinetic_push.h"
@@ -228,34 +229,47 @@ Domain box(const Vector3I& cells, const Vector3R& h) {
 template <typename F>
 void fill_magnetic(Field3d& field, const Domain& domain, int c, F&& f) {
     const Vector3R shift = Vector3R(c == 0 ? 0.0 : 0.5, c == 1 ? 0.0 : 0.5, c == 2 ? 0.0 : 0.5);
-    for (int i = 0; i < domain.size().x(); ++i)
-        for (int j = 0; j < domain.size().y(); ++j)
+    for (int i = 0; i < domain.size().x(); ++i) {
+        for (int j = 0; j < domain.size().y(); ++j) {
             for (int k = 0; k < domain.size().z(); ++k) {
                 const Vector3R r((i - GHOST_CELLS + shift.x()) * domain.cell_size(0),
                                  (j - GHOST_CELLS + shift.y()) * domain.cell_size(1),
                                  (k - GHOST_CELLS + shift.z()) * domain.cell_size(2));
                 field(i, j, k, c) = f(r);
             }
+        }
+    }
 }
 
 void random_field(Field3d& field, const Domain& domain, double offset, unsigned seed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<double> u(-1, 1);
-    for (int p = 0; p < field.capacity(); ++p) field[p] = u(rng);
-    for (int i = 0; i < domain.size().x(); ++i)
-        for (int j = 0; j < domain.size().y(); ++j)
-            for (int k = 0; k < domain.size().z(); ++k) field(i, j, k, 2) += offset;
-    algorithmsECCAPFIM::copy_periodic_nodes(field, domain);
+    for (int p = 0; p < field.capacity(); ++p) {
+        field[p] = u(rng);
+    }
+    for (int i = 0; i < domain.size().x(); ++i) {
+        for (int j = 0; j < domain.size().y(); ++j) {
+            for (int k = 0; k < domain.size().z(); ++k) {
+                field(i, j, k, 2) += offset;
+            }
+        }
+    }
+    algorithmsECCAPFIM::copy_periodic_nodes(field, domain, make_periodic_bc(domain));
 }
 
 double physical_dot(const Field3d& a, const Field3d& b, const Domain& domain) {
     const int g = GHOST_CELLS;
     const Vector3I n = domain.num_cells();
     double result = 0;
-    for (int i = g; i < g + n.x(); ++i)
-        for (int j = g; j < g + n.y(); ++j)
-            for (int k = g; k < g + n.z(); ++k)
-                for (int c = 0; c < 3; ++c) result += a(i, j, k, c) * b(i, j, k, c);
+    for (int i = g; i < g + n.x(); ++i) {
+        for (int j = g; j < g + n.y(); ++j) {
+            for (int k = g; k < g + n.z(); ++k) {
+                for (int c = 0; c < 3; ++c) {
+                    result += a(i, j, k, c) * b(i, j, k, c);
+                }
+            }
+        }
+    }
     return result;
 }
 
@@ -339,7 +353,9 @@ void grad_b_drift_on_grid() {
     coupling.prepare(levels);
     GuidingCenter p = particle(Vector3R(x0, 10.0, 2.0), 0.0, 0.1);
     const int steps = 20;
-    for (int n = 0; n < steps; ++n) p = advance_on_grid(coupling, E, levels, p, dt);
+    for (int n = 0; n < steps; ++n) {
+        p = advance_on_grid(coupling, E, levels, p, dt);
+    }
     const double drift = 0.1 * B0 / (B0 * L);   // mu B0 / (q B L), q = 1, |B| = B0 at x0
     check::near(p.position.y(), 10.0 + drift * steps * dt, 1e-11, "grad-B drift along b x grad|B|");
     check::near(p.position.x(), x0, 1e-12, "no displacement along grad|B|");
@@ -380,9 +396,11 @@ void mirror_bounce_on_grid() {
     }
 
     double worst = 0;
-    for (size_t n = 1; n + 1 < z.size(); ++n)
-        if (std::abs(z[n]) > 0.5)
+    for (size_t n = 1; n + 1 < z.size(); ++n) {
+        if (std::abs(z[n]) > 0.5) {
             worst = std::max(worst, std::abs(z[n + 1] + z[n - 1] - 2 * std::cos(theta) * z[n]));
+        }
+    }
     check::near(worst, 0, 1e-10, "discrete bounce phase advance tan(theta/2) = omega dt / 2");
     // The midpoint invariant v^2 + omega^2 z^2 of the harmonic bounce.
     check::near(p.v_parallel * p.v_parallel + omega * omega * z.back() * z.back(), omega * omega * 9.0, 1e-11,
@@ -415,7 +433,9 @@ double toroidal_drift_error(double h) {
     coupling.prepare(levels);
     GuidingCenter p = particle(Vector3R(16.0, 16.0, 4.0), v, mu);
     const int steps = 20;
-    for (int step = 0; step < steps; ++step) p = advance_on_grid(coupling, E, levels, p, dt);
+    for (int step = 0; step < steps; ++step) {
+        p = advance_on_grid(coupling, E, levels, p, dt);
+    }
     const double expected = steps * dt * (v * v / B0 + mu) / R0;
     return std::abs((p.position.z() - 4.0) - expected) / expected;
 }
@@ -473,7 +493,8 @@ void prepared_differences_match_reference() {
     const MagneticLevels levels{&B0, &Bh, &B1};
     coupling.prepare(levels);
     for (const driftKinetic::StepInterval& interval :
-         {driftKinetic::StepInterval{0, 1}, driftKinetic::StepInterval{0.25, 0.5}, driftKinetic::StepInterval{0, 0.5}})
+         {driftKinetic::StepInterval{0, 1}, driftKinetic::StepInterval{0.25, 0.5},
+          driftKinetic::StepInterval{0, 0.5}}) {
         for (const std::pair<Vector3R, Vector3R>& orbit : orbits) {
             const Vector3R& start = orbit.first;
             const Vector3R& end = orbit.second;
@@ -485,6 +506,7 @@ void prepared_differences_match_reference() {
             check::vector(fast.rotB, reference.rotB, 1e-12, "optimized curl B equals reference");
             check::near(fast.lenB, reference.lenB, 1e-14, "optimized |B| equals reference");
         }
+    }
 }
 
 void charge_continuity() {
@@ -497,6 +519,7 @@ void charge_continuity() {
     const double dt = 0.35;
     const double q = -1.3;
     const int g = GHOST_CELLS;
+    const BoundaryConditionHandler bc = make_periodic_bc(domain);
     for (const std::pair<Vector3R, Vector3R>& orbit : orbits) {
         const Vector3R& start = orbit.first;
         const Vector3R& end = orbit.second;
@@ -505,11 +528,11 @@ void charge_continuity() {
         Field3d before = zero_field(domain, 1);
         Field3d after = zero_field(domain, 1);
         coupling.deposit(J, M, levels, start, end, (end - start) / dt, q, 0.0, {0, 1});
-        algorithmsECCAPFIM::deposit_charge(before, start, q, domain);
-        algorithmsECCAPFIM::deposit_charge(after, end, q, domain);
+        deposit_charge(before, start, q, domain, bc);
+        deposit_charge(after, end, q, domain, bc);
         const Vector3I n = domain.num_cells();
-        for (int i = 0; i < n.x(); ++i)
-            for (int j = 0; j < n.y(); ++j)
+        for (int i = 0; i < n.x(); ++i) {
+            for (int j = 0; j < n.y(); ++j) {
                 for (int k = 0; k < n.z(); ++k) {
                     const Vector3I node(i + g, j + g, k + g);
                     double divergence = 0;
@@ -524,6 +547,8 @@ void charge_continuity() {
                                     dt * divergence,
                                 0, 1e-13, "guiding-centre charge continuity");
                 }
+            }
+        }
     }
 }
 
@@ -595,7 +620,9 @@ double total_energy(SimulationDriftKinetic& sim) {
     double result = 0.5 * dot_product_sum(sim.fieldEn, sim.fieldEn, range) +
                     0.5 * dot_product_sum(sim.fieldBn, sim.fieldBn, range) +
                     sim.guiding_center_energy(sim.fieldBn + sim.fieldBInit);
-    for (const Species::value_type& entry : sim.species) result += entry.second->get_kinetic_energy();
+    for (const Species::value_type& entry : sim.species) {
+        result += entry.second->get_kinetic_energy();
+    }
     return result;
 }
 
@@ -603,9 +630,11 @@ void guiding_charge(SimulationDriftKinetic& sim, Field3d& density) {
     density.resize(sim.domain.size(), 1);
     density.setZero();
     DriftKineticParticles& electrons = sim.guiding_centers("Electrons");
-    for (int cell = 0; cell < electrons.size(); ++cell)
-        for (const GuidingCenter& p : electrons(cell))
-            algorithmsECCAPFIM::deposit_charge(density, p.position, p.charge * p.weight, sim.domain, &sim.bc_handler);
+    for (int cell = 0; cell < electrons.size(); ++cell) {
+        for (const GuidingCenter& p : electrons(cell)) {
+            deposit_charge(density, p.position, p.charge * p.weight, sim.domain, sim.bc_handler);
+        }
+    }
 }
 
 void add_guiding_centers(SimulationDriftKinetic& sim) {
@@ -629,15 +658,17 @@ void add_guiding_centers(SimulationDriftKinetic& sim) {
 void perturb_fields(SimulationDriftKinetic& sim) {
     // Divergence-free self field: gradients, curvature and induction act on the centres.
     const Vector3I size = sim.domain.size();
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
             for (int k = 0; k < size.z(); ++k) {
                 sim.fieldEn(i, j, k, 1) = 0.02 * std::sin(2 * M_PI * (i - GHOST_CELLS) / 4);
                 sim.fieldBn(i, j, k, 2) = 0.08 * std::cos(2 * M_PI * (i - GHOST_CELLS) / 4);
                 sim.fieldBn(i, j, k, 1) = 0.05 * std::sin(2 * M_PI * (k - GHOST_CELLS) / 3);
             }
-    algorithmsECCAPFIM::copy_periodic_nodes(sim.fieldEn, sim.domain);
-    algorithmsECCAPFIM::copy_periodic_nodes(sim.fieldBn, sim.domain);
+        }
+    }
+    algorithmsECCAPFIM::copy_periodic_nodes(sim.fieldEn, sim.domain, sim.bc_handler);
+    algorithmsECCAPFIM::copy_periodic_nodes(sim.fieldBn, sim.domain, sim.bc_handler);
 }
 
 void coupled_energy_and_charge(const std::string& scheme, const std::string& solver, bool substepping) {
@@ -653,9 +684,11 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
     std::unique_ptr<SimulationDriftKinetic> sim = simulation(config);
     perturb_fields(*sim);
     add_guiding_centers(*sim);
-    if (scheme == "hybrid_kinetic")
-        for (const Vector3R& r : {Vector3R(2.79, 5.49, 2.69), Vector3R(0.35, 1.1, 0.45), Vector3R(1.5, 2.3, 1.4)})
+    if (scheme == "hybrid_kinetic") {
+        for (const Vector3R& r : {Vector3R(2.79, 5.49, 2.69), Vector3R(0.35, 1.1, 0.45), Vector3R(1.5, 2.3, 1.4)}) {
             sim->species.at("Ions")->add_particle(Particle(r, {-0.1, 0.2, 0.05}));
+        }
+    }
     const double initial = total_energy(*sim);
     const IndexRange range = sim->bc_handler.active_range(sim->domain.grid);
     int split_steps = 0;
@@ -671,8 +704,8 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
         const int g = GHOST_CELLS;
         const Vector3I n = sim->domain.num_cells();
         double worst = 0;
-        for (int i = 0; i < n.x(); ++i)
-            for (int j = 0; j < n.y(); ++j)
+        for (int i = 0; i < n.x(); ++i) {
+            for (int j = 0; j < n.y(); ++j) {
                 for (int k = 0; k < n.z(); ++k) {
                     const Vector3I node(i + g, j + g, k + g);
                     double divergence = 0;
@@ -687,6 +720,8 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
                     worst = std::max(worst, std::abs(after(node.x(), node.y(), node.z(), 0) -
                                                      before(node.x(), node.y(), node.z(), 0) + sim->dt_ * divergence));
                 }
+            }
+        }
         check::near(worst, 0, 1e-12, "guiding-centre charge continuity in the coupled step");
         // Guiding-centre energy theorem dK = dt E . J_gc - M . dB, independent of the field solve.
         const double work = sim->dt_ * dot_product_sum(sim->fieldEp + sim->fieldE_external, sim->fieldJ_guiding, range);
@@ -700,8 +735,9 @@ void coupled_energy_and_charge(const std::string& scheme, const std::string& sol
         sim->make_diagnostic(step);
     }
 
-    if (substepping)
+    if (substepping) {
         check::require(split_steps > 0, "substepping was exercised");
+    }
     check::require(sim->guiding_centers("Electrons").get_total_num_of_particles() == 4, "guiding centres kept");
     sim->finalize();
 }
@@ -713,8 +749,9 @@ void guiding_center_moments() {
     std::unique_ptr<SimulationDriftKinetic> sim = simulation(settings("hybrid_kinetic"));
     perturb_fields(*sim);
     add_guiding_centers(*sim);
-    for (const Vector3R& r : {Vector3R(2.79, 5.49, 2.69), Vector3R(0.35, 1.1, 0.45)})
+    for (const Vector3R& r : {Vector3R(2.79, 5.49, 2.69), Vector3R(0.35, 1.1, 0.45)}) {
         sim->species.at("Ions")->add_particle(Particle(r, {-0.1, 0.2, 0.05}));
+    }
     for (int step = 1; step <= 2; ++step) {
         sim->prepare_step(step);
         sim->make_step(step);
@@ -725,8 +762,11 @@ void guiding_center_moments() {
     const SpeciesMomentSource& electrons = *sources->at("Electrons");
     const DriftKineticParticles& markers = sim->guiding_centers("Electrons");
     double charge = 0;
-    for (int cell = 0; cell < markers.size(); ++cell)
-        for (const GuidingCenter& p : markers(cell)) charge += p.charge * p.weight;
+    for (int cell = 0; cell < markers.size(); ++cell) {
+        for (const GuidingCenter& p : markers(cell)) {
+            charge += p.charge * p.weight;
+        }
+    }
     const Vector3I n = sim->domain.num_cells();
     const int g = GHOST_CELLS;
 
@@ -737,9 +777,13 @@ void guiding_center_moments() {
         electrons.deposit_density(density, shape);
         sim->bc_handler.apply_to_fields(density, FieldType::DENSITY, sim->domain);
         double sum = 0;
-        for (int i = 0; i < n.x(); ++i)
-            for (int j = 0; j < n.y(); ++j)
-                for (int k = 0; k < n.z(); ++k) sum += density(i + g, j + g, k + g, 0);
+        for (int i = 0; i < n.x(); ++i) {
+            for (int j = 0; j < n.y(); ++j) {
+                for (int k = 0; k < n.z(); ++k) {
+                    sum += density(i + g, j + g, k + g, 0);
+                }
+            }
+        }
         check::near(sum, charge, 1e-13, "guiding-centre density sums to the marker charge");
     }
 
@@ -750,15 +794,18 @@ void guiding_center_moments() {
     measured.calculate();
     double worst = 0;
     double scale = 0;
-    for (int i = 0; i < n.x(); ++i)
-        for (int j = 0; j < n.y(); ++j)
-            for (int k = 0; k < n.z(); ++k)
+    for (int i = 0; i < n.x(); ++i) {
+        for (int j = 0; j < n.y(); ++j) {
+            for (int k = 0; k < n.z(); ++k) {
                 for (int c = 0; c < 3; ++c) {
                     const double total = measured.current("Ions")(i + g, j + g, k + g, c) +
                                          measured.current("Electrons")(i + g, j + g, k + g, c);
                     worst = std::max(worst, std::abs(total - sim->fieldJ(i + g, j + g, k + g, c)));
                     scale = std::max(scale, std::abs(sim->fieldJ(i + g, j + g, k + g, c)));
                 }
+            }
+        }
+    }
     check::require(scale > 0 && worst <= 1e-13 * scale, "species currents sum to the Maxwell current");
     check::require(measured.density("Electrons").capacity() > 0, "measured guiding-centre density");
 
@@ -767,7 +814,9 @@ void guiding_center_moments() {
     for (int a = 0; a < 3; ++a) {
         Field3d moment(sim->domain.size(), 1);
         electrons.deposit_second_moment(moment, a, a);
-        for (int p = 0; p < moment.capacity(); ++p) trace += moment(p);
+        for (int p = 0; p < moment.capacity(); ++p) {
+            trace += moment(p);
+        }
     }
 
     const double energy = sim->guiding_center_energy(sim->fieldBn + sim->fieldBInit);
@@ -804,6 +853,7 @@ void guiding_center_restart() {
                    "guiding-centre recovery file written");
 
     config["StartFromTime"] = 1;
+    config["StartTimeStep"] = 1;
     config["diagnostics"]["outputs"] = nlohmann::json::array();
     const std::filesystem::path directory = std::filesystem::current_path();
     std::filesystem::create_directories("restart");
@@ -882,7 +932,7 @@ void model_switch_formulas() {
     check::require(fastest - slowest > 0.05, "the speed across B does depend on the gyrophase");
 
     // Field directions along every axis exercise each choice of the perpendicular pair.
-    for (const Vector3R& field : {B, Vector3R(2, 0, 0), Vector3R(0, -3, 0), Vector3R(0, 0, 0.5), Vector3R(1, 1, 1)})
+    for (const Vector3R& field : {B, Vector3R(2, 0, 0), Vector3R(0, -3, 0), Vector3R(0, 0, 0.5), Vector3R(1, 1, 1)}) {
         for (const double phase : {0.0, 1.0, 2.5, 4.0, 6.0}) {
             const GuidingCenter start = driftKinetic::to_guiding_center(marker, field, q, m, w);
             const Particle back = driftKinetic::to_kinetic(start, field, phase);
@@ -891,6 +941,7 @@ void model_switch_formulas() {
             const GuidingCenter again = driftKinetic::to_guiding_center(back, field, q, m, w);
             check::near(again.mu, start.mu, 1e-14, "round-trip magnetic moment");
         }
+    }
     // The gyrophase depends on the phase argument: two phases give different v_perp directions.
     const Vector3R v0 = driftKinetic::to_kinetic(centre, B, 0.0).velocity;
     const Vector3R v1 = driftKinetic::to_kinetic(centre, B, 0.5 * M_PI).velocity;
@@ -926,14 +977,17 @@ void adaptive_charge(SimulationDriftKinetic& sim, Field3d& density) {
     density.resize(sim.domain.size(), 1);
     density.setZero();
     const ParticlesArray& kinetic = *sim.species.at("Electrons");
-    for (int cell = 0; cell < kinetic.size(); ++cell)
-        for (const Particle& p : kinetic(cell))
-            algorithmsECCAPFIM::deposit_charge(density, p.coord, kinetic.charge() * kinetic.mpw(), sim.domain,
-                                               &sim.bc_handler);
+    for (int cell = 0; cell < kinetic.size(); ++cell) {
+        for (const Particle& p : kinetic(cell)) {
+            deposit_charge(density, p.coord, kinetic.charge() * kinetic.mpw(), sim.domain, sim.bc_handler);
+        }
+    }
     const DriftKineticParticles& guiding = sim.guiding_centers("Electrons_gc");
-    for (int cell = 0; cell < guiding.size(); ++cell)
-        for (const GuidingCenter& p : guiding(cell))
-            algorithmsECCAPFIM::deposit_charge(density, p.position, p.charge * p.weight, sim.domain, &sim.bc_handler);
+    for (int cell = 0; cell < guiding.size(); ++cell) {
+        for (const GuidingCenter& p : guiding(cell)) {
+            deposit_charge(density, p.position, p.charge * p.weight, sim.domain, sim.bc_handler);
+        }
+    }
 }
 
 // Adaptive species in the coupled step, sorted by the Larmor radius alone
@@ -958,8 +1012,9 @@ void model_switch_in_coupled_step() {
         {{1.5, 2.3, 1.4}, {0.3, 0.2, 0.2}},         // rho ~ 0.36: kinetic
         {{2.1, 4.0, 0.1}, {-0.25, 0.3, -0.7}},      // kinetic
         {{1.0, 1.0, 1.0}, {0.0, 0.1, 0.0}}};        // rho ~ 0.1: between the thresholds, stays kinetic
-    for (const std::pair<Vector3R, Vector3R>& marker : markers)
+    for (const std::pair<Vector3R, Vector3R>& marker : markers) {
         kinetic.add_particle(Particle(marker.first, marker.second));
+    }
     sim->species.at("Ions")->add_particle(Particle({2.79, 5.49, 2.69}, {-0.1, 0.2, 0.05}));
     const int total = static_cast<int>(markers.size());
 
@@ -999,9 +1054,11 @@ void model_switch_in_coupled_step() {
     // threshold: at the next step it is kinetic again, with the same energy.
     DriftKineticParticles& centres = sim->guiding_centers("Electrons_gc");
     GuidingCenter* heated = nullptr;
-    for (int cell = 0; cell < centres.size() && !heated; ++cell)
-        if (!centres(cell).empty())
+    for (int cell = 0; cell < centres.size() && !heated; ++cell) {
+        if (!centres(cell).empty()) {
             heated = &centres(cell).front();
+        }
+    }
     check::require(heated != nullptr, "a guiding centre to heat");
     const double lenB = 1.0;   // order of |B|; rho = sqrt(2 mu m / |B|) / |q| = 0.4
     heated->mu = 0.5 * 0.4 * 0.4 * lenB;
@@ -1025,10 +1082,12 @@ void model_switch_in_coupled_step() {
     YeeCoupling coupling(sim->domain, &sim->bc_handler);
     double closest = 1e9;
     const ParticlesArray& electrons = *sim->species.at("Electrons");
-    for (int cell = 0; cell < electrons.size(); ++cell)
-        for (const Particle& p : electrons(cell))
+    for (int cell = 0; cell < electrons.size(); ++cell) {
+        for (const Particle& p : electrons(cell)) {
             closest = std::min(
                 closest, std::abs(p.velocity.dot(coupling.magnetic_at(magnetic, p.coord).normalized()) - v_parallel));
+        }
+    }
     check::near(closest, 0, 1e-14, "parallel velocity of the returned marker");
     sim->make_step(5);
     check::near(total_energy(*sim), heated_energy, 1e-10, "step after the way back");
@@ -1047,33 +1106,40 @@ void model_switch_by_gyration_step() {
                              {"larmor_radius_to_guiding_center", 100.0}};
     std::unique_ptr<SimulationDriftKinetic> sim = simulation(config, "adaptive");
     const Vector3I size = sim->domain.size();
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
-            for (int k = 0; k < size.z(); ++k)
+    for (int i = 0; i < size.x(); ++i) {
+        for (int j = 0; j < size.y(); ++j) {
+            for (int k = 0; k < size.z(); ++k) {
                 sim->fieldBn(i, j, k, 2) = 0.08 * std::cos(2 * M_PI * (i - GHOST_CELLS) / 4);
-    algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldBn, sim->domain);
+            }
+        }
+    }
+    algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldBn, sim->domain, sim->bc_handler);
     ParticlesArray& kinetic = *sim->species.at("Electrons");
     const double lx = 4 * 0.7;
     const int count = 40;
-    for (int n = 0; n < count; ++n)   // slow and fast markers alternate along x
+    for (int n = 0; n < count; ++n) {   // slow and fast markers alternate along x
         kinetic.add_particle(Particle({lx * (n + 0.5) / count, 2.0, 1.0}, {n % 2 ? 0.5 : 0.01, 0.02, 0.1}));
+    }
     sim->switch_models(0);
     const Field3d magnetic = sim->fieldBn + sim->fieldBInit;
     YeeCoupling coupling(sim->domain, &sim->bc_handler);
     int centres = 0;
     int fast_centres = 0;
     const DriftKineticParticles& guiding = sim->guiding_centers("Electrons_gc");
-    for (int cell = 0; cell < guiding.size(); ++cell)
+    for (int cell = 0; cell < guiding.size(); ++cell) {
         for (const GuidingCenter& p : guiding(cell)) {
             check::require(sim->dt_ * coupling.magnetic_at(magnetic, p.position).length() > 0.36,
                            "guiding centres only where omega_c dt is above the threshold");
             ++centres;
             fast_centres += p.mu > 0.05;
         }
-    for (int cell = 0; cell < kinetic.size(); ++cell)
-        for (const Particle& p : kinetic(cell))
+    }
+    for (int cell = 0; cell < kinetic.size(); ++cell) {
+        for (const Particle& p : kinetic(cell)) {
             check::require(sim->dt_ * coupling.magnetic_at(magnetic, p.coord).length() <= 0.36,
                            "kinetic markers only where omega_c dt is below the threshold");
+        }
+    }
     check::require(centres > 5 && centres < count - 5, "both models are present");
     check::require(fast_centres > 2, "the rule does not look at the velocity");
     // Lowering the field moves the centres back when omega_c dt falls below 0.34.
@@ -1138,12 +1204,13 @@ double mirror_bounce_with_model_change(double v_perp0, double dt, double periods
         sim->make_step(step);
         energy_error = std::max(energy_error, std::abs(total_energy(*sim) - energy));
         const DriftKineticParticles& centres = sim->guiding_centers("Electrons_gc");
-        for (int cell = 0; cell < centres.size(); ++cell)
+        for (int cell = 0; cell < centres.size(); ++cell) {
             for (const GuidingCenter& p : centres(cell)) {
                 z_max = std::max(z_max, std::abs(p.position.z() - zc));
                 mu_error = std::max(mu_error, std::abs(p.mu / mu0 - 1));
                 radius = std::max(radius, std::hypot(p.position.x() - xa, p.position.y() - ya));
             }
+        }
     }
 
     check::require(sim->guiding_centers("Electrons_gc").get_total_num_of_particles() +
@@ -1191,8 +1258,9 @@ void model_switch_restart() {
                                                                 {{0.35, 1.1, 0.45}, {0.02, -0.01, -0.4}},
                                                                 {{1.5, 2.3, 1.4}, {0.3, 0.2, 0.2}},
                                                                 {{1.0, 1.0, 1.0}, {0.0, 0.065, 0.3}}};
-    for (const std::pair<Vector3R, Vector3R>& marker : markers)
+    for (const std::pair<Vector3R, Vector3R>& marker : markers) {
         original->species.at("Electrons")->add_particle(Particle(marker.first, marker.second));
+    }
     original->species.at("Ions")->add_particle(Particle({2.79, 5.49, 2.69}, {-0.1, 0.2, 0.05}));
     original->prepare_step(1);
     original->make_step(1);
@@ -1201,6 +1269,7 @@ void model_switch_restart() {
                    "recovery file of the guiding-centre part");
 
     config["StartFromTime"] = 1;
+    config["StartTimeStep"] = 1;
     config["diagnostics"]["outputs"] = nlohmann::json::array();
     const std::filesystem::path directory = std::filesystem::current_path();
     std::filesystem::create_directories("restart");
@@ -1213,11 +1282,12 @@ void model_switch_restart() {
     check::require(resumed->species.at("Electrons")->get_total_num_of_particles() ==
                        original->species.at("Electrons")->get_total_num_of_particles(),
                    "restart: kinetic part");
-    for (int step = 2; step <= 3; ++step)
+    for (int step = 2; step <= 3; ++step) {
         for (SimulationDriftKinetic* sim : {original.get(), resumed.get()}) {
             sim->prepare_step(step);
             sim->make_step(step);
         }
+    }
     check::near((resumed->fieldEn - original->fieldEn).norm(), 0, 1e-12, "restart electric field");
     check::near((resumed->fieldBn - original->fieldBn).norm(), 0, 1e-12, "restart magnetic field");
     check::near(total_energy(*resumed), total_energy(*original), 1e-12, "restart total energy");
@@ -1246,11 +1316,13 @@ void distribution_functions() {
     measured.request_distribution("Electrons", "corner", corner);
     measured.request_distribution("Ions", "all", kinetic);
     measured.calculate();
-    const std::function<double(const Distribution&)> integral = [](const Distribution& f) {
+    const auto integral = [](const Distribution& f) -> double {
         const HistogramAxis& x = f.request.axes[0];
         const HistogramAxis& y = f.request.axes[1];
         double sum = 0;
-        for (double value : f.values) sum += value;
+        for (double value : f.values.data()) {
+            sum += value;
+        }
         return sum * (x.max - x.min) / x.bins * (y.max - y.min) / y.bins;
     };
     const double w = sim->guiding_centers("Electrons").weight();
@@ -1261,7 +1333,7 @@ void distribution_functions() {
                 "kinetic f integrates to the weight");
     // The marker (v_par, mu) = (-0.4, 0.09) of the corner box: bin (2, 1) of the 8 x 4 grid.
     const Distribution& f = measured.distribution("Electrons", "corner");
-    check::near(f.values[2 * 4 + 1] * 0.25 * 0.05, w, 1e-14, "guiding centre in its (v_par, mu) bin");
+    check::near(f.values(2, 1) * 0.25 * 0.05, w, 1e-14, "guiding centre in its (v_par, mu) bin");
 
     DiagnosticMeasurements wrong({sim->domain, sim->species, sim->fieldEn, sim->fieldBn, sim->fieldE_external,
                                   sim->fieldBInit, sim->bc_handler, ShapeType::Linear, sources});
@@ -1297,8 +1369,11 @@ void momentum_diagnostics() {
     Vector3R parallel(0, 0, 0);
     const Vector3R b = Vector3R(0.1, 0, 1).normalized();   // the prescribed B of the settings, B_self = 0
     const DriftKineticParticles& markers = sim->guiding_centers("Electrons");
-    for (int cell = 0; cell < markers.size(); ++cell)
-        for (const GuidingCenter& p : markers(cell)) parallel += (p.mass * p.weight * p.v_parallel) * b;
+    for (int cell = 0; cell < markers.size(); ++cell) {
+        for (const GuidingCenter& p : markers(cell)) {
+            parallel += (p.mass * p.weight * p.v_parallel) * b;
+        }
+    }
     check::vector(sim->extra_momentum(), parallel, 1e-14, "guiding-centre parallel momentum");
     sim->finalize();
 }
@@ -1356,10 +1431,11 @@ void guiding_center_walls() {
             check::near(energy_after + sim->extra_lost_energy() - energy_before - work + moment_work, 0, 1e-11,
                         "guiding-centre energy theorem with absorption");
             check::near(total_energy(*sim) + lost, initial, 1e-10, "energy conservation with the absorbed energy");
-            for (int cell = 0; cell < sim->guiding_centers("Electrons").size(); ++cell)
+            for (int cell = 0; cell < sim->guiding_centers("Electrons").size(); ++cell) {
                 for (const GuidingCenter& p : sim->guiding_centers("Electrons")(cell)) {
                     check::require(p.position.z() >= 0 && p.position.z() <= top, "guiding centres stay in the box");
                 }
+            }
         }
 
         check::require(sim->guiding_centers("Electrons").get_total_num_of_particles() == 2, "one centre absorbed");
@@ -1383,13 +1459,14 @@ void prescribed_drift() {
     electrons.add(p);
     sim->prepare_step(1);
     sim->make_step(1);
-    for (int cell = 0; cell < electrons.size(); ++cell)
+    for (int cell = 0; cell < electrons.size(); ++cell) {
         for (const GuidingCenter& q : sim->guiding_centers("Electrons")(cell)) {
             // E x B / B^2 = (0, -0.25, 0); a uniform E perpendicular to b does no work.
             check::vector(q.position, Vector3R(1.0, 2.0 - 0.25 * 0.35, 1.0 + 0.3 * 0.35), 1e-13,
                           "prescribed-field E x B and parallel motion");
             check::near(q.v_parallel, 0.3, 1e-14, "no parallel acceleration");
         }
+    }
     sim->finalize();
 }
 

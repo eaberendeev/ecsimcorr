@@ -25,28 +25,33 @@ class DriftKineticParticles {
           mass_(mass),
           weight_(weight),
           cells_(domain.size()) {
-        if (!(mass_ > 0.0) || !std::isfinite(mass_))
+        if (!(mass_ > 0.0) || !std::isfinite(mass_)) {
             throw std::invalid_argument("drift-kinetic species requires positive finite mass");
-        if (!std::isfinite(charge_))
+        }
+        if (!std::isfinite(charge_)) {
             throw std::invalid_argument("drift-kinetic species requires finite charge");
+        }
     }
 
     void add(const GuidingCenter& particle) {
         const Vector3I cell = domain_.storage_cell_index(particle.position);
-        if (!domain_.grid.contains_cell_index(cell))
+        if (!domain_.grid.contains_cell_index(cell)) {
             throw std::out_of_range("drift-kinetic particle is outside the stored grid");
+        }
         cells_(cell.x(), cell.y(), cell.z()).push_back(particle);
     }
 
     void update_cells() {
         Array3D<std::vector<GuidingCenter>> cells(domain_.size());
-        for (int cell = 0; cell < cells_.capacity(); ++cell)
+        for (int cell = 0; cell < cells_.capacity(); ++cell) {
             for (const GuidingCenter& particle : cells_(cell)) {
                 const Vector3I target = domain_.storage_cell_index(particle.position);
-                if (!domain_.grid.contains_cell_index(target))
+                if (!domain_.grid.contains_cell_index(target)) {
                     throw std::out_of_range("drift-kinetic particle is outside the stored grid");
+                }
                 cells(target.x(), target.y(), target.z()).push_back(particle);
             }
+        }
         cells_ = std::move(cells);
     }
 
@@ -96,7 +101,9 @@ class DriftKineticParticles {
 
     int get_total_num_of_particles() const {
         int total = 0;
-        for (int cell = 0; cell < cells_.capacity(); ++cell) total += static_cast<int>(cells_(cell).size());
+        for (int cell = 0; cell < cells_.capacity(); ++cell) {
+            total += static_cast<int>(cells_(cell).size());
+        }
         return total;
     }
 
@@ -109,9 +116,11 @@ class DriftKineticParticles {
 
     double parallel_kinetic_energy() const {
         double energy = 0.0;
-        for (int cell = 0; cell < cells_.capacity(); ++cell)
-            for (const GuidingCenter& particle : cells_(cell))
+        for (int cell = 0; cell < cells_.capacity(); ++cell) {
+            for (const GuidingCenter& particle : cells_(cell)) {
                 energy += 0.5 * mass_ * particle.v_parallel * particle.v_parallel;
+            }
+        }
         return energy;
     }
 

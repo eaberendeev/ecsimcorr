@@ -12,57 +12,78 @@
 #include "coupling/stencil.h"
 #include "runtime/profiler.h"
 
-namespace {
-// Historical axis spellings used by the XPIC kernels.
-constexpr int X = static_cast<int>(Axis::X);
-constexpr int Y = static_cast<int>(Axis::Y);
-constexpr int Z = static_cast<int>(Axis::Z);
-}   // namespace
-
 namespace algorithmsECCAPFIM {
-int particle_cell_chunk(int cells) {
-    return std::clamp(cells / (8 * omp_get_max_threads()), 1, 64);
-}
-
-int periodic_node(int index, int axis, const Domain& domain) {
-    return domain.grid.periodic_node_owner(index + GHOST_CELLS, axis);
-}
-
-int node_owner(int index, int axis, const Domain& domain, const BoundaryConditionHandler* bc) {
-    if (!bc || bc->is_periodic(axis))
-        return periodic_node(index, axis, domain);
-    const int stored = index + GHOST_CELLS;
-    assert(stored >= 0 && stored < domain.size()[axis]);
-    return stored;
-}
-
-Vector3R wrap_position(const Vector3R& position, const Domain& domain, const BoundaryConditionHandler* bc) {
-    if (bc)
-        return bc->wrap_periodic(position, domain);
-
-    Vector3R result = position;
-    for (int d = 0; d < 3; ++d) {
-        const double length = domain.num_cells(d) * domain.cell_size(d);
-        result[d] -= length * std::floor(result[d] / length);
-        if (result[d] >= length)
-            result[d] = 0;
+void copy_periodic_nodes(Field3d& field, const Domain& domain, const BoundaryConditionHandler& bc) {
+    const Vector3I size = domain.size();
+    const int nd = field.nd();
+    const int ghost = GHOST_CELLS;
+    int64_t copied = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!bc.is_periodic(axis)) {
+            continue;
+        }
+        const int period = domain.num_cells(axis);
+        const int aliases = size[axis] - period;
+        copied += static_cast<int64_t>(aliases) * (size.prod() / size[axis]) * nd;
+    }
+    RECORD_TIMER_PARAMS(2 * copied * static_cast<int64_t>(sizeof(double)), timer::MeasureUnit::byte);
+    if (copied == 0) {
+        return;
     }
 
-    return result;
-}
-
-void copy_periodic_nodes(Field3d& field, const Domain& domain, const BoundaryConditionHandler* bc) {
-    RECORD_TIMER;
-    const Vector3I size = domain.size();
-    const int ghost = GHOST_CELLS;
-    // Copy from the unique N^3 physical nodes; never add already folded sources.
-    for (int i = 0; i < size.x(); ++i)
-        for (int j = 0; j < size.y(); ++j)
-            for (int k = 0; k < size.z(); ++k)
-                for (int c = 0; c < field.nd(); ++c)
-                    field(i, j, k, c) =
-                        field(node_owner(i - ghost, 0, domain, bc), node_owner(j - ghost, 1, domain, bc),
-                              node_owner(k - ghost, 2, domain, bc), c);
+    // Copy from the unique N^3 physical nodes along each periodic axis; never
+    // add already folded sources and skip interior nodes that own themselves.
+    // Along axis d, alias indices are [0, ghost) and [ghost + period, size[d]):
+    // map index idx in [0, aliases) directly without allocating a vector.
+    const auto alias_at = [ghost](int idx, int period) -> int { return idx < ghost ? idx : idx + period; };
+    if (bc.is_periodic(0)) {
+        const int period = domain.num_cells(0);
+        const int count = size.x() - period;
+#pragma omp parallel for collapse(2) schedule(static)
+        for (int idx = 0; idx < count; ++idx) {
+            for (int j = 0; j < size.y(); ++j) {
+                const int i = alias_at(idx, period);
+                const int owner = domain.grid.periodic_node_owner(i, 0);
+                for (int k = 0; k < size.z(); ++k) {
+                    for (int c = 0; c < nd; ++c) {
+                        field(i, j, k, c) = field(owner, j, k, c);
+                    }
+                }
+            }
+        }
+    }
+    if (bc.is_periodic(1)) {
+        const int period = domain.num_cells(1);
+        const int count = size.y() - period;
+#pragma omp parallel for collapse(2) schedule(static)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int idx = 0; idx < count; ++idx) {
+                const int j = alias_at(idx, period);
+                const int owner = domain.grid.periodic_node_owner(j, 1);
+                for (int k = 0; k < size.z(); ++k) {
+                    for (int c = 0; c < nd; ++c) {
+                        field(i, j, k, c) = field(i, owner, k, c);
+                    }
+                }
+            }
+        }
+    }
+    if (bc.is_periodic(2)) {
+        const int period = domain.num_cells(2);
+        const int count = size.z() - period;
+#pragma omp parallel for collapse(2) schedule(static)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
+                for (int idx = 0; idx < count; ++idx) {
+                    const int k = alias_at(idx, period);
+                    const int owner = domain.grid.periodic_node_owner(k, 2);
+                    for (int c = 0; c < nd; ++c) {
+                        field(i, j, k, c) = field(i, j, owner, c);
+                    }
+                }
+            }
+        }
+    }
 }
 
 namespace {
@@ -83,8 +104,9 @@ class OrbitAnderson {
             const Vector3R dF = f - f_[0];
             const Vector3R dG = g - g_[0];
             const double denominator = dF.dot(dF);
-            if (denominator > 1e-300)
+            if (denominator > 1e-300) {
                 result = g - (dF.dot(f) / denominator) * dG;
+            }
         } else if (count_ == 2) {
             // gamma = argmin |f - dF gamma| over the two previous differences.
             const Vector3R dF0 = f - f_[0];
@@ -104,8 +126,9 @@ class OrbitAnderson {
             }
         }
 
-        if (!std::isfinite(result.x()) || !std::isfinite(result.y()) || !std::isfinite(result.z()))
+        if (!std::isfinite(result.x()) || !std::isfinite(result.y()) || !std::isfinite(result.z())) {
             result = g;
+        }
 
         // Keep the newest pair first.
         f_[1] = f_[0];
@@ -123,7 +146,7 @@ class OrbitAnderson {
 };
 
 struct PrecomputedIndices {
-    PrecomputedIndices(const Vector3I& first, const Domain& domain, const BoundaryConditionHandler* bc) {
+    PrecomputedIndices(const Vector3I& first, const Domain& domain, const BoundaryConditionHandler& bc) {
         for (int d = 0; d < 3; ++d) {
             for (int n = 0; n < 3; ++n) {
                 ixs[d][n] = node_owner(first[d] + n, d, domain, bc);
@@ -143,9 +166,11 @@ struct PrecomputedIndices {
 constexpr double kMaxOrbitCells = 1e5;
 
 bool orbit_within_limit(const Vector3R& start, const Vector3R& end, const Domain& domain) {
-    for (int d = 0; d < 3; ++d)
-        if (!(std::abs(end[d] - start[d]) < kMaxOrbitCells * domain.cell_size(d)))
+    for (int d = 0; d < 3; ++d) {
+        if (!(std::abs(end[d] - start[d]) < kMaxOrbitCells * domain.cell_size(d))) {
             return false;
+        }
+    }
     return true;
 }
 
@@ -162,8 +187,9 @@ const std::vector<double>& orbit_cuts(const Vector3R& start, const Vector3R& end
         const double inverse = 1.0 / (end[d] - start[d]);
         for (double plane = std::floor(lo - 0.5) + 1.5; plane < hi; plane += 1) {
             const double t = (plane - start[d]) * inverse;
-            if (t > 0 && t < 1)
+            if (t > 0 && t < 1) {
                 cuts.push_back(t);
+            }
         }
     }
     std::sort(cuts.begin(), cuts.end());
@@ -174,7 +200,9 @@ const std::vector<double>& orbit_cuts(const Vector3R& start, const Vector3R& end
 Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentBuffer<3>& weights) {
     const Vector3R midpoint = 0.5 * (start + end);
     Vector3I center;
-    for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(midpoint[d] + 0.5));
+    for (int d = 0; d < 3; ++d) {
+        center[d] = static_cast<int>(std::floor(midpoint[d] + 0.5));
+    }
 
     const Vector3I origin = center - Vector3I::Constant(1);
     const Stencil3D<3> start_shape = make_stencil_at<Shape2, 3>(start, origin);
@@ -214,9 +242,9 @@ Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentB
             for (int k = 0; k < 2; ++k) {
                 // Esirkepov transverse factors with a linear longitudinal
                 // factor at the midpoint: quadratic charge -> edge current.
-                weights(k, i, j, X) = midpoint_shapes_scaled[k][0] * tmp1;
-                weights(i, k, j, Y) = midpoint_shapes_scaled[k][1] * tmp2;
-                weights(i, j, k, Z) = midpoint_shapes_scaled[k][2] * tmp3;
+                weights(k, i, j, 0) = midpoint_shapes_scaled[k][0] * tmp1;
+                weights(i, k, j, 1) = midpoint_shapes_scaled[k][1] * tmp2;
+                weights(i, j, k, 2) = midpoint_shapes_scaled[k][2] * tmp3;
             }
         }
     }
@@ -224,13 +252,12 @@ Vector3I fill_orbit_weights(const Vector3R& start, const Vector3R& end, CurrentB
     return start_shape.origin;
 }
 
-Vector3R gather_magnetic(const Field3d& field, const Vector3R& coord, const Domain& domain,
-                         const BoundaryConditionHandler* bc) {
-    const Vector3R r = domain.to_cell_coordinates(coord);
+Vector3R gather_magnetic(const Field3d& field, const Vector3R& cell_coord, const Domain& domain,
+                         const BoundaryConditionHandler& bc) {
     Vector3R result{0, 0, 0};
     for (int c = 0; c < 3; ++c) {
         const Vector3R shift = magnetic_shift(c);
-        const Vector3R shifted = r - shift;
+        const Vector3R shifted = cell_coord - shift;
         Vector3I center;
 
         for (int d = 0; d < 3; ++d) {
@@ -264,22 +291,20 @@ nlohmann::json particle_json(const Particle& p) {
 }
 }   // namespace
 
-Vector3R gather_magnetic_point(const Field3d& magnetic, const Vector3R& position, const Domain& domain,
-                               const BoundaryConditionHandler* bc) {
-    return gather_magnetic(magnetic, position, domain, bc);
-}
-
 OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const Vector3R& start, const Vector3R& end,
-                         const Domain& domain, const BoundaryConditionHandler* bc) {
+                         const Domain& domain, const BoundaryConditionHandler& bc) {
     OrbitFields result;
     const Vector3R a = domain.to_cell_coordinates(start);
     const Vector3R b = domain.to_cell_coordinates(end);
+    const Vector3R length = b - a;
     const std::vector<double>& cuts = orbit_cuts(a, b);
 
     CurrentBuffer<3> weights;
 
     for (size_t s = 1; s < cuts.size(); ++s) {
-        const Vector3R r0 = a + cuts[s - 1] * (b - a), rn = a + cuts[s] * (b - a);
+        const Vector3R r0 = a + cuts[s - 1] * length;
+        const Vector3R mid = a + 0.5 * (cuts[s] + cuts[s - 1]) * length;
+        const Vector3R rn = a + cuts[s] * length;
         const Vector3I first = fill_orbit_weights(r0, rn, weights);
         const double fraction = cuts[s] - cuts[s - 1];
 
@@ -290,12 +315,15 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
             for (int j = 0; j < 3; ++j) {
                 for (int k = 0; k < 3; ++k) {
                     const double* e = &electric(ixs(0, i), ixs(1, j), ixs(2, k), 0);
-                    if (i < 2)
+                    if (i < 2) {
                         sums[0] += weights(i, j, k, 0) * e[0];
-                    if (j < 2)
+                    }
+                    if (j < 2) {
                         sums[1] += weights(i, j, k, 1) * e[1];
-                    if (k < 2)
+                    }
+                    if (k < 2) {
                         sums[2] += weights(i, j, k, 2) * e[2];
+                    }
                 }
             }
         }
@@ -304,22 +332,22 @@ OrbitFields gather_orbit(const Field3d& electric, const Field3d& magnetic, const
             result.electric[i] += fraction * sums[i];
         }
 
-        const double t = 0.5 * (cuts[s] + cuts[s - 1]);
-        result.magnetic += fraction * gather_magnetic(magnetic, start + t * (end - start), domain, bc);
+        result.magnetic += fraction * gather_magnetic(magnetic, mid, domain, bc);
     }
     return result;
 }
 
 void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end, const Vector3R& velocity,
-                   double charge_weight, const Domain& domain, const BoundaryConditionHandler* bc) {
+                   double charge_weight, const Domain& domain, const BoundaryConditionHandler& bc) {
     const Vector3R a = domain.to_cell_coordinates(start);
     const Vector3R b = domain.to_cell_coordinates(end);
+    const Vector3R length = b - a;
     const std::vector<double>& cuts = orbit_cuts(a, b);
     CurrentBuffer<3> weights;
 
     for (size_t s = 1; s < cuts.size(); ++s) {
-        const Vector3R r0 = a + cuts[s - 1] * (b - a);
-        const Vector3R rn = a + cuts[s] * (b - a);
+        const Vector3R r0 = a + cuts[s - 1] * length;
+        const Vector3R rn = a + cuts[s] * length;
         const Vector3I first = fill_orbit_weights(r0, rn, weights);
         const Vector3R value = (charge_weight * (cuts[s] - cuts[s - 1])) * velocity;
 
@@ -328,8 +356,15 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
                 for (int k = 0; k < 3; ++k) {
-                    for (int c = 0; c < 3; ++c) {
-                        current(ixs(0, i), ixs(1, j), ixs(2, k), c) += value[c] * weights(i, j, k, c);
+                    double* dst = &current(ixs(0, i), ixs(1, j), ixs(2, k), 0);
+                    if (i < 2) {
+                        dst[0] += value[0] * weights(i, j, k, 0);
+                    }
+                    if (j < 2) {
+                        dst[1] += value[1] * weights(i, j, k, 1);
+                    }
+                    if (k < 2) {
+                        dst[2] += value[2] * weights(i, j, k, 2);
                     }
                 }
             }
@@ -337,32 +372,15 @@ void deposit_orbit(Field3d& current, const Vector3R& start, const Vector3R& end,
     }
 }
 
-void deposit_charge(Field3d& density, const Vector3R& position, double charge_weight, const Domain& domain,
-                    const BoundaryConditionHandler* bc) {
-    const Vector3R r = domain.to_cell_coordinates(wrap_position(position, domain, bc));
-    Vector3I center;
-    for (int d = 0; d < 3; ++d) center[d] = static_cast<int>(std::floor(r[d] + 0.5));
-    const Stencil3D<3> shape = make_stencil_at<Shape2, 3>(r, center - Vector3I::Constant(1));
-
-    const PrecomputedIndices ixs(shape.origin, domain, bc);
-
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-            for (int k = 0; k < 3; ++k) {
-                const double value = charge_weight * shape(i, Axis::X) * shape(j, Axis::Y) * shape(k, Axis::Z);
-#pragma omp atomic update
-                density(ixs(0, i), ixs(1, j), ixs(2, k), 0) += value;
-            }
-}
-
 double remove_absorbed_charge(Field3d& electric, const Field3d& free_mask, const IndexRange& range, const Vector3R& hit,
                               Face face, double charge_weight, const Domain& domain,
-                              const BoundaryConditionHandler* bc) {
+                              const BoundaryConditionHandler& bc) {
     Vector3R end = hit;
-    if (face == Face::CYLINDER)
+    if (face == Face::CYLINDER) {
         end = cylinder_absorbed_path_end(domain, hit, shape_support_radius<Shape2>());
-    else
+    } else {
         extend_absorbed_path_end(face, domain, end);
+    }
     // A cylinder that touches the box leaves no outside nodes beyond the box:
     // half a cell past a box face already takes the shape off the solved nodes.
     for (int d = 0; d < 3; ++d) {
@@ -371,69 +389,78 @@ double remove_absorbed_charge(Field3d& electric, const Field3d& free_mask, const
     }
 
     const Vector3R tail = end - hit;
-    if (tail.length() == 0)
+    if (tail.length() == 0) {
         return 0;
+    }
 
     // dt J of the tail with the orbit weights of deposit_orbit. Past the wall a
     // piece stencil can reach one node beyond the stored ones; the shape weight
     // there is zero (and the field is not solved there), so it is skipped.
     const Vector3R a = domain.to_cell_coordinates(hit);
     const Vector3R b = domain.to_cell_coordinates(end);
+    const Vector3R length = b - a;
     const std::vector<double>& cuts = orbit_cuts(a, b);
     CurrentBuffer<3> weights;
     double removed = 0;
     for (size_t s = 1; s < cuts.size(); ++s) {
-        const Vector3I first = fill_orbit_weights(a + cuts[s - 1] * (b - a), a + cuts[s] * (b - a), weights);
+        const Vector3I first = fill_orbit_weights(a + cuts[s - 1] * length, a + cuts[s] * length, weights);
         const Vector3R displacement = (charge_weight * (cuts[s] - cuts[s - 1])) * tail;
         int index[3][3];
         bool stored[3][3];
         bool counted[3][3];
-        for (int d = 0; d < 3; ++d)
+        for (int d = 0; d < 3; ++d) {
             for (int n = 0; n < 3; ++n) {
                 const int node = first[d] + n;
-                const bool periodic = !bc || bc->is_periodic(d);
+                const bool periodic = bc.is_periodic(d);
                 index[d][n] = periodic ? periodic_node(node, d, domain) : node + GHOST_CELLS;
                 stored[d][n] = periodic || (index[d][n] >= 0 && index[d][n] < domain.size()[d]);
                 counted[d][n] = index[d][n] >= range.start[d] && index[d][n] < range.end[d];
             }
+        }
 
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j)
-                for (int k = 0; k < 3; ++k)
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                for (int k = 0; k < 3; ++k) {
                     for (int c = 0; c < 3; ++c) {
                         const double weight = weights(i, j, k, c);
-                        if (weight == 0)
-                            continue;
-                        if (!(stored[0][i] && stored[1][j] && stored[2][k])) {
-                            assert(std::abs(weight) < 1e-12);
+                        if (weight == 0 || !stored[0][i] || !stored[1][j] || !stored[2][k]) {
+                            assert(weight == 0 || std::abs(weight) < 1e-12);
                             continue;
                         }
                         const int x = index[0][i];
                         const int y = index[1][j];
                         const int z = index[2][k];
-                        if (free_mask(x, y, z, c) == 0)
+                        if (free_mask(x, y, z, c) == 0) {
                             continue;
+                        }
                         const double before = electric(x, y, z, c);
                         electric(x, y, z, c) -= displacement[c] * weight;
-                        if (counted[0][i] && counted[1][j] && counted[2][k])
+                        if (counted[0][i] && counted[1][j] && counted[2][k]) {
                             removed += 0.5 * (before * before - electric(x, y, z, c) * electric(x, y, z, c));
+                        }
                     }
+                }
+            }
+        }
     }
     return removed;
 }
 
 Particle advance_particle(const Particle& initial, const Field3d& electric, const Field3d& magnetic, Field3d& current,
                           double charge_mass, double charge_weight, double dt, const Domain& domain, double tolerance,
-                          int max_iterations, const BoundaryConditionHandler* bc, const PathPolicy& policy,
+                          int max_iterations, const BoundaryConditionHandler& bc, const PathPolicy& policy,
                           OrbitBoundaryEvents* events, const Particle* guess) {
     assert(dt > 0 && std::isfinite(dt) && tolerance > 0 && std::isfinite(tolerance) && max_iterations >= 1);
-    for (int d = 0; d < 3; ++d)
-        if (!std::isfinite(initial.coord[d]) || !std::isfinite(initial.velocity[d]))
+    for (int d = 0; d < 3; ++d) {
+        if (!std::isfinite(initial.coord[d]) || !std::isfinite(initial.velocity[d])) {
             throw std::runtime_error("ECCAPFIM: nonfinite initial particle");
+        }
+    }
 
     OrbitBoundaryEvents local_events;
-    if (!events)
+    if (!events) {
         events = &local_events;
+    }
     const int sticky_level = events->level;
     *events = {};
     events->level = sticky_level;
@@ -483,8 +510,9 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                                     {"retries", history}});
     };
     while (remaining > 0) {
-        if (++substeps > 10000)
+        if (++substeps > 10000) {
             fail("substep_limit", remaining);
+        }
         retry_count = 0;
         double tau = std::min(remaining, max_substep);
         // Bracket the first wall hit between an interior endpoint (tau=0 at
@@ -492,6 +520,8 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
         // when the normal velocity approaches zero near a turning point.
         double wall_time_low = 0.0;
         double wall_time_high = 0.0;
+        double lorentz_tau = tau;
+        bool substep_halved = false;
         bool converged = false;
         BoundaryCrossing hit;
         // A particle exactly on the wall and moving out interacts at tau=0.
@@ -508,11 +538,12 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                 if (guess && substeps == 1 && retry == 0 && tau == dt) {
                     // The guess was wrapped through periodic faces: restore the orbit image.
                     Vector3R displacement = guess->coord - start.coord;
-                    for (int d = 0; d < 3; ++d)
-                        if (!bc || bc->is_periodic(d)) {
+                    for (int d = 0; d < 3; ++d) {
+                        if (bc.is_periodic(d)) {
                             const double length = domain.num_cells(d) * domain.cell_size(d);
                             displacement[d] -= length * std::round(displacement[d] / length);
                         }
+                    }
                     if (std::isfinite(displacement.length()) && std::isfinite(guess->velocity.length())) {
                         end.coord = start.coord + displacement;
                         end.velocity = guess->velocity;
@@ -526,8 +557,9 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     shape_particle_path(start.coord, end.coord, domain, policy, clipped);
                     // A non-finite or runaway trial is not gathered: the solve
                     // fails and the substep is halved.
-                    if (!orbit_within_limit(start.coord, clipped, domain))
+                    if (!orbit_within_limit(start.coord, clipped, domain)) {
                         break;
+                    }
                     const OrbitFields fields = gather_orbit(electric, magnetic, start.coord, clipped, domain, bc);
                     last_fields = fields;
                     trace.iterations = it + 1;
@@ -540,8 +572,9 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     const double error =
                         (next_position - end.coord).length() + tau * (next_velocity - end.velocity).length();
                     trace.position_error = error;
-                    if (!std::isfinite(error))
+                    if (!std::isfinite(error)) {
                         fail("nonfinite_iterate", tau);
+                    }
                     if (error <= tolerance * (1 + tau * vh.length())) {
                         end.coord = next_position;
                         end.velocity = next_velocity;
@@ -623,37 +656,48 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                     }
                 }
 
-                if (converged)
+                if (converged) {
                     break;
+                }
 
                 hit = {};
+                const bool wall_shortened = wall_time_high > 0.0;
                 // A failed Lorentz solve changes the trial substep itself;
                 // previous wall-time bounds no longer define this search.
                 wall_time_low = 0.0;
                 wall_time_high = 0.0;
                 tau *= 0.5;
+                lorentz_tau = wall_shortened ? 0.5 * lorentz_tau : tau;
                 ++events->halvings;
+                substep_halved = true;
             }
 
-            if (!converged)
+            if (!converged) {
                 fail("retry_limit", tau);
-            // A halved (not wall-shortened) substep raises the sticky level.
-            if (events->halvings > 0)
-                events->level = std::max(events->level, static_cast<int>(std::ceil(std::log2(dt / tau) - 1e-12)));
+            }
+            // Only actual Lorentz-solve halvings on this substep raise the
+            // sticky level; wall shortening and earlier substeps do not.
+            if (substep_halved) {
+                events->level =
+                    std::max(events->level, static_cast<int>(std::ceil(std::log2(dt / lorentz_tau) - 1e-12)));
+            }
             events->iterations += retries[retry_count - 1].iterations;
-            if (!(tau > 0))
+            if (!(tau > 0)) {
                 fail("nonpositive_substep", tau);
-            if (remaining - tau == remaining)
+            }
+            if (remaining - tau == remaining) {
                 fail("time_stagnation", tau);
+            }
             const Vector3R vh = 0.5 * (start.velocity + end.velocity);
-            if (charge_weight != 0)
+            if (charge_weight != 0) {
                 deposit_orbit(current, start.coord, end.coord, vh, charge_weight * (tau / dt), domain, bc);
+            }
             remaining = tau >= remaining ? 0 : remaining - tau;
             start = end;
         }
 
         if (hit.clipped) {
-            start.coord = wrap_position(hit.point, domain, bc);
+            start.coord = bc.wrap_periodic(hit.point, domain);
             const ParticleFateResult fate = policy.classify ? policy.classify(start, hit.face)
                                                             : ParticleFateResult{ParticleFate::Removed, hit.face};
             if (fate.fate == ParticleFate::Removed) {
@@ -661,18 +705,19 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
                 return start;
             }
 
-            if (fate.fate != ParticleFate::Reflected)
+            if (fate.fate != ParticleFate::Reflected) {
                 throw std::runtime_error("ECCAPFIM: wall crossing has no particle fate");
+            }
             // Specular reflection does no work. Continue the remaining physical
             // time with a new implicit orbit and the same full-dt current scale.
-            const int axis = (hit.face == Face::XMIN || hit.face == Face::XMAX)   ? X
-                             : (hit.face == Face::YMIN || hit.face == Face::YMAX) ? Y
-                                                                                  : Z;
+            const int axis = (hit.face == Face::XMIN || hit.face == Face::XMAX)   ? 0
+                             : (hit.face == Face::YMIN || hit.face == Face::YMAX) ? 1
+                                                                                  : 2;
             start.velocity[axis] = -start.velocity[axis];
-            ++events->reflected[static_cast<size_t>(hit.face)];
+            ++events->reflected(hit.face);
         }
 
-        start.coord = wrap_position(start.coord, domain, bc);
+        start.coord = bc.wrap_periodic(start.coord, domain);
     }
 
     events->substeps = substeps;
@@ -680,10 +725,11 @@ Particle advance_particle(const Particle& initial, const Field3d& electric, cons
     // Geometry::contains has it: x = box_max is cell n, outside the grid,
     // while x = box_min is cell 0. A reflected orbit can end exactly on the
     // high wall; it is moved one ulp inward into cell n - 1.
-    if (bc)
-        for (int d = 0; d < 3; ++d)
-            if (!bc->is_periodic(d) && start.coord[d] == domain.geom.box_max[d])
-                start.coord[d] = std::nextafter(start.coord[d], domain.geom.box_min[d]);
+    for (int d = 0; d < 3; ++d) {
+        if (!bc.is_periodic(d) && start.coord[d] == domain.geom.box_max[d]) {
+            start.coord[d] = std::nextafter(start.coord[d], domain.geom.box_min[d]);
+        }
+    }
     return start;
 }
 }   // namespace algorithmsECCAPFIM

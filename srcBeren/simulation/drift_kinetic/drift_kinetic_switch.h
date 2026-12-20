@@ -65,8 +65,9 @@ namespace driftKinetic {
 inline double larmor_radius(const Vector3R& velocity, const Vector3R& electric, const Vector3R& magnetic, double charge,
                             double mass) {
     const double lenB = magnetic.length();
-    if (!(lenB > 0.0) || charge == 0.0)
+    if (!(lenB > 0.0) || charge == 0.0) {
         return std::numeric_limits<double>::infinity();
+    }
     const Vector3R b = magnetic / lenB;
     const Vector3R gyration = velocity - velocity.dot(b) * b - electric.cross(b) / lenB;
     return mass * gyration.length() / (std::abs(charge) * lenB);
@@ -81,8 +82,9 @@ inline double numerical_moment_factor(double omega_dt) {
 // Larmor radius of a guiding centre, v_perp = sqrt(2 mu |B| / m).
 inline double larmor_radius(const GuidingCenter& centre, const Vector3R& magnetic) {
     const double lenB = magnetic.length();
-    if (!(lenB > 0.0) || centre.charge == 0.0)
+    if (!(lenB > 0.0) || centre.charge == 0.0) {
         return std::numeric_limits<double>::infinity();
+    }
     return std::sqrt(2.0 * centre.mu * centre.mass / lenB) / std::abs(centre.charge);
 }
 
@@ -120,10 +122,11 @@ inline Particle to_kinetic(const GuidingCenter& centre, const Vector3R& magnetic
     const Vector3R b = lenB > 0.0 ? magnetic / lenB : Vector3R(0, 0, 1);
     // Orthonormal pair across b, built from the axis least aligned with b.
     Vector3R axis(1, 0, 0);
-    if (std::abs(b.y()) <= std::abs(b.x()) && std::abs(b.y()) <= std::abs(b.z()))
+    if (std::abs(b.y()) <= std::abs(b.x()) && std::abs(b.y()) <= std::abs(b.z())) {
         axis = Vector3R(0, 1, 0);
-    else if (std::abs(b.z()) <= std::abs(b.x()) && std::abs(b.z()) <= std::abs(b.y()))
+    } else if (std::abs(b.z()) <= std::abs(b.x()) && std::abs(b.z()) <= std::abs(b.y())) {
         axis = Vector3R(0, 0, 1);
+    }
     const Vector3R e1 = b.cross(axis).normalized();
     const Vector3R e2 = b.cross(e1);
     const double v_perp = std::sqrt(2.0 * centre.mu * lenB / centre.mass);

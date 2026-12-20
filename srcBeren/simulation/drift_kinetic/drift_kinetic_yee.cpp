@@ -34,17 +34,19 @@ struct SplineTables {
                 S2[a][0][0][k] = Shape2(g - s.r0[a]);
                 S2[a][0][1][k] = Shape2(g - s.r1[a]);
                 along_ii[a][k] = Shape(g + 0.5 - s.rh[a]);
-                if (!derivatives)
+                if (!derivatives) {
                     continue;
+                }
                 S2[a][1][0][k] = Shape2(g + 0.5 - s.r0[a]);
                 S2[a][1][1][k] = Shape2(g + 0.5 - s.r1[a]);
                 // A derivative across a node plane inside the piece averages
                 // the two half-pieces on either side of the node.
-                if (0 < frac && frac < 1)
+                if (0 < frac && frac < 1) {
                     along_ij[a][k] = frac * Shape(g + 1.0 - 0.5 * (s.r0[a] + node)) +
                                      (1 - frac) * Shape(g + 1.0 - 0.5 * (s.r1[a] + node));
-                else
+                } else {
                     along_ij[a][k] = Shape(g + 1.0 - s.rh[a]);
+                }
             }
         }
 
@@ -62,20 +64,26 @@ struct SplineTables {
                     u1[kc] = (2.0 * Sc[1][kc] + Sc[0][kc]) * (1.0 / 6.0);
                 }
 
-                for (int kb = 0; kb < kWidth; ++kb)
-                    for (int kc = 0; kc < kWidth; ++kc) across[a][m][kb][kc] = Sb[0][kb] * u0[kc] + Sb[1][kb] * u1[kc];
+                for (int kb = 0; kb < kWidth; ++kb) {
+                    for (int kc = 0; kc < kWidth; ++kc) {
+                        across[a][m][kb][kc] = Sb[0][kb] * u0[kc] + Sb[1][kb] * u1[kc];
+                    }
+                }
             }
         }
     }
 };
 
 double component(const MagneticLevels& magnetic, int i, int j, int k, int c, double theta) {
-    if (theta == 0.0)
+    if (theta == 0.0) {
         return (*magnetic.begin)(i, j, k, c);
-    if (theta == 1.0)
+    }
+    if (theta == 1.0) {
         return (*magnetic.end)(i, j, k, c);
-    if (theta == 0.5)
+    }
+    if (theta == 0.5) {
         return (*magnetic.half)(i, j, k, c);
+    }
     return (1 - theta) * (*magnetic.begin)(i, j, k, c) + theta * (*magnetic.end)(i, j, k, c);
 }
 
@@ -83,19 +91,24 @@ Vector3R level(const MagneticLevels& magnetic, int i, int j, int k, double theta
     const auto at = [&](const Field3d& field) {
         return Vector3R(field(i, j, k, 0), field(i, j, k, 1), field(i, j, k, 2));
     };
-    if (theta == 0.0)
+    if (theta == 0.0) {
         return at(*magnetic.begin);
-    if (theta == 1.0)
+    }
+    if (theta == 1.0) {
         return at(*magnetic.end);
-    if (theta == 0.5)
+    }
+    if (theta == 0.5) {
         return at(*magnetic.half);
+    }
     return (1 - theta) * at(*magnetic.begin) + theta * at(*magnetic.end);
 }
 
 void check_track(const Vector3R& a, const Vector3R& b) {
-    for (int d = 0; d < 3; ++d)
-        if (!std::isfinite(a[d]) || !std::isfinite(b[d]) || std::abs(a[d]) > 1e8 || std::abs(b[d]) > 1e8)
+    for (int d = 0; d < 3; ++d) {
+        if (!std::isfinite(a[d]) || !std::isfinite(b[d]) || std::abs(a[d]) > 1e8 || std::abs(b[d]) > 1e8) {
             throw std::runtime_error("drift_kinetic: invalid guiding-centre orbit coordinate");
+        }
+    }
 }
 }   // namespace
 
@@ -126,9 +139,11 @@ void for_each_segment(const Vector3R& r0, const Vector3R& r1, F&& f) {
     int m = 0;
     t[m++] = 0.0;
     t[m++] = 1.0;
-    for (int a = 0; a < 3; ++a)
-        for (int n = std::min(n0[a], n1[a]) + 1; n <= std::max(n0[a], n1[a]); ++n)
+    for (int a = 0; a < 3; ++a) {
+        for (int n = std::min(n0[a], n1[a]) + 1; n <= std::max(n0[a], n1[a]); ++n) {
             t[m++] = std::clamp((n - 0.5 - r0[a]) / dr[a], 0.0, 1.0);
+        }
+    }
     std::sort(t, t + m);
     m = static_cast<int>(std::unique(t, t + m) - t);
     Vector3R end = r0;
@@ -140,7 +155,9 @@ void for_each_segment(const Vector3R& r0, const Vector3R& r1, F&& f) {
         s.rh = 0.5 * (s.r0 + s.r1);
         s.dr = s.r1 - s.r0;
         s.length = s.dr.length();
-        for (int a = 0; a < 3; ++a) s.cell[a] = static_cast<int>(std::floor(s.rh[a] + 0.5));
+        for (int a = 0; a < 3; ++a) {
+            s.cell[a] = static_cast<int>(std::floor(s.rh[a] + 0.5));
+        }
         f(s);
     }
 }
@@ -177,11 +194,12 @@ void YeeCoupling::prepare(const MagneticLevels& magnetic) {
     for (int level = 0; level < 3; ++level) {
         const Field3d& B = *sources[level];
         Field3d& d = differences_[level];
-        if (d.nd() != 9 || d.sizes() != domain_.size())
+        if (d.nd() != 9 || d.sizes() != domain_.size()) {
             d.resize(domain_.size(), 9);
+        }
 #pragma omp parallel for schedule(static)
-        for (int i = lo[0]; i < hi[0]; ++i)
-            for (int j = lo[1]; j < hi[1]; ++j)
+        for (int i = lo[0]; i < hi[0]; ++i) {
+            for (int j = lo[1]; j < hi[1]; ++j) {
                 for (int k = lo[2]; k < hi[2]; ++k) {
                     const int p[3] = {i, j, k};
                     int g[3];
@@ -201,6 +219,8 @@ void YeeCoupling::prepare(const MagneticLevels& magnetic) {
                         d(g[0], g[1], g[2], 6 + c) = (B(g[0], g[1], up[2], c) - b) / h[2];
                     }
                 }
+            }
+        }
     }
 
     prepared_ = magnetic;
@@ -220,17 +240,25 @@ Vector3R YeeCoupling::magnetic_at(const MagneticLevels& magnetic, const Vector3R
         for (int a = 0; a < 3; ++a) {
             const double x = r[a] - (a == c ? 0.0 : 0.5);
             first[a] = static_cast<int>(std::floor(x + 0.5)) - 1;
-            for (int n = 0; n < 3; ++n) w[a][n] = Shape2(x - (first[a] + n));
+            for (int n = 0; n < 3; ++n) {
+                w[a][n] = Shape2(x - (first[a] + n));
+            }
         }
 
         int idx[3][3];
-        for (int a = 0; a < 3; ++a)
-            for (int n = 0; n < 3; ++n) idx[a][n] = owner(first[a] + n, a);
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j)
-                for (int k = 0; k < 3; ++k)
+        for (int a = 0; a < 3; ++a) {
+            for (int n = 0; n < 3; ++n) {
+                idx[a][n] = owner(first[a] + n, a);
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                for (int k = 0; k < 3; ++k) {
                     result[c] +=
                         w[0][i] * w[1][j] * w[2][k] * component(magnetic, idx[0][i], idx[1][j], idx[2][k], c, theta);
+                }
+            }
+        }
     }
 
     return result;
@@ -245,17 +273,25 @@ void YeeCoupling::deposit_magnetization(Field3d& magnetization, const Vector3R& 
         for (int a = 0; a < 3; ++a) {
             const double x = r[a] - (a == c ? 0.0 : 0.5);
             first[a] = static_cast<int>(std::floor(x + 0.5)) - 1;
-            for (int n = 0; n < 3; ++n) w[a][n] = Shape2(x - (first[a] + n));
+            for (int n = 0; n < 3; ++n) {
+                w[a][n] = Shape2(x - (first[a] + n));
+            }
         }
 
         const double value = -moment * direction[c];
         int idx[3][3];
-        for (int a = 0; a < 3; ++a)
-            for (int n = 0; n < 3; ++n) idx[a][n] = owner(first[a] + n, a);
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j)
-                for (int k = 0; k < 3; ++k)
+        for (int a = 0; a < 3; ++a) {
+            for (int n = 0; n < 3; ++n) {
+                idx[a][n] = owner(first[a] + n, a);
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                for (int k = 0; k < 3; ++k) {
                     magnetization(idx[0][i], idx[1][j], idx[2][k], c) += value * w[0][i] * w[1][j] * w[2][k];
+                }
+            }
+        }
     }
 }
 
@@ -288,8 +324,9 @@ Fields YeeCoupling::interpolate_impl(const Field3d& electric, const MagneticLeve
     const Vector3R B1 = magnetic_at(magnetic, end, interval.end);
     const double len0 = B0.length();
     const double len1 = B1.length();
-    if (!(len0 > 0.0) || !(len1 > 0.0) || !std::isfinite(len0) || !std::isfinite(len1))
+    if (!(len0 > 0.0) || !(len1 > 0.0) || !std::isfinite(len0) || !std::isfinite(len1)) {
         throw std::runtime_error("drift_kinetic: zero or non-finite magnetic field at a guiding centre");
+    }
     Fields fields;
     fields.lenB = 0.5 * (len0 + len1);
     Vector3R mean_b = 0.5 * (B0 / len0 + B1 / len1);
@@ -308,27 +345,32 @@ Fields YeeCoupling::interpolate_impl(const Field3d& electric, const MagneticLeve
     for_each_segment(a, b, [&](const TrackSegment& s) {
         t.setup(s);
         int idx[3][kWidth + 1];
-        for (int d = 0; d < 3; ++d)
-            for (int k = 0; k <= kWidth; ++k) idx[d][k] = owner(s.cell[d] - 2 + k, d);
+        for (int d = 0; d < 3; ++d) {
+            for (int k = 0; k <= kWidth; ++k) {
+                idx[d][k] = owner(s.cell[d] - 2 + k, d);
+            }
+        }
 
         Vector3R Es(0, 0, 0);
         Vector3R gradBs(0, 0, 0);
         Vector3R rotBs(0, 0, 0);
         // Electric field: nodes cell-1 .. cell+1, the same weights as the current.
-        for (int kx = 1; kx < kWidth; ++kx)
-            for (int ky = 1; ky < kWidth; ++ky)
+        for (int kx = 1; kx < kWidth; ++kx) {
+            for (int ky = 1; ky < kWidth; ++ky) {
                 for (int kz = 1; kz < kWidth; ++kz) {
                     const double* e = &electric(idx[0][kx], idx[1][ky], idx[2][kz], 0);
                     Es[0] += e[0] * t.along_ii[0][kx] * t.across[0][0][ky][kz];
                     Es[1] += e[1] * t.along_ii[1][ky] * t.across[1][0][kz][kx];
                     Es[2] += e[2] * t.along_ii[2][kz] * t.across[2][0][kx][ky];
                 }
+            }
+        }
         // S[a][c] = sum_g W_ac(g) d_a B_c(g): the segment average of each
         // derivative d_a B_c on nodes cell-2 .. cell+1, with its own Yee weight
         // (d_a B_a: m = 3; d_a B_{a+1}: m = 1; d_a B_{a+2}: m = 2).
         double S[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
-        for (int kx = 0; kx < kWidth; ++kx)
-            for (int ky = 0; ky < kWidth; ++ky)
+        for (int kx = 0; kx < kWidth; ++kx) {
+            for (int ky = 0; ky < kWidth; ++ky) {
                 for (int kz = 0; kz < kWidth; ++kz) {
                     const int k3[3] = {kx, ky, kz};
                     const int i = idx[0][kx];
@@ -337,18 +379,25 @@ Fields YeeCoupling::interpolate_impl(const Field3d& electric, const MagneticLeve
                     double dB[9];
                     if (prepared && !blend) {
                         const double* d = &(*d_single)(i, j, k, 0);
-                        for (int q = 0; q < 9; ++q) dB[q] = d[q];
+                        for (int q = 0; q < 9; ++q) {
+                            dB[q] = d[q];
+                        }
                     } else if (prepared) {
                         const double* d0 = &differences_[0](i, j, k, 0);
                         const double* d1 = &differences_[2](i, j, k, 0);
-                        for (int q = 0; q < 9; ++q) dB[q] = (1 - theta) * d0[q] + theta * d1[q];
+                        for (int q = 0; q < 9; ++q) {
+                            dB[q] = (1 - theta) * d0[q] + theta * d1[q];
+                        }
                     } else {
                         const Vector3R B = level(magnetic, i, j, k, theta);
                         const Vector3R up[3] = {level(magnetic, idx[0][kx + 1], j, k, theta),
                                                 level(magnetic, i, idx[1][ky + 1], k, theta),
                                                 level(magnetic, i, j, idx[2][kz + 1], theta)};
-                        for (int p = 0; p < 3; ++p)
-                            for (int c = 0; c < 3; ++c) dB[3 * p + c] = (up[p][c] - B[c]) / h[p];
+                        for (int p = 0; p < 3; ++p) {
+                            for (int c = 0; c < 3; ++c) {
+                                dB[3 * p + c] = (up[p][c] - B[c]) / h[p];
+                            }
+                        }
                     }
 
                     for (int p = 0; p < 3; ++p) {
@@ -361,6 +410,8 @@ Fields YeeCoupling::interpolate_impl(const Field3d& electric, const MagneticLeve
                         S[p][r] += dB[3 * p + r] * along_ij * t.across[p][2][k3[q]][k3[r]];
                     }
                 }
+            }
+        }
         // curl B = (S[y][z] - S[z][y], ...), grad|B| = sum_c b_c S[a][c].
         for (int p = 0; p < 3; ++p) {
             const int q = (p + 1) % 3;
@@ -399,11 +450,14 @@ void YeeCoupling::deposit(Field3d& current, Field3d& magnetization, const Magnet
     for_each_segment(a, b, [&](const TrackSegment& s) {
         t.setup(s, false);
         int idx[3][kWidth];
-        for (int d = 0; d < 3; ++d)
-            for (int k = 0; k < kWidth; ++k) idx[d][k] = owner(s.cell[d] - 2 + k, d);
+        for (int d = 0; d < 3; ++d) {
+            for (int k = 0; k < kWidth; ++k) {
+                idx[d][k] = owner(s.cell[d] - 2 + k, d);
+            }
+        }
         const double q = charge_weight * (total > 0 ? s.length / total : 1.0);
-        for (int kx = 1; kx < kWidth; ++kx)
-            for (int ky = 1; ky < kWidth; ++ky)
+        for (int kx = 1; kx < kWidth; ++kx) {
+            for (int ky = 1; ky < kWidth; ++ky) {
                 for (int kz = 1; kz < kWidth; ++kz) {
                     const int i = idx[0][kx];
                     const int j = idx[1][ky];
@@ -415,6 +469,8 @@ void YeeCoupling::deposit(Field3d& current, Field3d& magnetization, const Magnet
                     current(i, j, k, 1) += jy;
                     current(i, j, k, 2) += jz;
                 }
+            }
+        }
     });
 }
 

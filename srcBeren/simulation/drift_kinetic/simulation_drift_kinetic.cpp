@@ -19,14 +19,17 @@
 namespace {
 // `model` of a species: "kinetic", "drift_kinetic" or "adaptive"; empty if not given.
 std::string species_model(const nlohmann::json& particles_config, const std::string& name) {
-    if (!particles_config.contains("particles") || !particles_config["particles"].is_array())
+    if (!particles_config.contains("particles") || !particles_config["particles"].is_array()) {
         return {};
+    }
     for (const nlohmann::json& entry : particles_config["particles"]) {
-        if (!entry.is_object() || entry.value("Name", std::string()) != name)
+        if (!entry.is_object() || entry.value("Name", std::string()) != name) {
             continue;
+        }
         const std::string model = entry.value("model", std::string());
-        if (!model.empty() && model != "kinetic" && model != "drift_kinetic" && model != "adaptive")
+        if (!model.empty() && model != "kinetic" && model != "drift_kinetic" && model != "adaptive") {
             throw std::invalid_argument("particle model of " + name + " must be kinetic, drift_kinetic or adaptive");
+        }
         return model;
     }
 
@@ -34,8 +37,9 @@ std::string species_model(const nlohmann::json& particles_config, const std::str
 }
 
 Vector3R vector_from_json(const nlohmann::json& value, const Vector3R& fallback) {
-    if (!value.is_array() || value.size() != 3)
+    if (!value.is_array() || value.size() != 3) {
         return fallback;
+    }
     return Vector3R(value[0].get<double>(), value[1].get<double>(), value[2].get<double>());
 }
 }   // namespace
@@ -45,58 +49,73 @@ void SimulationDriftKinetic::init() {
     coupling_ = std::make_unique<driftKinetic::YeeCoupling>(domain, &bc_handler);
     const nlohmann::json eccapfim_config = system_config.value("Eccapfim", nlohmann::json::object());
     // B^{n+1} enters the guiding-centre orbit, so B is a nonlinear unknown.
-    if (!eccapfim_config.contains("coupled_fields"))
+    if (!eccapfim_config.contains("coupled_fields")) {
         coupled_fields_ = true;
-    if (!coupled_fields_)
+    }
+    if (!coupled_fields_) {
         throw std::invalid_argument("drift_kinetic requires Eccapfim.coupled_fields=true");
+    }
     // Anderson on guiding centres takes 12-50 iterations per step with long
     // plateaus (strong mirror 40x40x120, dt 10): a stall stop after 10 or 30
     // iterations without halving the residual ends good steps, so it is off
     // unless configured.
-    if (!eccapfim_config.contains("anderson_stall"))
+    if (!eccapfim_config.contains("anderson_stall")) {
         anderson_stall_ = 0;
+    }
     // The mass matrix ages faster here than for kinetic markers: rebuilt every
     // 3 steps the mirror runs 7-10% faster than every 10 (40 steps; every step
     // is no better than every 3).
-    if (!eccapfim_config.contains("mass_matrix_every_steps"))
+    if (!eccapfim_config.contains("mass_matrix_every_steps")) {
         mass_matrix_every_steps_ = 3;
+    }
     // Nonperiodic axes: open (absorbing) faces only; er0 absorbs particles like
     // open. The guiding-centre stencil with the B differences reaches two nodes
     // past a wall: two ghost layers.
     const char* face_names[7] = {"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
     std::array<bool, 7> open_faces{};
-    for (const nlohmann::json& entry : system_config.value("Boundary_conditions", nlohmann::json::array()))
+    for (const nlohmann::json& entry : system_config.value("Boundary_conditions", nlohmann::json::array())) {
         for (const char* absorbing : {"open", "er0"}) {
-            if (!entry.is_object() || !entry.contains(absorbing))
+            if (!entry.is_object() || !entry.contains(absorbing)) {
                 continue;
+            }
             const nlohmann::json& faces = entry.at(absorbing);
-            for (const nlohmann::json& face : faces.is_array() ? faces : nlohmann::json::array({faces}))
-                for (int f = 0; f < 7; ++f)
-                    if (face.value("face", std::string()) == face_names[f])
+            for (const nlohmann::json& face : faces.is_array() ? faces : nlohmann::json::array({faces})) {
+                for (int f = 0; f < 7; ++f) {
+                    if (face.value("face", std::string()) == face_names[f]) {
                         open_faces[f] = true;
+                    }
+                }
+            }
         }
+    }
     // A cylinder (inside the X-Y box, checked by ECCAPFIM) replaces the X and Y faces.
     for (int d = domain.geom.use_cylinder ? 2 : 0; d < 3; ++d) {
-        if (bc_handler.is_periodic(d))
+        if (bc_handler.is_periodic(d)) {
             continue;
+        }
         walls_ = true;
-        if (GHOST_CELLS < 2)
+        if (GHOST_CELLS < 2) {
             throw std::invalid_argument(
                 "drift_kinetic with walls needs two ghost layers: configure with -DBEREN_GHOST_CELLS=2");
-        if (!open_faces[2 * d] || !open_faces[2 * d + 1])
+        }
+        if (!open_faces[2 * d] || !open_faces[2 * d + 1]) {
             throw std::invalid_argument("drift_kinetic guiding centres support open (absorbing) walls only");
+        }
     }
 
     if (domain.geom.use_cylinder) {
         walls_ = true;
-        if (!open_faces[static_cast<int>(Face::CYLINDER)])
+        if (!open_faces[static_cast<int>(Face::CYLINDER)]) {
             throw std::invalid_argument("drift_kinetic with CylinderDomain needs an open CYLINDER face");
+        }
     }
     // Guiding centres have their own recovery files next to the kinetic ones.
     for (const nlohmann::json& output :
-         system_config.value("diagnostics", nlohmann::json::object()).value("outputs", nlohmann::json::array()))
-        if (output.value("type", std::string()) == "recovery" && output.contains("interval"))
+         system_config.value("diagnostics", nlohmann::json::object()).value("outputs", nlohmann::json::array())) {
+        if (output.value("type", std::string()) == "recovery" && output.contains("interval")) {
             recovery_interval_ = output.at("interval").get<int>();
+        }
+    }
 
     const nlohmann::json kinetic = system_config.value("DriftKinetic", nlohmann::json::object());
     evolve_fields_ = kinetic.value("evolve_fields", true);
@@ -104,8 +123,9 @@ void SimulationDriftKinetic::init() {
     // Sequential Picard with safeguarded Aitken relaxation (xpic
     // DRIFT_KINETIC_AITKEN=1) halves the orbit iterations of plain Picard.
     const std::string solver = push.value("solver", std::string("aitken"));
-    if (solver != "picard" && solver != "aitken")
+    if (solver != "picard" && solver != "aitken") {
         throw std::invalid_argument("DriftKineticPush.solver must be picard or aitken");
+    }
     use_aitken_ = solver == "aitken";
     push_atol_ = push.value("atol", 1e-16);
     push_rtol_ = push.value("rtol", 1e-13);
@@ -129,10 +149,11 @@ void SimulationDriftKinetic::init() {
     switch_interval_ = model_switch.value("interval", 1);
     if (!(switch_omega_to_kinetic_ >= 0.0) || !(switch_omega_to_guiding_ >= switch_omega_to_kinetic_) ||
         !(switch_radius_to_guiding_ > 0.0) || !(switch_radius_to_kinetic_ >= switch_radius_to_guiding_) ||
-        switch_interval_ < 1)
+        switch_interval_ < 1) {
         throw std::invalid_argument(
             "ModelSwitch requires 0 <= omega_dt_to_kinetic <= omega_dt_to_guiding_center, "
             "0 < larmor_radius_to_guiding_center <= larmor_radius_to_kinetic and interval >= 1");
+    }
 
     for (Field3d* field : {&fieldJ_guiding, &fieldM, &magnetic_begin_, &magnetic_end_}) {
         field->resize(domain.size(), 3);
@@ -143,18 +164,20 @@ void SimulationDriftKinetic::init() {
     // Restart: the kinetic markers of a guiding-centre species are not stored
     // (the species list holds them as guiding centres), so their containers are
     // empty here and are filled from the guiding-centre recovery files.
-    if (system_config.value("StartFromTime", 0) > 0)
+    if (system_config.value("StartFromTime", 0.0) > 0) {
         for (Species::value_type& entry : particles_) {
-            if (entry.second->get_total_num_of_particles() > 0)
+            if (entry.second->get_total_num_of_particles() > 0) {
                 throw std::logic_error("drift_kinetic restart: " + entry.first + " already has markers");
+            }
             driftKinetic::read_guiding_centers(*entry.second, recovery_file("..", entry.first));
             std::cout << "  Loaded guiding centres " << entry.first << " from recovery\n";
         }
-    else {
+    } else {
         switch_models(0);   // initial markers of the adaptive species are loaded as kinetic
         // The energy of the kinetic part before step 0 is the one after the sorting.
-        for (const std::pair<const std::string, SwitchingSpecies>& entry : switching_)
+        for (const std::pair<const std::string, SwitchingSpecies>& entry : switching_) {
             species.at(entry.second.kinetic)->begin_step();
+        }
     }
 
     previous_energy_ = guiding_center_energy(fieldB + fieldBInit);
@@ -175,21 +198,38 @@ void SimulationDriftKinetic::init_fields() {
     const nlohmann::json kinetic = system_config.value("DriftKinetic", nlohmann::json::object());
     if (kinetic.contains("electric") && !system_config.contains("ExternalFieldE")) {
         const Vector3R electric = vector_from_json(kinetic["electric"], Vector3R(0, 0, 0));
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
-                for (int k = 0; k < domain.size().z(); ++k)
-                    for (int c = 0; c < 3; ++c) fieldE_external(i, j, k, c) = electric[c];
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
+                for (int k = 0; k < domain.size().z(); ++k) {
+                    for (int c = 0; c < 3; ++c) {
+                        fieldE_external(i, j, k, c) = electric[c];
+                    }
+                }
+            }
+        }
     }
 
     if (kinetic.contains("magnetic") && !system_config.contains("ExternalFieldB")) {
         const Vector3R magnetic = vector_from_json(kinetic["magnetic"], Vector3R(0, 0, 1));
-        if (!(magnetic.length() > 0.0) || !std::isfinite(magnetic.length()))
+        if (!(magnetic.length() > 0.0) || !std::isfinite(magnetic.length())) {
             throw std::invalid_argument("drift_kinetic requires a finite nonzero DriftKinetic.magnetic field");
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
-                for (int k = 0; k < domain.size().z(); ++k)
-                    for (int c = 0; c < 3; ++c) fieldBInit(i, j, k, c) = magnetic[c];
+        }
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
+                for (int k = 0; k < domain.size().z(); ++k) {
+                    for (int c = 0; c < 3; ++c) {
+                        fieldBInit(i, j, k, c) = magnetic[c];
+                    }
+                }
+            }
+        }
     }
+}
+
+bool SimulationDriftKinetic::has_kinetic_checkpoint(const std::string& name) const {
+    const std::string model = species_model(particles_config, name);
+    return model == "adaptive" ||
+           (system_config.value("Scheme", std::string("drift_kinetic")) != "drift_kinetic" && model != "drift_kinetic");
 }
 
 // Kinetic markers become guiding centres: by default the marker is the
@@ -198,8 +238,6 @@ void SimulationDriftKinetic::init_fields() {
 // marker already is the centre. mu = m v_perp^2 / (2 |B|) uses B at the marker.
 void SimulationDriftKinetic::convert_initial_particles() {
     RECORD_TIMER;
-    const std::string scheme = system_config.value("Scheme", std::string("drift_kinetic"));
-    const bool all_species = scheme == "drift_kinetic";
     const Field3d magnetic = fieldB + fieldBInit;
     for (auto it = species.begin(); it != species.end();) {
         const std::string name = it->first;
@@ -207,11 +245,13 @@ void SimulationDriftKinetic::convert_initial_particles() {
         const std::string model = species_model(particles_config, name);
         if (model == "adaptive") {
             // Both descriptions: the kinetic markers stay, the guiding-centre part starts empty.
-            if (sp.is_neutral())
+            if (sp.is_neutral()) {
                 throw std::invalid_argument("adaptive particle model requires a charged species: " + name);
+            }
             const std::string guiding_name = name + "_gc";
-            if (species.count(guiding_name))
+            if (species.count(guiding_name)) {
                 throw std::invalid_argument("species name " + guiding_name + " is taken by the adaptive " + name);
+            }
             particles_.emplace(guiding_name, std::make_unique<driftKinetic::DriftKineticParticles>(
                                                  domain, guiding_name, sp.charge(), sp.mass(), sp.mpw()));
             push_stats_[guiding_name] = {};
@@ -220,29 +260,32 @@ void SimulationDriftKinetic::convert_initial_particles() {
             continue;
         }
 
-        if (!all_species && model != "drift_kinetic") {
+        if (has_kinetic_checkpoint(name)) {
             ++it;
             continue;
         }
 
-        if (sp.is_neutral())
+        if (sp.is_neutral()) {
             throw std::invalid_argument("drift_kinetic requires charged particle species: " + name);
+        }
         std::unique_ptr<driftKinetic::DriftKineticParticles> particles =
             std::make_unique<driftKinetic::DriftKineticParticles>(domain, name, sp.charge(), sp.mass(), sp.mpw());
         const double qm = sp.charge() / sp.mass();
-        for (int cell = 0; cell < sp.size(); ++cell)
+        for (int cell = 0; cell < sp.size(); ++cell) {
             for (const Particle& particle : sp(cell)) {
                 const Vector3R B = coupling_->magnetic_at(magnetic, particle.coord);
                 const double lenB = B.length();
-                if (!(lenB > 0.0) || !std::isfinite(lenB))
+                if (!(lenB > 0.0) || !std::isfinite(lenB)) {
                     throw std::invalid_argument("drift_kinetic requires a nonzero magnetic field at every marker");
+                }
                 const Vector3R b = B / lenB;
                 const double v_parallel = particle.velocity.dot(b);
                 const Vector3R v_perpendicular = particle.velocity - v_parallel * b;
                 driftKinetic::GuidingCenter guiding;
                 guiding.position = particle.coord;
-                if (!coord_is_gc_)
+                if (!coord_is_gc_) {
                     guiding.position += particle.velocity.cross(b) / (qm * lenB);
+                }
                 guiding.position = bc_handler.wrap_periodic(guiding.position, domain);
                 guiding.v_parallel = v_parallel;
                 guiding.mu = 0.5 * sp.mass() * v_perpendicular.squaredNorm() / lenB;
@@ -251,6 +294,7 @@ void SimulationDriftKinetic::convert_initial_particles() {
                 guiding.weight = sp.mpw();
                 particles->add(guiding);
             }
+        }
         particles_.emplace(name, std::move(particles));
         push_stats_[name] = {};
         charged_species.erase(name);
@@ -265,11 +309,12 @@ double SimulationDriftKinetic::guiding_center_energy(const Field3d& magnetic) co
     for (const Species::value_type& entry : particles_) {
         const driftKinetic::DriftKineticParticles& sp = *entry.second;
 #pragma omp parallel for reduction(+ : energy) schedule(dynamic, 64)
-        for (int cell = 0; cell < sp.size(); ++cell)
+        for (int cell = 0; cell < sp.size(); ++cell) {
             for (const driftKinetic::GuidingCenter& p : sp(cell)) {
                 const double lenB = coupling_->magnetic_at(magnetic, p.position).length();
                 energy += p.weight * (0.5 * p.mass * p.v_parallel * p.v_parallel + p.mu * lenB);
             }
+        }
     }
 
     return energy;
@@ -279,11 +324,14 @@ Vector3R SimulationDriftKinetic::extra_momentum() const {
     RECORD_TIMER;
     const Field3d magnetic = fieldBn + fieldBInit;
     Vector3R momentum(0, 0, 0);
-    for (const Species::value_type& entry : particles_)
-        for (int cell = 0; cell < entry.second->size(); ++cell)
-            for (const driftKinetic::GuidingCenter& p : (*entry.second)(cell))
+    for (const Species::value_type& entry : particles_) {
+        for (int cell = 0; cell < entry.second->size(); ++cell) {
+            for (const driftKinetic::GuidingCenter& p : (*entry.second)(cell)) {
                 momentum +=
                     (p.mass * p.weight * p.v_parallel) * coupling_->magnetic_at(magnetic, p.position).normalized();
+            }
+        }
+    }
     return momentum;
 }
 
@@ -296,8 +344,9 @@ const driftKinetic::PushStatistics& SimulationDriftKinetic::push_statistics(cons
 }
 
 void SimulationDriftKinetic::switch_models(int timestep) {
-    if (switching_.empty())
+    if (switching_.empty()) {
         return;
+    }
     RECORD_TIMER;
     const Field3d magnetic = fieldBn + fieldBInit;
     const Field3d electric = fieldEn + fieldE_external;
@@ -329,7 +378,7 @@ void SimulationDriftKinetic::switch_models(int timestep) {
                 if (magnetized) {
                     // E at the marker with the weights of the orbit gather (a zero-length orbit).
                     const Vector3R E =
-                        algorithmsECCAPFIM::gather_orbit(electric, magnetic, x, x, domain, &bc_handler).electric;
+                        algorithmsECCAPFIM::gather_orbit(electric, magnetic, x, x, domain, bc_handler).electric;
                     magnetized = driftKinetic::larmor_radius(markers[p].velocity, E, B, q, m) < radius_to_guiding;
                 }
 
@@ -350,8 +399,9 @@ void SimulationDriftKinetic::switch_models(int timestep) {
             for (size_t p = centres_before; p-- > 0;) {
                 const Vector3R B = coupling_->magnetic_at(magnetic, centres[p].position);
                 if (!(omega_dt_per_field * B.length() < switch_omega_to_kinetic_ ||
-                      driftKinetic::larmor_radius(centres[p], B) > radius_to_kinetic))
+                      driftKinetic::larmor_radius(centres[p], B) > radius_to_kinetic)) {
                     continue;
+                }
                 const Particle marker =
                     driftKinetic::to_kinetic(centres[p], B, driftKinetic::hashed_gyrophase(centres[p], timestep));
                 defect += w * (0.5 * m * marker.velocity.squaredNorm() -
@@ -370,9 +420,12 @@ void SimulationDriftKinetic::switch_models(int timestep) {
 void SimulationDriftKinetic::prepare_step(int timestep) {
     // Model changes come first: the energies recorded below are those of the
     // markers as they enter the step.
-    for (std::pair<const std::string, SwitchingSpecies>& entry : switching_) entry.second.statistics = {};
-    if (timestep % switch_interval_ == 0)
+    for (std::pair<const std::string, SwitchingSpecies>& entry : switching_) {
+        entry.second.statistics = {};
+    }
+    if (timestep % switch_interval_ == 0) {
         switch_models(timestep);
+    }
     SimulationEccapfim::prepare_step(timestep);
     previous_energy_ = guiding_center_energy(fieldB + fieldBInit);
     warned_this_step_ = false;
@@ -420,19 +473,23 @@ void SimulationDriftKinetic::begin_nonlinear_step() {
 #pragma omp parallel for schedule(dynamic, chunk)
         for (int cell = 0; cell < cells; ++cell) {
             const std::vector<driftKinetic::GuidingCenter>& markers = markers_by_cell(cell);
-            for (size_t p = 0; p < markers.size(); ++p)
+            for (size_t p = 0; p < markers.size(); ++p) {
                 start_magnetic[cell][p] = coupling_->magnetic_at(magnetic_begin_, markers[p].position);
+            }
         }
     }
 }
 
 bool SimulationDriftKinetic::outside_walls(const Vector3R& position) const {
-    for (int d = 0; d < 3; ++d)
+    for (int d = 0; d < 3; ++d) {
         if (!bc_handler.is_periodic(d) &&
-            (position[d] < domain.geom.box_min[d] || position[d] > domain.geom.box_max[d]))
+            (position[d] < domain.geom.box_min[d] || position[d] > domain.geom.box_max[d])) {
             return true;
-    if (!domain.geom.use_cylinder)
+        }
+    }
+    if (!domain.geom.use_cylinder) {
         return false;
+    }
     const double dx = position.x() - domain.geom.cyl_center.x();
     const double dy = position.y() - domain.geom.cyl_center.y();
     return dx * dx + dy * dy > domain.geom.cyl_radius * domain.geom.cyl_radius;
@@ -472,12 +529,14 @@ bool SimulationDriftKinetic::cut_at_wall(const driftKinetic::GuidingCenter& star
             hi = fraction;
         }
 
-        if (!inside.empty() && (hi - lo) * (full_end - start.position).length() < 1e-12 * length)
+        if (!inside.empty() && (hi - lo) * (full_end - start.position).length() < 1e-12 * length) {
             break;
+        }
     }
 
-    if (inside.empty())
+    if (inside.empty()) {
         return false;
+    }
     theta = lo;
     for (driftKinetic::Leaf& leaf : inside) {
         leaf.begin *= theta;
@@ -487,12 +546,14 @@ bool SimulationDriftKinetic::cut_at_wall(const driftKinetic::GuidingCenter& star
     Vector3R& end = inside.back().finish.position;
     const double tolerance = 1e-9 * length;
     for (int d = 0; d < 3; ++d) {
-        if (bc_handler.is_periodic(d))
+        if (bc_handler.is_periodic(d)) {
             continue;
-        if (end[d] - domain.geom.box_min[d] < tolerance)
+        }
+        if (end[d] - domain.geom.box_min[d] < tolerance) {
             end[d] = domain.geom.box_min[d];
-        else if (domain.geom.box_max[d] - end[d] < tolerance)
+        } else if (domain.geom.box_max[d] - end[d] < tolerance) {
             end[d] = domain.geom.box_max[d];
+        }
     }
 
     if (domain.geom.use_cylinder) {
@@ -526,10 +587,13 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
     const int threads = omp_get_max_threads();
     thread_current_.resize(threads);
     thread_magnetization_.resize(threads);
-    for (int t = 0; t < threads; ++t)
-        for (Field3d* field : {&thread_current_[t], &thread_magnetization_[t]})
-            if (field->capacity() != fieldJ_guiding.capacity())
+    for (int t = 0; t < threads; ++t) {
+        for (Field3d* field : {&thread_current_[t], &thread_magnetization_[t]}) {
+            if (field->capacity() != fieldJ_guiding.capacity()) {
                 field->resize(domain.size(), 3);
+            }
+        }
+    }
     fieldJ_guiding.setZero();
     fieldM.setZero();
 
@@ -568,10 +632,13 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                 // A trial end past an open wall is evaluated at the wall: the stencil
                 // stays in storage, and such orbits are cut at the wall anyway.
                 Vector3R b = end;
-                if (walls_)
-                    for (int d = 0; d < 3; ++d)
-                        if (!bc_handler.is_periodic(d))
+                if (walls_) {
+                    for (int d = 0; d < 3; ++d) {
+                        if (!bc_handler.is_periodic(d)) {
                             b[d] = std::clamp(b[d], domain.geom.box_min[d], domain.geom.box_max[d]);
+                        }
+                    }
+                }
                 if (theta0 > 0.0 && (theta0 != cached_theta || !(a == cached_start))) {
                     cached_field = coupling_->start_magnetic(levels, a, {theta0, theta1});
                     cached_start = a;
@@ -607,15 +674,18 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                             const double lenB = coupling_->start_magnetic(levels, hit.position, {theta, 1.0}).length();
                             Absorption& a = absorbed[cell][p];
                             a.energy = hit.weight * (0.5 * hit.mass * hit.v_parallel * hit.v_parallel + hit.mu * lenB);
-                            for (int d = 0; d < 3 && a.face < 0; ++d)
+                            for (int d = 0; d < 3 && a.face < 0; ++d) {
                                 if (!bc_handler.is_periodic(d)) {
-                                    if (hit.position[d] <= domain.geom.box_min[d])
+                                    if (hit.position[d] <= domain.geom.box_min[d]) {
                                         a.face = 2 * d;
-                                    else if (hit.position[d] >= domain.geom.box_max[d])
+                                    } else if (hit.position[d] >= domain.geom.box_max[d]) {
                                         a.face = 2 * d + 1;
+                                    }
                                 }
-                            if (a.face < 0 && domain.geom.use_cylinder)
+                            }
+                            if (a.face < 0 && domain.geom.use_cylinder) {
                                 a.face = static_cast<int>(Face::CYLINDER);
+                            }
                         }
 
                         const double qw = start[p].charge * start[p].weight;
@@ -632,8 +702,9 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
                     }
                 } catch (...) {
 #pragma omp critical(drift_kinetic_failure)
-                    if (!failure)
+                    if (!failure) {
                         failure = std::current_exception();
+                    }
                 }
             }
 #pragma omp critical(drift_kinetic_stats)
@@ -641,14 +712,17 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
         }
 
         timerPush.finish();
-        if (failure)
+        if (failure) {
             std::rethrow_exception(failure);
-        if (invalid > 0)
+        }
+        if (invalid > 0) {
             throw std::runtime_error("drift_kinetic: invalid guiding-centre orbit for " + std::to_string(invalid) +
                                      " particles of " + name);
+        }
         if (stats.leaf_failures > 0) {
-            if (fail_on_terminal_nonconvergence_)
+            if (fail_on_terminal_nonconvergence_) {
                 throw std::runtime_error("drift_kinetic: guiding-centre push did not converge for " + name);
+            }
             if (!warned_this_step_) {
                 std::cerr << "WARNING: drift_kinetic push non-convergence step=" << current_timestep_
                           << " species=" << name << " leaf_failures=" << stats.leaf_failures
@@ -658,17 +732,20 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
         }
 
         push_stats_[name] = stats;
-        if (iteration_log_)
+        if (iteration_log_) {
             std::cout << "DRIFT_KINETIC_PUSH step=" << current_timestep_ << " species=" << name
                       << " particles=" << stats.particles << " leaves=" << stats.leaves << " retries=" << stats.retries
                       << " leaf_failures=" << stats.leaf_failures << " depth=" << stats.depth
                       << " mean_iterations=" << stats.average_iterations() << std::endl;
+        }
 
         Field3d& species_current = species_free_current_[name];
         Field3d& species_magnetization = species_magnetization_[name];
-        for (Field3d* field : {&species_current, &species_magnetization})
-            if (field->capacity() != fieldJ_guiding.capacity())
+        for (Field3d* field : {&species_current, &species_magnetization}) {
+            if (field->capacity() != fieldJ_guiding.capacity()) {
                 field->resize(domain.size(), 3);
+            }
+        }
         timer::commonTimer timerFold(
             "guiding-centre current fold",
             static_cast<int64_t>(fieldJ_guiding.capacity()) * (2 * threads + 4) * sizeof(double),
@@ -691,8 +768,8 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
         timerFold.finish();
     }
 
-    algorithmsECCAPFIM::copy_periodic_nodes(fieldJ_guiding, domain, &bc_handler);
-    algorithmsECCAPFIM::copy_periodic_nodes(fieldM, domain, &bc_handler);
+    algorithmsECCAPFIM::copy_periodic_nodes(fieldJ_guiding, domain, bc_handler);
+    algorithmsECCAPFIM::copy_periodic_nodes(fieldM, domain, bc_handler);
     // B does not change on the masked wall nodes, so the guiding centres do no
     // work M . dB there; M on those nodes must not drive a current either.
     bc_handler.apply_to_fields(fieldM, FieldType::MAGNETIC, domain);
@@ -703,13 +780,15 @@ void SimulationDriftKinetic::evaluate_current(const Field3d& electric, const Fie
 void SimulationDriftKinetic::accept_nonlinear_step() {
     RECORD_TIMER;
     // The whole step is checked before any species is accepted.
-    if (fail_on_final_nonconvergence_)
+    if (fail_on_final_nonconvergence_) {
         for (const Species::value_type& entry : trial_particles_) {
             const driftKinetic::PushStatistics& stats = push_stats_.at(entry.first);
-            if (stats.failed_particles > 0)
+            if (stats.failed_particles > 0) {
                 throw std::runtime_error("drift_kinetic: accepted push has " + std::to_string(stats.failed_particles) +
                                          " non-converged particles of " + entry.first);
+            }
         }
+    }
     SimulationEccapfim::accept_nonlinear_step();
     // Guiding centres absorbed by the walls in the accepted evaluation leave
     // the species; their energy at the wall is the lost energy of the step.
@@ -720,8 +799,9 @@ void SimulationDriftKinetic::accept_nonlinear_step() {
         std::array<std::pair<double, long>, 7>& faces = lost_by_face_[entry.first];
         faces.fill({0.0, 0});
         const auto it = absorbed_.find(entry.first);
-        if (it == absorbed_.end())
+        if (it == absorbed_.end()) {
             continue;
+        }
         for (int cell = 0; cell < trial->size() && cell < static_cast<int>(it->second.size()); ++cell) {
             std::vector<driftKinetic::GuidingCenter>& markers = (*trial)(cell);
             const std::vector<Absorption>& flags = it->second[cell];
@@ -748,9 +828,11 @@ void SimulationDriftKinetic::accept_nonlinear_step() {
     absorbed_.clear();
     for (Species::value_type& entry : trial_particles_) {
         driftKinetic::DriftKineticParticles& trial = *entry.second;
-        for (int cell = 0; cell < trial.size(); ++cell)
-            for (driftKinetic::GuidingCenter& p : trial(cell))
+        for (int cell = 0; cell < trial.size(); ++cell) {
+            for (driftKinetic::GuidingCenter& p : trial(cell)) {
                 p.position = bc_handler.wrap_periodic(p.position, domain);
+            }
+        }
         trial.update_cells();
     }
 
@@ -761,8 +843,8 @@ void SimulationDriftKinetic::accept_nonlinear_step() {
         Field3d& current = entry.second;
         Field3d free = species_free_current_.at(entry.first);
         Field3d magnetization = species_magnetization_.at(entry.first);
-        algorithmsECCAPFIM::copy_periodic_nodes(free, domain, &bc_handler);
-        algorithmsECCAPFIM::copy_periodic_nodes(magnetization, domain, &bc_handler);
+        algorithmsECCAPFIM::copy_periodic_nodes(free, domain, bc_handler);
+        algorithmsECCAPFIM::copy_periodic_nodes(magnetization, domain, bc_handler);
         current = free + maxwell.curlB * magnetization;
     }
 }
@@ -792,12 +874,15 @@ void SimulationDriftKinetic::make_step(int timestep) {
 void SimulationDriftKinetic::mark_extra_mass_cells(Array3D<int8_t>& occupied) const {
     for (const Species::value_type& entry : particles_) {
         const driftKinetic::DriftKineticParticles& sp = *entry.second;
-        if (sp.is_neutral())
+        if (sp.is_neutral()) {
             continue;
+        }
 #pragma omp parallel for schedule(static)
-        for (int cell = 0; cell < sp.size(); ++cell)
-            if (!sp(cell).empty())
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            if (!sp(cell).empty()) {
                 occupied(cell) = 1;
+            }
+        }
     }
 }
 
@@ -809,8 +894,9 @@ void SimulationDriftKinetic::add_extra_mass_response(const Field3d& magnetic) {
     RECORD_TIMER;
     for (const Species::value_type& entry : particles_) {
         const driftKinetic::DriftKineticParticles& sp = *entry.second;
-        if (sp.is_neutral())
+        if (sp.is_neutral()) {
             continue;
+        }
         const double a = 0.25 * dt_ * dt_ * sp.charge() * sp.charge() * sp.weight() / sp.mass();
         const double c = 0.5 * dt_ * sp.charge() * sp.weight();
         const auto cell_points = [&](const Vector3I& cell, Block& block) {
@@ -819,8 +905,9 @@ void SimulationDriftKinetic::add_extra_mass_response(const Field3d& magnetic) {
                 const Vector3R B = coupling_->magnetic_at(magnetic, center.position);
                 const double lenB = B.length();
                 // A centre at a magnetic null has no drift response.
-                if (!(lenB > 0.0) || !std::isfinite(lenB))
+                if (!(lenB > 0.0) || !std::isfinite(lenB)) {
                     continue;
+                }
                 const Vector3R b = B / lenB;
                 const double d = c / lenB;
                 Eigen::Matrix3d T;
@@ -843,10 +930,12 @@ void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
         const std::string& name = entry.first;
         const driftKinetic::DriftKineticParticles& sp = *entry.second;
         double energy = 0.0;
-        for (int cell = 0; cell < sp.size(); ++cell)
-            for (const driftKinetic::GuidingCenter& p : sp(cell))
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            for (const driftKinetic::GuidingCenter& p : sp(cell)) {
                 energy += p.weight * (0.5 * p.mass * p.v_parallel * p.v_parallel +
                                       p.mu * coupling_->magnetic_at(magnetic, p.position).length());
+            }
+        }
         const driftKinetic::PushStatistics& stats = push_stats_.at(name);
         diag.addValue(name, energy);
         diag.addValue(name + "Particles", static_cast<double>(sp.get_total_num_of_particles()));
@@ -865,8 +954,9 @@ void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
         switch_defect += statistics.energy_defect;
     }
 
-    if (!switching_.empty())
+    if (!switching_.empty()) {
         diag.addValue("modelSwitchEnergyDefect", switch_defect);
+    }
     // Absorption per face, for every guiding-centre species (the table columns are fixed at step 0).
     for (const Species::value_type& entry : particles_) {
         const std::string& name = entry.first;
@@ -894,11 +984,12 @@ void SimulationDriftKinetic::add_extra_diagnostics(Diagnostics& diag) {
 void SimulationDriftKinetic::make_diagnostic(int timestep) {
     SimulationEccapfim::make_diagnostic(timestep);
     // With the kinetic recovery output: the same step, the accepted r^{n+1}, v_par^{n+1}, mu.
-    if (recovery_interval_ > 0 && timestep % recovery_interval_ == 0)
+    if (recovery_interval_ > 0 && timestep % recovery_interval_ == 0) {
         for (const Species::value_type& entry : particles_) {
             ensure_directory(".//Recovery//Particles//" + entry.first);
             driftKinetic::write_guiding_centers(*entry.second, recovery_file(".", entry.first));
         }
+    }
 }
 
 std::string SimulationDriftKinetic::recovery_file(const std::string& root, const std::string& name) {

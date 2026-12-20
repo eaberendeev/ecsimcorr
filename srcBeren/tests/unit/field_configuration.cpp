@@ -16,11 +16,12 @@ void external_fields_add_the_configured_contributions() {
     const nlohmann::json cylinder = {{"uniformly_charged_cylinder", {{"radius", 0.7}, {"value", 4}}}};
     for (bool as_array : {false, true}) {
         nlohmann::json config;
-        if (as_array)
+        if (as_array) {
             config["ExternalFieldE"] = nlohmann::json::array({uniform, cylinder});
-        else
+        } else {
             config["ExternalFieldE"] = {{"uniform_field", uniform.at("uniform_field")},
                                         {"uniformly_charged_cylinder", cylinder.at("uniformly_charged_cylinder")}};
+        }
         Field3d field(domain.size(), 3);
         field.data().setConstant(0.5);
         create_electric_field_config(config)->apply(field, domain);
@@ -37,8 +38,9 @@ void external_fields_add_the_configured_contributions() {
     magnetic.data().setConstant(0.5);
     create_magnetic_field_config({{"ExternalFieldB", nlohmann::json::array({uniform, uniform})}})
         ->apply(magnetic, domain);
-    for (int d = 0; d < 3; ++d)
+    for (int d = 0; d < 3; ++d) {
         check::near(magnetic(2, 2, 2, d), 0.5 + 2 * (d + 1), 0, "uniform B contributions add to the initial field");
+    }
     check::require(!create_electric_field_config(nlohmann::json::object()), "absent external E is disabled");
     check::require(!create_magnetic_field_config({{"ExternalFieldB", nlohmann::json::array({3, "unknown"})}}),
                    "unrecognized magnetic array entries remain ignored");
@@ -106,8 +108,8 @@ void external_fields_use_physical_nodes() {
         magnetic.setZero();
         ElectricUniformlyChargedCylinderConfig(10, 2).apply(electric, domain);
         set_Bphi(magnetic, 2, 10, 0.25, 0.75, domain);
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
                 for (int k = 0; k < domain.size().z(); ++k) {
                     const double x = (i - ghost) * h.x() - 1;
                     const double y = (j - ghost) * h.y() - 1.125;
@@ -120,6 +122,8 @@ void external_fields_use_physical_nodes() {
                     check::near(magnetic(i, j, k, 1), active ? x + 0.5 * h.x() : 0, 1e-14,
                                 "By physical interval and Yee coordinate");
                 }
+            }
+        }
         magnetic.setZero();
         set_coils(magnetic, domain, {{0.5, 3, 0.2}});
         check::require(magnetic.data().allFinite(), "coil axis and halo remain finite");
@@ -136,8 +140,8 @@ void cylinder_field_has_no_halo_dependent_cutoff() {
         field.setZero();
         constexpr double radius = 0.4, value = 2.5;
         ElectricUniformlyChargedCylinderConfig(radius, value).apply(field, domain);
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
                 for (int d = 0; d < 2; ++d) {
                     const double x = (i - ghost + (d == 0 ? 0.5 : 0)) * 0.5 - 1;
                     const double y = (j - ghost + (d == 1 ? 0.5 : 0)) * 0.75 - 1.125;
@@ -146,6 +150,8 @@ void cylinder_field_has_no_halo_dependent_cutoff() {
                     check::near(field(i, j, ghost, d), 0.5 * value * factor * (d == 0 ? x : y), 1e-14,
                                 "analytic cylinder field including corners and halo");
                 }
+            }
+        }
     }
 }
 
@@ -210,10 +216,12 @@ void coil_yee_nodes_can_lie_on_the_axis() {
         set_coils(field, domain, {{0.0, 3.0, 0.2}});
         check::require(field.data().allFinite(), "coil field is finite at all Yee axis nodes");
         const int i = g + cells.x() / 2, j = g + cells.y() / 2, k = g + 1;
-        if (cells.x() % 2 == 0 && cells.y() % 2 == 1)
+        if (cells.x() % 2 == 0 && cells.y() % 2 == 1) {
             check::near(field(i, j, k, 0), 0, 0, "Bx on the axis is zero");
-        if (cells.x() % 2 == 1 && cells.y() % 2 == 0)
+        }
+        if (cells.x() % 2 == 1 && cells.y() % 2 == 0) {
             check::near(field(i, j, k, 1), 0, 0, "By on the axis is zero");
+        }
         if (cells.x() % 2 == 1 && cells.y() % 2 == 1) {
             // On the axis: integral_0^(2*pi) dphi = 2*pi, z=1, R=3.
             const double expected = 0.2 * 9 * 2 * std::numbers::pi / std::pow(10.0, 1.5);
@@ -239,8 +247,8 @@ void damping_matches_the_spatial_profile_and_removed_energy() {
         b.data().setConstant(-2);
         const double removed = damping_fields(e, b, domain, parameters);
         double expected_removed = 0;
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
                 for (int k = 0; k < domain.size().z(); ++k) {
                     double factor = 1;
                     if (type == "Rectangle") {
@@ -250,8 +258,9 @@ void damping_matches_the_spatial_profile_and_removed_energy() {
                             for (int side = 0; side < 2; ++side) {
                                 const int distance = side == 0 ? index[axis] : domain.size()[axis] - 1 - index[axis];
                                 const int width = widths[axis][side];
-                                if (distance < width)
+                                if (distance < width) {
                                     factor *= 0.8 + 0.2 * std::pow(double(distance) / width, 2);
+                                }
                             }
                         }
                     } else if (type == "CircleXY") {
@@ -260,8 +269,9 @@ void damping_matches_the_spatial_profile_and_removed_energy() {
                         const double r = 0.5 * std::hypot(i - center, j - center);
                         const double outer = 0.5 * 0.5 * (domain.size().x() - 1);
                         const double width = 2 * 0.5;
-                        if (r > outer - width)
+                        if (r > outer - width) {
                             factor = r >= outer ? 0.8 : 0.8 + 0.2 * std::pow((outer - r) / width, 2);
+                        }
                     }
                     for (int d = 0; d < 3; ++d) {
                         check::near(e(i, j, k, d), factor, 1e-14, "E follows the quadratic damping profile");
@@ -269,6 +279,8 @@ void damping_matches_the_spatial_profile_and_removed_energy() {
                     }
                     expected_removed += 0.5 * 3 * (1 + 4) * (1 - factor * factor);
                 }
+            }
+        }
         check::near(removed, expected_removed, 1e-10, "damping returns the independently integrated energy loss");
     }
     check::require(damping_parameters_from_config({{"DampingCoeff", "ignored"}}).type == DampingType::None,

@@ -3,6 +3,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@ struct DiagnosticSources {
     ShapeType density_shape = SHAPE;
     // Species outside `species` (guiding centres); optional.
     const MomentSources* extra_species = nullptr;
+    std::optional<double> pending_dt = std::nullopt;
 };
 
 enum class TotalGridQuantity { ChargeDensity, Current };
@@ -48,13 +50,17 @@ struct DistributionRequest {
     // Markers with region_min <= r < region_max.
     Vector3R region_min;
     Vector3R region_max;
+
+    bool contains(const Vector3R& r) const;
 };
 
-// f(a, b) = (sum of marker weights in the bin) / (da db), row-major in (a, b);
+// f(a, b) = (sum of marker weights in the bin) / (da db);
 // sum f da db is the weight of the markers in the box within the axis ranges.
 struct Distribution {
     DistributionRequest request;
-    std::vector<double> values;
+    Array2D<double> values;
+
+    void count(double a, double b, double weight = 1.0);
 };
 
 struct ProbeSample {
@@ -68,6 +74,10 @@ struct ProbeSample {
 class DiagnosticMeasurements {
    public:
     explicit DiagnosticMeasurements(DiagnosticSources sources) : sources_(sources) {
+    }
+
+    std::optional<double> pending_dt() const {
+        return sources_.pending_dt;
     }
 
     void request_second_moment(const std::string& species, const SliceIndices& planes);

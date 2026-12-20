@@ -54,7 +54,9 @@ std::vector<float> read_plane(const fs::path& path) {
     input.read(reinterpret_cast<char*>(&height), sizeof(float));
     std::vector<float> result;
     float value;
-    while (input.read(reinterpret_cast<char*>(&value), sizeof(float))) result.push_back(value);
+    while (input.read(reinterpret_cast<char*>(&value), sizeof(float))) {
+        result.push_back(value);
+    }
     const int side = 4 + 2 * GHOST_CELLS + 1;
     require(width == side && height == side, "wrong plane dimensions");
     require(input.gcount() == 0 && result.size() == size_t(3 * side * side), "truncated or oversized plane payload");
@@ -64,10 +66,11 @@ std::vector<float> read_plane(const fs::path& path) {
 void check_scaled(const fs::path& path, const std::vector<float>& reference, double factor) {
     const auto actual = read_plane(path);
     require(actual.size() == reference.size(), "plane shape changed");
-    for (size_t i = 0; i < actual.size(); ++i)
+    for (size_t i = 0; i < actual.size(); ++i) {
         require(std::isfinite(actual[i]) &&
                     std::abs(actual[i] - factor * reference[i]) < 1e-5 * (1 + std::abs(factor * reference[i])),
                 "wrong mean: " + path.string());
+    }
 }
 
 void verify_output_files_and_window_means(const std::string& type, OutputMode mode, const fs::path& root) {
@@ -90,12 +93,15 @@ void verify_output_files_and_window_means(const std::string& type, OutputMode mo
     zero.setZero();
     auto output_cfg = nlohmann::json::parse(R"({"fields":["En"],"species":["Electrons"],"planes":{"z":[3]}})");
     output_cfg["type"] = type;
-    if (ordinary)
+    if (ordinary) {
         output_cfg["interval"] = 2;
-    if (averaged)
+    }
+    if (averaged) {
         output_cfg["average_steps"] = 2;
-    if (mode == OutputMode::ZeroAverageWindow)
+    }
+    if (mode == OutputMode::ZeroAverageWindow) {
         output_cfg["average_steps"] = 0;
+    }
     auto outputs = OutputFactory::create({{"outputs", nlohmann::json::array({output_cfg})}}, domain, species,
                                          {{"Dt", 1.0}}, field, zero, zero, zero);
     // Samples 1,3,5: the full two-sample mean is 2, the residual mean is 5.
@@ -103,8 +109,11 @@ void verify_output_files_and_window_means(const std::string& type, OutputMode mo
     for (int step = 0; step < 3; ++step) {
         const double value = 2 * step + 1;
         field.data().setConstant(value);
-        if (step > 0)
-            for (int n = 0; n < 2; ++n) sp.add_particle(Particle(Vector3R(2.3, 2.4, 3), Vector3R(1, 2, 3)));
+        if (step > 0) {
+            for (int n = 0; n < 2; ++n) {
+                sp.add_particle(Particle(Vector3R(2.3, 2.4, 3), Vector3R(1, 2, 3)));
+            }
+        }
         sp.currentOnGrid.data().setConstant(value);
         const Field3d field_before = field, current_before = sp.currentOnGrid;
         const auto values_before = diagnostic.values;
@@ -116,21 +125,25 @@ void verify_output_files_and_window_means(const std::string& type, OutputMode mo
         check::near((sp.currentOnGrid - current_before).norm(), 0, 0, "output changed the deposited current");
         check::near(sp.get_kinetic_energy(), kinetic_before, 0, "output changed particle kinetic energy");
         require(sp.get_total_num_of_particles() == count_before, "output changed the particle count");
-        for (int cell = 0; cell < sp.size(); ++cell)
-            for (const Particle& particle : sp(cell))
+        for (int cell = 0; cell < sp.size(); ++cell) {
+            for (const Particle& particle : sp(cell)) {
                 for (int axis = 0; axis < 3; ++axis) {
                     check::near(particle.coord[axis], Vector3R(2.3, 2.4, 3)[axis], 0, "output moved a particle");
                     check::near(particle.velocity[axis], Vector3R(1, 2, 3)[axis], 0,
                                 "output changed a particle velocity");
                 }
+            }
+        }
         require(diagnostic.values == values_before, "output changed measured diagnostic values");
     }
     outputs.front()->finalize();
     outputs.front()->finalize();
     std::vector<fs::path> files;
-    for (const auto& entry : fs::recursive_directory_iterator(work))
-        if (entry.is_regular_file())
+    for (const auto& entry : fs::recursive_directory_iterator(work)) {
+        if (entry.is_regular_file()) {
             files.push_back(entry.path());
+        }
+    }
     const int components = type == "pressure_2d" ? 6 : 1;
     require(files.size() == static_cast<size_t>(components * (2 * ordinary + 2 * averaged)),
             type + ": unexpected files in mode " + mode_name(mode));
@@ -146,7 +159,9 @@ void verify_output_files_and_window_means(const std::string& type, OutputMode mo
         check_scaled(file, reference, factor);
         if (type == "pressure_2d" && basename == "Pzz") {
             bool nonzero = false;
-            for (float value : reference) nonzero |= value > 0;
+            for (float value : reference) {
+                nonzero |= value > 0;
+            }
             require(nonzero, "pressure test must contain nonzero moment");
         }
     }
@@ -194,8 +209,9 @@ void tables_and_console_preserve_prepared_values(const fs::path& root) {
         R"({"outputs":[{"type":"energy_balance"},{"type":"boundary_stats"},{"type":"console_summary"}]})");
     auto outputs = OutputFactory::create(settings, domain, species, {{"Dt", 0.5}}, field, field, field, field);
     const Diagnostics& measured = diagnostic;
-    for (int step : {0, 1})
+    for (int step : {0, 1}) {
         write_diagnostics(step, measured, {domain, species, field, field, field, field, boundaries}, outputs);
+    }
     for (auto& output : outputs) {
         output->finalize();
         output->finalize();
@@ -264,9 +280,11 @@ void configured_dumps_preserve_values_and_cadence(const fs::path& root) {
     auto outputs = OutputFactory::create(settings, domain, species, {{"Dt", 1}}, en, bn, external_e, external_b);
     write_diagnostics(1, diagnostic, {domain, species, en, bn, external_e, external_b, boundaries}, outputs);
     // Probe preparation opens an empty file; no output may write a sample at step 1.
-    for (const auto& entry : fs::recursive_directory_iterator(work))
-        if (entry.is_regular_file())
+    for (const auto& entry : fs::recursive_directory_iterator(work)) {
+        if (entry.is_regular_file()) {
             require(fs::file_size(entry.path()) == 0, "dump ignored its configured cadence");
+        }
+    }
     write_diagnostics(2, diagnostic, {domain, species, en, bn, external_e, external_b, boundaries}, outputs);
     for (auto& output : outputs) {
         output->finalize();
@@ -294,8 +312,12 @@ void configured_dumps_preserve_values_and_cadence(const fs::path& root) {
     verify_dump("Full3D/Particles/Electrons/Current_2.3d", electrons.currentOnGrid);
     verify_dump("Recovery/Fields/FieldE.backup", en);
     verify_dump("Recovery/Fields/FieldB.backup", bn);
-    std::ifstream particles("Recovery/Particles/Electrons/Electrons.backup", std::ios::binary);
-    int count = 0;
+    std::ifstream particles("Recovery/Particles/Electrons.backup", std::ios::binary);
+    std::string particle_header;
+    std::getline(particles, particle_header);
+    require(particle_header == "Beren3D particles 1 " + std::to_string(sizeof(Particle)) + " Electrons",
+            "particle file format");
+    int64_t count = 0;
     Particle stored;
     particles.read(reinterpret_cast<char*>(&count), sizeof(count));
     particles.read(reinterpret_cast<char*>(&stored), sizeof(stored));
@@ -305,14 +327,18 @@ void configured_dumps_preserve_values_and_cadence(const fs::path& root) {
         check::near(stored.velocity[axis], Vector3R(1, 2, 3)[axis], 0, "recovery particle velocity");
     }
 
-    for (float value : read_plane("Fields/Diag2D/FieldE" + plane_z(2) + "_0001"))
+    for (float value : read_plane("Fields/Diag2D/FieldE" + plane_z(2) + "_0001")) {
         check::near(value, 6, 0, "default E slice includes the external field");
-    for (float value : read_plane("Fields/Diag2D/FieldB" + plane_z(2) + "_0001"))
+    }
+    for (float value : read_plane("Fields/Diag2D/FieldB" + plane_z(2) + "_0001")) {
         check::near(value, 8, 0, "default B slice includes the prescribed field");
+    }
     for (const auto& [name, expected] : std::vector<std::pair<std::string, double>>{
-             {"FieldEn", 2}, {"FieldBn", 3}, {"FieldE_external", 4}, {"FieldBInit", 5}})
-        for (float value : read_plane("Fields/Diag2D/" + name + plane_z(2) + "_0001"))
+             {"FieldEn", 2}, {"FieldBn", 3}, {"FieldE_external", 4}, {"FieldBInit", 5}}) {
+        for (float value : read_plane("Fields/Diag2D/" + name + plane_z(2) + "_0001")) {
             check::near(value, expected, 0, "selected field slice");
+        }
+    }
     const auto charge = read_plane("Fields/Diag2D/ChargeDensity" + plane_z(2) + "_0001");
     const auto current = read_plane("Fields/Diag2D/TotalCurrent" + plane_z(2) + "_0001");
     const size_t area = charge.size() / 3;
@@ -341,8 +367,9 @@ void configured_dumps_preserve_values_and_cadence(const fs::path& root) {
     int bins = 0;
     while (spectrum >> energy >> bin_count) {
         require(std::isfinite(energy) && std::isfinite(bin_count), "nonfinite energy spectrum");
-        if (bin_count > 0)
+        if (bin_count > 0) {
             check::near(energy, 7, 2e-4, "particle energy in occupied spectrum bin");
+        }
         total_count += bin_count;
         ++bins;
     }
@@ -366,14 +393,18 @@ void probes_reproduce_affine_yee_fields(const fs::path& root) {
                0.07 * (component + field + 1) * point.z();
     };
     const std::array<Field3d*, 4> fields{&en, &bn, &external_e, &external_b};
-    for (int f = 0; f < 4; ++f)
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
-                for (int k = 0; k < domain.size().z(); ++k)
+    for (int f = 0; f < 4; ++f) {
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
+                for (int k = 0; k < domain.size().z(); ++k) {
                     for (int d = 0; d < 3; ++d) {
                         const auto type = f % 2 == 0 ? FieldType::ELECTRIC : FieldType::MAGNETIC;
                         (*fields[f])(i, j, k, d) = value(domain.storage_node_position(i, j, k, type, d), d, f);
                     }
+                }
+            }
+        }
+    }
     const auto settings = nlohmann::json::parse(R"({"outputs":[{"type":"probes",
         "points":[[0.65,1.35,2.8],[1.55,2.7,5.8],[0,0,0],[2,4,8]]}]})");
     auto outputs = OutputFactory::create(settings, domain, species, {{"Dt", 1}}, en, bn, external_e, external_b);
@@ -393,16 +424,43 @@ void probes_reproduce_affine_yee_fields(const fs::path& root) {
         }
         // Column groups: total E/B, self E/B, prescribed E/B. Linear Yee
         // gather must reproduce each independently defined affine field.
-        for (int group = 0; group < 6; ++group)
+        for (int group = 0; group < 6; ++group) {
             for (int d = 0; d < 3; ++d) {
                 const int source = group < 2 ? group : group - 2;
                 const double expected = value(point, d, source) + (group < 2 ? value(point, d, source + 2) : 0);
                 require(bool(file >> actual), "missing affine field component");
                 check::near(actual, expected, 5e-6, "affine probe value at an interior point or physical wall");
             }
+        }
     }
     file >> std::ws;
     require(file.peek() == std::char_traits<char>::eof(), "unexpected affine probe data");
+}
+
+void velocity_distribution_normalization() {
+    Domain domain;
+    domain.init(Vector3I(4, 4, 4), Vector3R(1, 1, 1));
+    BoundaryConditionHandler boundaries;
+    Species species;
+    const nlohmann::json config = nlohmann::json::parse(
+        R"({"Name":"Beam","Charge":-1,"Mass":2,"Density":1,"NumPartPerCell":3,"distribution":[]})");
+    species.emplace("Beam", std::make_unique<ParticlesArray>(config, domain));
+    ParticlesArray& beam = *species.at("Beam");
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            beam.add_particle(Particle({i + 0.5, j + 0.5, 1}, {0.3, 0.4, 0.25}));
+        }
+    }
+    beam.add_particle(Particle({1, 1, 1}, {0, 0, 1}));   // upper velocity limit is excluded
+    Field3d field(domain.size(), 3);
+    DiagnosticMeasurements measured({domain, species, field, field, field, field, boundaries});
+    const DistributionRequest request{"vz_vxy", {{{0, 1, 2}, {0, 1, 2}}}, {0, 0, 0}, {3, 4, 4}};
+    measured.request_distribution("Beam", "test", request);
+    measured.calculate();
+    const Distribution& histogram = measured.distribution("Beam", "test");
+    // Twelve markers in the spatial box, all in the same bin of area 1/4.
+    check::near(histogram.values(0, 1) * 0.25, 12 * beam.mpw(), 1e-14, "integrated velocity distribution");
+    check::near(histogram.values(0, 0) + histogram.values(1, 0) + histogram.values(1, 1), 0, 0, "empty bins");
 }
 
 void measurements_share_planes_and_observe_the_current_state() {
@@ -444,14 +502,19 @@ void measurements_share_planes_and_observe_the_current_state() {
     }
     require(premature_read, "writers must not trigger a hidden measurement");
     // Stand in for a collision between requesting and sampling: v_z doubles.
-    for (int cell = 0; cell < beam.size(); ++cell)
-        for (Particle& particle : beam(cell)) particle.velocity.z() = 2;
+    for (int cell = 0; cell < beam.size(); ++cell) {
+        for (Particle& particle : beam(cell)) {
+            particle.velocity.z() = 2;
+        }
+    }
     measured.calculate();
     const auto& moments = measured.second_moment("Beam");
     size_t stored = 0;
     for (const auto& component : moments) {
         require(component.size() == 2, "overlapping pressure requests duplicated a plane");
-        for (const auto& plane : component) stored += plane.values.capacity();
+        for (const auto& plane : component) {
+            stored += plane.values.capacity();
+        }
     }
     check::near(stored, 6 * 2 * domain.size().x() * domain.size().y(), 0, "pressure cache must store planes only");
     // At integer z the entire linear shape lies in this plane: sum Pzz=m*w*vz^2.
@@ -462,15 +525,20 @@ void measurements_share_planes_and_observe_the_current_state() {
     check::near(0.5 * (measured.spectrum("Beam").minEnergy + measured.spectrum("Beam").maxEnergy),
                 2 * beam.mass() * beam.mpw(), 1e-13, "spectrum uses current kinetic energy");
     int count = 0;
-    for (int n : measured.spectrum("Beam").spectrum) count += n;
+    for (int n : measured.spectrum("Beam").spectrum) {
+        count += n;
+    }
     check::near(count, 1, 0, "duplicate requests must not duplicate spectrum counts");
     require(measured.total(TotalGridQuantity::Current).size() == 2, "total requests must share planes");
     check::near(measured.total(TotalGridQuantity::Current)[0].values[0], 0.75, 0,
                 "measurement must preserve the deposited current");
     check::near(measured.probe(point).densities.at("Beam"), -0.42, 1e-14, "probe requests must merge species");
     // A completed frame is stable; a fresh frame must observe the next state.
-    for (int cell = 0; cell < beam.size(); ++cell)
-        for (Particle& particle : beam(cell)) particle.velocity.z() = 3;
+    for (int cell = 0; cell < beam.size(); ++cell) {
+        for (Particle& particle : beam(cell)) {
+            particle.velocity.z() = 3;
+        }
+    }
     field.data().setConstant(5);
     measured.calculate();
     check::near(moments[2][0].values.data().sum(), expected_moment, 1e-13, "completed frame was recomputed");
@@ -486,7 +554,8 @@ void measurements_share_planes_and_observe_the_current_state() {
 }
 
 // Reference: each component deposited on the whole grid, then sliced.
-std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& species, const SliceIndices& planes) {
+std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& species, const SliceIndices& planes,
+                                                      const BoundaryConditionHandler& boundaries) {
     std::array<FieldSlices, 6> result;
     Field3d moment(species.get_domain().size(), 1);
     const std::array<std::array<double (*)(const Vector3R&, const Vector3R&, const Vector3R&), 2>, 6> components{
@@ -498,6 +567,7 @@ std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& spec
          {coupling::z_velocity, coupling::phi_velocity}}};
     for (int c = 0; c < 6; ++c) {
         coupling::deposit_second_moment(species, moment, components[c][0], components[c][1]);
+        boundaries.apply_to_fields(moment, FieldType::DENSITY, species.get_domain());
         result[c] = make_field_slices(moment.sizes(), 1, planes);
         add_field_to_slices(result[c], moment);
     }
@@ -506,12 +576,19 @@ std::array<FieldSlices, 6> sliced_full_second_moments(const ParticlesArray& spec
 
 // Plane-only moments equal slices of the full-grid deposit: particles on, next
 // to and between planes, planes on the ghost layers, with and without a cylinder.
-void plane_second_moments_match_sliced_full_deposit(bool cylinder) {
+void plane_second_moments_match_sliced_full_deposit(bool cylinder, bool periodic = false) {
     Domain domain;
+    domain.init(Vector3I(7, 6, periodic ? 1 : 9), Vector3R(0.5, 0.7, 0.4));
     BoundaryConditionHandler boundaries;
-    domain.init(Vector3I(7, 6, 9), Vector3R(0.5, 0.7, 0.4));
-    if (cylinder)
+    if (periodic) {
+        boundaries = boundary_conditions_from_config(
+            nlohmann::json::parse(
+                R"({"Boundary_conditions":[{"periodic":[{"face":"XMIN"},{"face":"YMIN"},{"face":"ZMIN"}]}]})"),
+            domain);
+    }
+    if (cylinder) {
         domain.set_cylinder(Vector3R(1.6, 2.2, 0), 1.5);
+    }
     Species species;
     const nlohmann::json config = nlohmann::json::parse(
         R"({"Name":"Beam","Charge":-1,"Mass":3,"Density":1,"NumPartPerCell":2,"distribution":[]})");
@@ -522,8 +599,9 @@ void plane_second_moments_match_sliced_full_deposit(bool cylinder) {
     const Vector3R box = domain.geom.box_max;
     for (int n = 0; n < 4000; ++n) {
         Vector3R coord(box.x() * unit(random), box.y() * unit(random), box.z() * unit(random));
-        if (n % 5 == 0)   // on a node plane along x
+        if (n % 5 == 0) {   // on a node plane along x
             coord.x() = domain.cell_size().x() * std::floor(coord.x() / domain.cell_size().x());
+        }
         const Vector3R velocity(unit(random) - 0.5, unit(random) - 0.5, unit(random) - 0.5);
         beam.add_particle(Particle(coord, velocity));
     }
@@ -533,12 +611,13 @@ void plane_second_moments_match_sliced_full_deposit(bool cylinder) {
     SliceIndices planes;
     planes[0] = {0, GHOST_CELLS + 3, domain.size().x() - 1};
     planes[1] = {GHOST_CELLS, GHOST_CELLS + 4};
-    planes[2] = {GHOST_CELLS + 5, domain.size().z() - 2};
+    planes[2] = periodic ? std::vector<int>{GHOST_CELLS, GHOST_CELLS + 1}
+                         : std::vector<int>{GHOST_CELLS + 5, domain.size().z() - 2};
     DiagnosticMeasurements measured(sources);
     measured.request_second_moment("Beam", planes);
     measured.calculate();
     const std::array<FieldSlices, 6>& fast = measured.second_moment("Beam");
-    const std::array<FieldSlices, 6> reference = sliced_full_second_moments(beam, planes);
+    const std::array<FieldSlices, 6> reference = sliced_full_second_moments(beam, planes, boundaries);
     double scale = 0;
     double error = 0;
     for (int c = 0; c < 6; ++c) {
@@ -559,8 +638,9 @@ void plane_second_moments_match_sliced_full_deposit(bool cylinder) {
 void plane_density_matches_sliced_full_measurement(bool periodic, ShapeType shape) {
     Domain domain;
     domain.init(Vector3I(7, 6, periodic ? 2 : 9), Vector3R(0.5, 0.7, 0.4));
-    if (!periodic)
+    if (!periodic) {
         domain.set_cylinder(Vector3R(1.6, 2.2, 0), 1.5);
+    }
     const BoundaryConditionHandler boundaries = boundary_conditions_from_config(
         nlohmann::json::parse(periodic ? R"({"Boundary_conditions":[{"periodic":{"face":"XMIN"}},)"
                                          R"({"periodic":{"face":"YMIN"}},{"periodic":{"face":"ZMIN"}}]})"
@@ -577,8 +657,9 @@ void plane_density_matches_sliced_full_measurement(bool periodic, ShapeType shap
     const Vector3R box = domain.geom.box_max;
     for (int n = 0; n < 4000; ++n) {
         Vector3R coord(box.x() * unit(random), box.y() * unit(random), box.z() * unit(random));
-        if (n % 5 == 0)
+        if (n % 5 == 0) {
             coord.x() = domain.cell_size().x() * std::floor(coord.x() / domain.cell_size().x());
+        }
         beam.add_particle(Particle(coord, Vector3R(0, 0, 0)));
     }
     Field3d field(domain.size(), 3);
@@ -633,12 +714,17 @@ int main() {
                         [] { plane_second_moments_match_sliced_full_deposit(false); });
         check::scenario("Plane-only second moments match the sliced full deposit, cylinder",
                         [] { plane_second_moments_match_sliced_full_deposit(true); });
-        for (bool periodic : {false, true})
-            for (ShapeType shape : {ShapeType::Linear, ShapeType::Quadratic})
+        check::scenario("plane-only pressure folds both normal and transverse periodic aliases",
+                        [] { plane_second_moments_match_sliced_full_deposit(false, true); });
+        for (bool periodic : {false, true}) {
+            for (ShapeType shape : {ShapeType::Linear, ShapeType::Quadratic}) {
                 check::scenario(std::string("Plane-only density matches the sliced full measurement, ") +
                                     (periodic ? "periodic" : "open cylinder") +
                                     (shape == ShapeType::Linear ? ", linear" : ", quadratic"),
                                 [&] { plane_density_matches_sliced_full_measurement(periodic, shape); });
+            }
+        }
+        check::scenario("Velocity distribution normalization", velocity_distribution_normalization);
         check::scenario("Shared measurement planes, current velocities and per-step lifetime",
                         measurements_share_planes_and_observe_the_current_state);
         verify_diagnostic_output_failures(root);

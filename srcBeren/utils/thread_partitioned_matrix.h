@@ -536,9 +536,10 @@ struct ThreadPartitionedSparseMatrixArray {
         if constexpr (std::is_same_v<T, T1>) {
             return ThreadPartitionedSparseMatrixView<T>(rowStarts, rowEnds, innerIndexesGlob, outerIndexesGlob,
                                                         dataGlob1, nnz, nthr);
-        } else if constexpr (std::is_same_v<T, T2>)
+        } else if constexpr (std::is_same_v<T, T2>) {
             return ThreadPartitionedSparseMatrixView<T>(rowStarts, rowEnds, innerIndexesGlob, outerIndexesGlob,
                                                         dataGlob2, nnz, nthr);
+        }
     }
 
     SmartPtr<int> rowStartsPtr;
@@ -696,9 +697,10 @@ struct GreedyThreadPartitionedSparseMatrixArray {
         if constexpr (std::is_same_v<T, T1>) {
             return GreedyThreadPartitionedSparseMatrixView<T>(rowStarts, rowEnds, offsetInnerIndexesGlob,
                                                               outerIndexesGlob, dataGlob1, colOffsets, nnz, nthr);
-        } else if constexpr (std::is_same_v<T, T2>)
+        } else if constexpr (std::is_same_v<T, T2>) {
             return GreedyThreadPartitionedSparseMatrixView<T>(rowStarts, rowEnds, offsetInnerIndexesGlob,
                                                               outerIndexesGlob, dataGlob2, colOffsets, nnz, nthr);
+        }
     }
 
     std::array<int, 256> colOffsets;

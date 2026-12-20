@@ -18,18 +18,24 @@ EnergySpectrumOutput::EnergySpectrumOutput(const std::vector<std::string>& speci
     : species_names_(species_names), interval_(interval) {
     RECORD_TIMER;
     ensure_directory(".//Particles");
-    for (const auto& name : species_names_) ensure_directory(".//Particles//" + name);
+    for (const auto& name : species_names_) {
+        ensure_directory(".//Particles//" + name);
+    }
 }
 
 void EnergySpectrumOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
-    if (timestep % interval_ == 0)
-        for (const auto& name : species_names_) measured.request_spectrum(name);
+    if (timestep % interval_ == 0) {
+        for (const auto& name : species_names_) {
+            measured.request_spectrum(name);
+        }
+    }
 }
 
 void EnergySpectrumOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0)
+    if (timestep % interval_ != 0) {
         return;
+    }
 
     for (const auto& name : species_names_) {
         const auto& spectrum = measured.spectrum(name);

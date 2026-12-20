@@ -1,27 +1,13 @@
 #pragma once
 
-#include <Eigen/IterativeLinearSolvers>
-#include <Eigen/SparseLU>
 #include <algorithm>
-#include <amgcl/adapter/eigen.hpp>
-#include <amgcl/amg.hpp>
-#include <amgcl/backend/builtin.hpp>
-#include <amgcl/coarsening/smoothed_aggregation.hpp>
-#include <amgcl/make_solver.hpp>
-#include <amgcl/relaxation/spai0.hpp>
-#include <amgcl/solver/cg.hpp>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <memory>
-#include <numeric>
 #include <utility>
 #include <vector>
 
-AMGCL_USE_EIGEN_VECTORS_WITH_BUILTIN_BACKEND();
-
 #include "algorithms_eccapfim.h"
-#include "block_jacobi.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
 #include "diagnostics/SpeciesMomentSource.h"
@@ -37,7 +23,8 @@ class SimulationEccapfim : public Simulation {
     // Field momentum sum E x B over the cells, with E and B averaged to the
     // cell centres from their Yee positions (exact for uniform fields).
     Vector3R field_momentum(const Field3d& electric, const Field3d& magnetic) const;
-    using Simulation::Simulation;
+    SimulationEccapfim();
+    SimulationEccapfim(const nlohmann::json& s_config, const nlohmann::json& p_config, int argc, char** argv);
     ~SimulationEccapfim() override;
     void init() override;
     void init_fields() override;
@@ -52,9 +39,6 @@ class SimulationEccapfim : public Simulation {
     void make_step(int timestep) override;
     void make_diagnostic(int timestep) override;
     void finalize() override;
-
-    // Nodal charge density of the charged species, as deposited by the scheme.
-    void collect_charge_density(Field3d& field) const;
 
     Field3d fieldE;
     Field3d fieldEn;
@@ -129,7 +113,7 @@ class SimulationEccapfim : public Simulation {
     virtual void add_extra_mass_response(const Field3d&) {
     }
 
-    struct ParticleIteration {
+    struct StepParticleState {
         ParticlesArray* species;   // x^n, v^n: unchanged until accept_particles
         Array3D<std::vector<Particle>> trial;
         Array3D<std::vector<algorithmsECCAPFIM::OrbitBoundaryEvents>> events;
@@ -137,21 +121,22 @@ class SimulationEccapfim : public Simulation {
         bool warm = false;   // `trial` holds orbits of a previous field iterate
     };
 
-    using ParticleIterations = std::map<std::string, ParticleIteration>;
-    // Snapshots live only inside make_step; no iterative state is needed in recovery.
-    ParticleIterations save_particles();
-    void push_particles_and_deposit_current(ParticleIterations& states, const Field3d& electric,
+    using StepParticleStates = std::map<std::string, StepParticleState>;
+    // Step-local trial buffers live only inside make_step; no iterative state is needed in recovery.
+    StepParticleStates init_step_particles() const;
+    void push_particles_and_deposit_current(StepParticleStates& states, const Field3d& electric,
                                             const Field3d& magnetic);
-    void accept_particles(ParticleIterations& states);
-    ParticleIterations kinetic_states_;
+    void accept_particles(StepParticleStates& states);
+    StepParticleStates kinetic_states_;
     std::vector<Field3d> kinetic_thread_current_;   // per-thread kinetic current of one push
+    // True during finite-difference probes: particle orbits read the base
+    // trial/level state without mutating it, so F(x) stays reproducible.
+    bool freeze_orbit_state_ = false;
 
     // ---- Reduced field unknowns (independent Yee nodes) ---------------------
     int reduced_dof(int i, int j, int k, int component) const;
-    Vector pack(const Field3d& field) const;
-    void unpack(const Vector& vector, Field3d& field) const;
-    Vector pack6(const Field3d& electric, const Field3d& magnetic) const;
-    void unpack6(const Vector& vector, Field3d& electric, Field3d& magnetic) const;
+    Vector pack(const Field3d& field, const Field3d* magnetic = nullptr) const;
+    void unpack(const Vector& vector, Field3d& field, Field3d* magnetic = nullptr) const;
     IndexRange unknown_range_;
     // 1 on free E DOFs, 0 on masked and prescribed (er0) ones, on storage.
     // Residuals and corrections are multiplied by it; iterates get the
@@ -159,29 +144,14 @@ class SimulationEccapfim : public Simulation {
     Field3d electric_mask_;
     bool has_dirichlet_ = false;
     Vector electric_free_;
-    Field3d density_free_;
     EcsimFieldSystem field_system_;
-    Eigen::SparseMatrix<double> maxwell_;   // I + dt^2/4 curl_B curl_E on the unknowns
 
-    // ---- E-only solve (B^n in the Lorentz force), eccapfim_coupled_fields.cpp for E+B
+    // ---- E-only solve (B^n in the Lorentz force), simulation_eccapfim_coupled_fields.cpp for E+B
+    enum class Preconditioner { Maxwell, MassMatrix };
     void solve_electric_field();
-    Operator maxwell_row_;   // maxwell_ by rows
-    Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> maxwell_solver_;
-    Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower, Eigen::IncompleteCholesky<double>>
-        maxwell_ic_solver_;
-    using AmgBackend = amgcl::backend::builtin<double>;
-    using AmgPreconditioner = amgcl::amg<AmgBackend, amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::spai0>;
-    using AmgSolver = amgcl::make_solver<AmgPreconditioner, amgcl::solver::cg<AmgBackend>>;
-    std::unique_ptr<AmgSolver> amgcl_solver_;
-    using BlockJacobiSolver = Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper,
-                                                       eccapfim::BlockJacobi<Eigen::SparseMatrix<double>>>;
-    BlockJacobiSolver maxwell_block_solver_;
-    bool use_ic_ = false;
-    bool use_amgcl_ = false;
-    bool use_block_jacobi_ = false;
+    Operator maxwell_row_;   // I + dt^2/4 curl_B curl_E on independent electric DOFs
+    Preconditioner preconditioner_ = Preconditioner::Maxwell;
     bool use_ngmres_ = false;
-    size_t amgcl_iterations_ = 0;
-    double amgcl_error_ = 0;
     double absolute_tolerance_ = 1e-10;
     double relative_tolerance_ = 1e-10;
     double particle_tolerance_ = 1e-12;
@@ -190,7 +160,7 @@ class SimulationEccapfim : public Simulation {
     int history_ = 6;
     int particle_iterations_ = 100;
 
-    // ---- Coupled E_h, B_h solve (eccapfim_coupled_fields.cpp) ---------------
+    // ---- Coupled E_h, B_h solve (simulation_eccapfim_coupled_fields.cpp) ----
     // Anderson and NGMRES use the mass matrix as nonlinear preconditioner.
     enum class CoupledSolver { Anderson, Ngmres, NewtonKrylov };
     void solve_fields_coupled();
@@ -206,8 +176,8 @@ class SimulationEccapfim : public Simulation {
     // Accepts an unconverged solve within accept_rtol_ (logged and counted), throws otherwise.
     void accept_or_throw(const std::string& solver, double initial_norm);
     void solve_fields_newton_krylov(Vector& state, Vector& residual);
-    Vector jacobian_vector(const Vector& state, const Vector& direction, const Vector& base_residual);
-    Vector gmres(const Vector& state, const Vector& rhs, int& iterations, bool& ok);
+    Vector jacobian_vector(const Vector& state, const Vector& direction, const Vector& base_residual,
+                           double relative_step = 1e-7);
     // y = P^{-1} v, P = [[I + dt/2 M_p, -dt/2 curl_B], [dt/2 curl_E, I]].
     Vector apply_right_preconditioner(const Vector& vector);
     void check_mass_matrix(const Vector& state, const Vector& residual);
@@ -245,34 +215,28 @@ class SimulationEccapfim : public Simulation {
     double orbit_tolerance_ = 0.0;         // of the next evaluation; 0: configured
     void set_orbit_tolerance(double relative_residual, double contraction);
 
-    // ---- Mass matrix (eccapfim_mass_matrix.cpp) -----------------------------
+    // ---- Mass matrix (simulation_eccapfim_mass_matrix.cpp) ------------------
     // (dt/2) dJ/dE of the Crank-Nicolson point push of the particles at x^n
     // (Angus et al. 2023 freeze the orbits; the matrix is only a
     // preconditioner and is rebuilt every few steps anyway): the ECSIM
     // response L of field_system_, with `magnetic` the full field.
     void assemble_mass_matrix(const Field3d& magnetic);
-    // The unknowns of field_system_ as rows of maxwell_: reduced_dof of the
+    // The unknowns of field_system_ as rows of maxwell_row_: reduced_dof of the
     // stored component, -1 where ECCAPFIM fixes it (walls, er0).
     std::vector<int> response_row_;
+    std::vector<int> response_unknown_;   // inverse map, -1 for fixed rows
     Array3D<int8_t> occupied_cells_;
-    // field_system_.L in the rows and columns of maxwell_.
+    // field_system_.L in the rows and columns of maxwell_row_.
     Operator mapped_response() const;
     void rebuild_mass_matrix(const Field3d& magnetic);
-    void ensure_mass_matrix(const Field3d& magnetic);
-    Vector solve_mass_system(const Vector& rhs);
-    // (dt/2) M_p alone, for checks.
-    Eigen::SparseMatrix<double> mass_only_matrix() const;
-    eccapfim::MassSystem mass_system_;   // maxwell_ + (dt/2) M_p
-    Eigen::SparseMatrix<double> mass_preconditioner_;
-    Eigen::SparseLU<Eigen::SparseMatrix<double>> mass_solver_;
-    bool use_mass_matrix_ = false;
+    int solve_electric_system(const Vector& rhs, Vector& solution);
+    eccapfim::MassSystem mass_system_;   // maxwell_row_ or maxwell_row_ + (dt/2) M_p
     bool mass_matrix_ready_ = false;
     bool mass_matrix_every_iteration_ = false;
     int mass_matrix_every_steps_ = 10;   // steps between rebuilds of the mass matrix
     int mass_matrix_step_ = 0;           // step of the last rebuild
     bool mass_matrix_check_ = false;
     double mass_matrix_check_epsilon_ = 1e-7;   // relative difference step of the check
-    bool mass_matrix_lu_ = false;               // sparse LU instead of GMRES
     double mass_matrix_tolerance_ = 1e-2;
     // GMRES iteration cap of one preconditioner solve. The mirror runs: 20
     // halves the step time against tolerance-only solves (about 50 iterations),

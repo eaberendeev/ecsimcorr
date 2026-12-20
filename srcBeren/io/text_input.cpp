@@ -34,8 +34,9 @@ void read_params_to_string(const std::string& target, const std::string& filenam
             ++currentParam;
             params.resize(currentParam + 1);
         }
-        if (currentParam >= 0)
+        if (currentParam >= 0) {
             params[currentParam].push_back(line);
+        }
 
         getline(fParams, line);
     }

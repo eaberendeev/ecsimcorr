@@ -103,15 +103,17 @@ class YeeCoupling {
             const int n = cells_[axis];
             // Stencils reach at most a few nodes past a face: avoid the division.
             const int m = p < 0 ? p + n : (p >= n ? p - n : p);
-            if (m >= 0 && m < n)
+            if (m >= 0 && m < n) {
                 return m + GHOST_CELLS;
+            }
             const int r = p % n;
             return (r < 0 ? r + n : r) + GHOST_CELLS;
         }
 
         const int stored = p + GHOST_CELLS;
-        if (stored < 0 || stored >= storage_[axis])
+        if (stored < 0 || stored >= storage_[axis]) {
             throw std::runtime_error("drift_kinetic: orbit stencil outside nonperiodic storage");
+        }
         return stored;
     }
 

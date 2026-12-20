@@ -30,12 +30,14 @@ void accumulate_points(const Vector3I& cells, const CellPoints& cell_points, con
         Block block;
         for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
 #pragma omp for schedule(dynamic, 1)
-            for (int t = 0; t < static_cast<int>(tiles_of_color.size()); ++t)
+            for (int t = 0; t < static_cast<int>(tiles_of_color.size()); ++t) {
                 tiles.for_each_cell(tiles_of_color[t], [&](const Vector3I& cell) {
                     block.setZero();
-                    if (cell_points(cell, block))
+                    if (cell_points(cell, block)) {
                         add_cell_block(cell, block, domain, unknown_index, layout, response);
+                    }
                 });
+            }
         }
     }
 }

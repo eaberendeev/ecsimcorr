@@ -17,6 +17,7 @@ DirName = "Res_Weibel_eccapfim_Dx_0.3_np_16_Dt_1.2"
 
 system_config = {
     "Scheme": "eccapfim",
+    "VerboseStep": True,
     "Dx": 0.3,
     "Dy": 0.3,
     "Dz": 0.3,
@@ -27,7 +28,6 @@ system_config = {
     "StartTimeStep": 0,
     "LastTimestep": LastTimestep,
     "StartFromTime": 0,
-    "Collider": "None",
     "Collisions": [],
     "DampingType": "None",
     "n0": 1e13,

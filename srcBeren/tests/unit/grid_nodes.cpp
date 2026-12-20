@@ -27,8 +27,8 @@ void logical_nodes_and_storage() {
         const GridNodeView<Vector> vector_nodes(vector);
         const GridNodeView<const Scalar> scalar_const(std::as_const(scalar));
         const GridNodeView<const Vector> vector_const(std::as_const(vector));
-        for (int i = -ghost; i <= 3 + ghost; ++i)
-            for (int j = -ghost; j <= 4 + ghost; ++j)
+        for (int i = -ghost; i <= 3 + ghost; ++i) {
+            for (int j = -ghost; j <= 4 + ghost; ++j) {
                 for (int k = -ghost; k <= 5 + ghost; ++k) {
                     const Vector3I node(i, j, k);
                     const Vector3I raw(i + ghost, j + ghost, k + ghost);
@@ -50,8 +50,9 @@ void logical_nodes_and_storage() {
                             for (int axis = 0; axis < 3; ++axis) {
                                 const bool shifted =
                                     field == FieldType::MAGNETIC ? axis != d : field != FieldType::DENSITY && axis == d;
-                                if (shifted)
+                                if (shifted) {
                                     expected[axis] += 0.5 * grid.cell_size(axis);
+                                }
                             }
                             const auto position = grid.node_position(node, field, d);
                             const auto legacy = grid.storage_node_position(raw.x(), raw.y(), raw.z(), field, d);
@@ -68,6 +69,8 @@ void logical_nodes_and_storage() {
                         }
                     }
                 }
+            }
+        }
         // Particle bins use the same logical floor before the storage offset.
         const auto cell = grid.storage_cell_index(Vector3R((-ghost - 0.25) * 0.5, 0, 0));
         check::equal(cell.x(), -1, "cell below lower halo must not alias storage zero");

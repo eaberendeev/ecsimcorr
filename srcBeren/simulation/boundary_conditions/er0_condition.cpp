@@ -12,8 +12,9 @@ namespace {
 double cosine_ring_integral(double from, double to, double centre, double width) {
     const double a = std::max(from, centre - 0.5 * width);
     const double b = std::min(to, centre + 0.5 * width);
-    if (b <= a)
+    if (b <= a) {
         return 0.0;
+    }
     const double k = 2.0 * std::numbers::pi / width;
     return b - a + (std::sin(k * (b - centre)) - std::sin(k * (a - centre))) / k;
 }
@@ -22,15 +23,16 @@ double clipped_length(double from, double to, double lo, double hi) {
     return std::max(0.0, std::min(to, hi) - std::max(from, lo));
 }
 
-}  // namespace
+}   // namespace
 
 // Integral of the radial field Er from radius to infinity, so Er = -d(potential)/dr and the wall sits
 // at zero. Each profile carries the full potential_drop.
 double Er0Condition::potential(double radius) const {
     constexpr double inf = std::numeric_limits<double>::infinity();
     // Step: Er = -drop/width on [inner_radius, inner_radius + width].
-    if (profile_ == Er0Profile::Step)
+    if (profile_ == Er0Profile::Step) {
         return -potential_drop_ / width_ * clipped_length(radius, inf, inner_radius_, inner_radius_ + width_);
+    }
     if (profile_ == Er0Profile::Plateau) {
         // Flat Er = -drop/r0 on [width, r0] with cosine ramps of length width at r = 0 and r = r0;
         // the ramps are halves of cosine rings of width 2 * width centred at width and r0.
@@ -80,11 +82,13 @@ void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, con
                 for (int d = 0; d < 3; ++d) {
                     const Vector3R pos = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d);
                     // Только DOF открытого слоя этой грани.
-                    if (!domain.geom.is_outside_face(face_, pos, eps))
+                    if (!domain.geom.is_outside_face(face_, pos, eps)) {
                         continue;
+                    }
                     // Уважаем остальные грани (цилиндр, боковые стенки).
-                    if (!domain.geom.contains_ignoring_face(face_, pos, 0.0))
+                    if (!domain.geom.contains_ignoring_face(face_, pos, 0.0)) {
                         continue;
+                    }
 
                     double value = 0.0;
                     // Ex/Ey are the discrete gradient of the node potential, so the
@@ -113,18 +117,21 @@ void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, con
 void Er0Condition::init_electric_field(Field3d& fieldE, const Domain& domain) const {
     RECORD_TIMER;
 
-    if (face_ != Face::ZMIN && face_ != Face::ZMAX)
+    if (face_ != Face::ZMIN && face_ != Face::ZMAX) {
         return;
-    if (width_ <= 0.0)
+    }
+    if (width_ <= 0.0) {
         return;
+    }
 
     std::vector<ElectricDirichletEntry> entries;
     collect_entries(entries, domain);
 
     // Пишем только ненулевые (кольцевые) значения; слой не зануляем.
     for (const auto& e : entries) {
-        if (e.value == 0.0)
+        if (e.value == 0.0) {
             continue;
+        }
         const auto [i, j, k, d] = domain.grid.pos_vind_range(e.row);
         fieldE(i, j, k, d) = e.value;
     }
@@ -151,7 +158,9 @@ void Er0Condition::apply_to_operator(Operator& mat, const Domain& domain, const 
         const auto [i, j, k, d] = domain.grid.pos_vind_range(storage_index[row]);
         const Vector3R pos = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d);
         if (domain.geom.is_outside_face(face_, pos, -gap_ + eps_)) {
-            for (int p = outer[row]; p < outer[row + 1]; ++p) values[p] = 0.0;
+            for (int p = outer[row]; p < outer[row + 1]; ++p) {
+                values[p] = 0.0;
+            }
         }
     }
 }

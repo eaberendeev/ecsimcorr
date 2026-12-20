@@ -60,8 +60,9 @@ inline bool is_finite(const Vector3R& value) {
 class GuidingCenterPush {
    public:
     void set_tolerances(double atol, double rtol, int max_iterations) {
-        if (!(atol > 0.0) || !(rtol >= 0.0) || max_iterations < 1 || !std::isfinite(atol) || !std::isfinite(rtol))
+        if (!(atol > 0.0) || !(rtol >= 0.0) || max_iterations < 1 || !std::isfinite(atol) || !std::isfinite(rtol)) {
             throw std::invalid_argument("drift-kinetic tolerances must be finite and positive");
+        }
         atol_ = atol;
         rtol_ = rtol;
         max_iterations_ = max_iterations;
@@ -80,14 +81,18 @@ class GuidingCenterPush {
     template <typename FieldFn>
     PushResult push(const GuidingCenter& initial, const GuidingCenter& guess, double dt, const FieldFn& fields,
                     bool use_aitken, bool newton_fallback = true) const {
-        if (!(dt > 0.0) || !std::isfinite(dt))
+        if (!(dt > 0.0) || !std::isfinite(dt)) {
             throw std::invalid_argument("drift-kinetic push requires a finite positive dt");
+        }
         if (!(initial.mass > 0.0) || !std::isfinite(initial.mass) || initial.charge == 0.0 ||
-            !std::isfinite(initial.charge))
+            !std::isfinite(initial.charge)) {
             throw std::invalid_argument("drift-kinetic push requires finite nonzero charge and positive mass");
-        if constexpr (std::is_constructible_v<bool, const FieldFn&>)
-            if (!fields)
+        }
+        if constexpr (std::is_constructible_v<bool, const FieldFn&>) {
+            if (!fields) {
                 throw std::invalid_argument("drift-kinetic push requires a field callback");
+            }
+        }
 
         const double qm = initial.charge / initial.mass;
         const double mp = initial.mass;
@@ -165,8 +170,9 @@ class GuidingCenterPush {
 
         if (!use_aitken) {
             for (iterations = 0; iterations < max_iterations_; ++iterations) {
-                if (!evaluate(pn))
+                if (!evaluate(pn)) {
                     break;
+                }
                 const bool ok = has_prev ? previous_ok() : absolute_ok();
                 if (ok) {
                     converged = true;
@@ -203,12 +209,14 @@ class GuidingCenterPush {
                 FRk = rr.length();
                 FVk = std::abs(dt * (dt * a_par - dv)) / dt;
                 converged = increment_ok({rr.x(), rr.y(), rr.z(), dt * (dt * a_par - dv)});
-                if (converged || iterations >= 4 * max_iterations_)
+                if (converged || iterations >= 4 * max_iterations_) {
                     break;
+                }
 
                 double norm2 = FRk * FRk + std::pow(FVk * dt, 2);
-                if (!std::isfinite(norm2))
+                if (!std::isfinite(norm2)) {
                     break;
+                }
 
                 const double dv_next = dt * a_par;
                 V_par = 0.5 * (p0.v_parallel + (p0.v_parallel + dv_next));
@@ -229,8 +237,9 @@ class GuidingCenterPush {
 
                     if (denominator > std::numeric_limits<double>::epsilon() * scale) {
                         const double candidate = -omega * numerator / denominator;
-                        if (std::isfinite(candidate))
+                        if (std::isfinite(candidate)) {
                             omega = std::clamp(candidate, 0.05, 1.0);
+                        }
                     }
                 }
 
@@ -276,8 +285,9 @@ class GuidingCenterPush {
                     omega = std::max(0.05, 0.5 * omega);
                 }
 
-                if (stalled)
+                if (stalled) {
                     break;
+                }
             }
         }
 
@@ -323,8 +333,9 @@ class GuidingCenterPush {
                 }
 
                 const Eigen::Vector4d delta = jacobian.partialPivLu().solve(-r);
-                if (!delta.allFinite())
+                if (!delta.allFinite()) {
                     break;
+                }
                 double alpha = 1.0;
                 bool accepted = false;
                 for (int halving = 0; halving < 20; ++halving, alpha *= 0.5) {
@@ -344,8 +355,9 @@ class GuidingCenterPush {
                     continue;
                 }
 
-                if (!accepted)
+                if (!accepted) {
                     break;
+                }
                 relative_step = fine_step;
                 converged = increment_ok({r[0], r[1], r[2], r[3]});
             }

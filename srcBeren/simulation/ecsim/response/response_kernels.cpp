@@ -57,8 +57,9 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
     Vector3R predicted = Vector3R::Zero();
     if (current) {
         const Vector3R& v = particle.velocity;
-        for (int c = 0; c < 3; ++c)
+        for (int c = 0; c < 3; ++c) {
             predicted[c] = betaI * (matB[c][0] * v.x() + matB[c][1] * v.y() + matB[c][2] * v.z());
+        }
     }
 
     for (int i = 0; i < 3; ++i) {
@@ -140,8 +141,8 @@ void update_point(const Vector3R& coord, const Eigen::Matrix3d& response, [[mayb
 
     Vector3d sAll[SMAX * SMAX * SMAX];
     Vector3i idxAll[SMAX * SMAX * SMAX];
-    for (int i = 0; i < SMAX; ++i)
-        for (int j = 0; j < SMAX; ++j)
+    for (int i = 0; i < SMAX; ++i) {
+        for (int j = 0; j < SMAX; ++j) {
             for (int k = 0; k < SMAX; ++k) {
                 const int ix = (i * SMAX + j) * SMAX + k;
                 sAll[ix] = {
@@ -155,13 +156,19 @@ void update_point(const Vector3R& coord, const Eigen::Matrix3d& response, [[mayb
                     BlockDims::indZ(i, j, zOffset + k),
                 };
             }
+        }
+    }
 
-    for (int ix1 = 0; ix1 < SMAX * SMAX * SMAX; ++ix1)
-        for (int ix2 = 0; ix2 < SMAX * SMAX * SMAX; ++ix2)
-            for (int c1 = 0; c1 < 3; ++c1)
-                for (int c2 = 0; c2 < 3; ++c2)
+    for (int ix1 = 0; ix1 < SMAX * SMAX * SMAX; ++ix1) {
+        for (int ix2 = 0; ix2 < SMAX * SMAX * SMAX; ++ix2) {
+            for (int c1 = 0; c1 < 3; ++c1) {
+                for (int c2 = 0; c2 < 3; ++c2) {
                     block(idxAll[ix1][c1], idxAll[ix2][c2], c1 * 3 + c2) +=
                         sAll[ix1][c1] * sAll[ix2][c2] * response(c1, c2);
+                }
+            }
+        }
+    }
 }
 
 /* The same as update_Lmat2, but deals with an array of coordinates => much better CPU utilization
@@ -279,8 +286,9 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
         }
         if (current) {
             const Vector3R& v = particles[i].velocity;
-            for (int c = 0; c < 3; ++c)
+            for (int c = 0; c < 3; ++c) {
                 predicted(i, c) = betaI * (tmp[c][0] * v.x() + tmp[c][1] * v.y() + tmp[c][2] * v.z());
+            }
         }
     }
 
@@ -301,8 +309,9 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
                         sx(l, i) * sy(l, j) * sz05(l, k),
                     };
                     sAll(ix).row(l) = weights;
-                    if (current)
+                    if (current) {
                         sums += predicted.row(l).transpose().cwiseProduct(weights);
+                    }
                 }
 
                 idxAll[ix] = {

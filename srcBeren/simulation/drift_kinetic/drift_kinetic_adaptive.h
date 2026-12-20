@@ -64,8 +64,9 @@ struct Leaf {
 class AdaptiveSubstepping {
    public:
     void configure(bool enabled, int max_depth) {
-        if (max_depth < 0 || max_depth > 30)
+        if (max_depth < 0 || max_depth > 30) {
             throw std::invalid_argument("drift-kinetic max_substep_depth must be in [0, 30]");
+        }
         enabled_ = enabled;
         max_depth_ = max_depth;
     }
@@ -106,8 +107,9 @@ class AdaptiveSubstepping {
         const double tau = (end - begin) * dt;
         step.depth = std::max(step.depth, depth);
         if (!(tau > 0.0) || !std::isfinite(tau)) {
-            if (depth == 0)
+            if (depth == 0) {
                 ++step.root_failures;
+            }
             return false;
         }
 
@@ -119,13 +121,15 @@ class AdaptiveSubstepping {
             const PushResult result = pusher.push(start, finish, tau, interval_fields, use_aitken, depth >= limit);
             step.iteration_sum += result.iterations;
             step.max_iterations = std::max(step.max_iterations, result.iterations);
-            if (depth == 0 && !result.converged)
+            if (depth == 0 && !result.converged) {
                 ++step.root_failures;
+            }
             const GuidingCenter& p = result.state;
             if (!std::isfinite(p.v_parallel) || !std::isfinite(p.position.x()) || !std::isfinite(p.position.y()) ||
                 !std::isfinite(p.position.z()) || !std::isfinite(result.position_residual) ||
-                !std::isfinite(result.velocity_residual))
+                !std::isfinite(result.velocity_residual)) {
                 return false;
+            }
             finish = p;
             if (result.converged || depth >= limit) {
                 if (!result.converged) {
@@ -142,11 +146,13 @@ class AdaptiveSubstepping {
         }
 
         const double half = begin + 0.5 * (end - begin);
-        if (!(begin < half && half < end))
+        if (!(begin < half && half < end)) {
             return false;
+        }
         GuidingCenter mid = start;
-        if (!advance(pusher, begin, half, start, mid, depth + 1, level, dt, fields, use_aitken, leaves, step))
+        if (!advance(pusher, begin, half, start, mid, depth + 1, level, dt, fields, use_aitken, leaves, step)) {
             return false;
+        }
         finish = mid;
         return advance(pusher, half, end, mid, finish, depth + 1, level, dt, fields, use_aitken, leaves, step);
     }

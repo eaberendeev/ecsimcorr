@@ -10,8 +10,9 @@ int main(int argc, char** argv) {
     try {
         const int warmup = argc > 1 ? std::stoi(argv[1]) : 2;
         const int count = argc > 2 ? std::stoi(argv[2]) : 10;
-        if (warmup < 0 || count < 1)
+        if (warmup < 0 || count < 1) {
             throw std::invalid_argument("expected nonnegative warm-up and positive sample count");
+        }
         nlohmann::json system, particles;
         std::ifstream("system_config.json") >> system;
         std::ifstream("particles_config.json") >> particles;

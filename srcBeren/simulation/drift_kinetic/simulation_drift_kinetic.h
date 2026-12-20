@@ -41,6 +41,7 @@ class SimulationDriftKinetic : public SimulationEccapfim {
     using SimulationEccapfim::SimulationEccapfim;
     void init() override;
     void init_fields() override;
+    bool has_kinetic_checkpoint(const std::string& name) const override;
     void prepare_step(int timestep) override;
     void make_step(int timestep) override;
     void make_diagnostic(int timestep) override;
