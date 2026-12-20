@@ -29,13 +29,15 @@
 void SimulationEcsimCorr::init_fields() {
     SimulationEcsimBase::init_fields();
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
-    if (corrector_passes_ < 0)
+    if (corrector_passes_ < 0) {
         throw std::invalid_argument("CorrectorPasses must not be negative");
+    }
     quadratic_point_predictor_ = system_config.value("QuadraticPointPredictor", false);
     fieldJe.resize(domain.size(), 3);
     fieldJe.setZero();
-    if (corrector_passes_ > 0)
+    if (corrector_passes_ > 0) {
         trial_current_.resize(domain.size(), 3);
+    }
 }
 
 void SimulationEcsimCorr::prepare_step(int timestep) {
@@ -92,8 +94,9 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     const Field3d electric = fieldEp + fieldE_external;
     Field3d current(domain.size(), 3);
     current.setZero();
-    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species)
+    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
         deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt, current);
+    }
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
     return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);
@@ -109,8 +112,9 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     RECORD_TIMER;
     const Field3d endpoint = field_system.restrict_rhs(endpoint_rhs(fieldE, fieldB, fieldJe, dt_));
     const Field3d rhs = field_system.IM * field_system.restrict(0.5 * fieldE - fieldEp) + 0.5 * endpoint;
-    if (rhs.norm() == 0.0)
+    if (rhs.norm() == 0.0) {
         return;
+    }
     Field3d solution(field_system.unknowns());
     solution.setZero();
     const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
@@ -176,8 +180,9 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     continuity_.reset();
     const bool check_continuity = charge_continuity_requested(timestep);
     std::optional<Field3d> charge_before;
-    if (check_continuity)
+    if (check_continuity) {
         charge_before = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
+    }
     advance_neutral_particles(dt);
 
     drift_half_step_and_assemble_response();
@@ -241,8 +246,9 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 void SimulationEcsimCorr::add_wall_birth_field() {
     RECORD_TIMER;
     birth_field_energy_ = 0;
-    if (!has_wall_births(bc_handler.pending_secondaries()))
+    if (!has_wall_births(bc_handler.pending_secondaries())) {
         return;
+    }
     Field3d current(domain.size(), 3);
     current.setZero();
     deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current);

@@ -19,37 +19,45 @@ class BlockJacobi {
 
     void compute(const Operator& mat) {
         RECORD_TIMER;
-        if (mat.rows() != mat.cols() || mat.rows() % 3 != 0)
+        if (mat.rows() != mat.cols() || mat.rows() % 3 != 0) {
             throw std::invalid_argument("block-Jacobi requires a square matrix with three components per node");
+        }
         const int blocks = static_cast<int>(mat.rows() / 3);
         inverse_.resize(static_cast<size_t>(blocks));
 
         const auto invert_block = [](const Eigen::Matrix3d& block) -> Eigen::Matrix3d {
             Eigen::FullPivLU<Eigen::Matrix3d> lu(block);
-            if (lu.isInvertible())
+            if (lu.isInvertible()) {
                 return lu.inverse();
+            }
             Eigen::Matrix3d fallback = Eigen::Matrix3d::Zero();
-            for (int i = 0; i < 3; ++i)
-                if (block(i, i) != 0.0)
+            for (int i = 0; i < 3; ++i) {
+                if (block(i, i) != 0.0) {
                     fallback(i, i) = 1.0 / block(i, i);
+                }
+            }
             return fallback;
         };
 
 #pragma omp parallel for schedule(static) if (blas::useOmp(3 * blocks))
         for (int b = 0; b < blocks; ++b) {
             Eigen::Matrix3d block = Eigen::Matrix3d::Zero();
-            for (int c1 = 0; c1 < 3; ++c1)
-                for (Operator::InnerIterator it(mat, 3 * b + c1); it; ++it)
-                    if (it.col() / 3 == b)
+            for (int c1 = 0; c1 < 3; ++c1) {
+                for (Operator::InnerIterator it(mat, 3 * b + c1); it; ++it) {
+                    if (it.col() / 3 == b) {
                         block(c1, it.col() % 3) = it.value();
+                    }
+                }
+            }
             inverse_[static_cast<size_t>(b)] = invert_block(block);
         }
     }
 
     void apply(const Vector& b, Vector& x) const {
         const Eigen::Index expected = 3 * static_cast<Eigen::Index>(inverse_.size());
-        if (b.rows() != expected)
+        if (b.rows() != expected) {
             throw std::invalid_argument("block-Jacobi rhs size mismatch");
+        }
         RECORD_TIMER_PARAMS(static_cast<int64_t>(b.rows()) * (2 + 3) * sizeof(double), timer::MeasureUnit::byte);
         x.resize(b.rows());
         const int blocks = static_cast<int>(inverse_.size());

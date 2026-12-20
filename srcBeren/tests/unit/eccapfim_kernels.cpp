@@ -26,24 +26,31 @@ void deposit_charge(Field3d& density, const Vector3R& position, double charge, c
                     const BoundaryConditionHandler& bc) {
     const Vector3R r = domain.to_cell_coordinates(bc.wrap_periodic(position, domain));
     const Vector3I center = checked_floor_index(r + Vector3R::Constant(0.5));
-    for (int i = center.x() - 1; i <= center.x() + 1; ++i)
-        for (int j = center.y() - 1; j <= center.y() + 1; ++j)
+    for (int i = center.x() - 1; i <= center.x() + 1; ++i) {
+        for (int j = center.y() - 1; j <= center.y() + 1; ++j) {
             for (int k = center.z() - 1; k <= center.z() + 1; ++k) {
                 const int x = algorithmsECCAPFIM::node_owner(i, 0, domain, bc);
                 const int y = algorithmsECCAPFIM::node_owner(j, 1, domain, bc);
                 const int z = algorithmsECCAPFIM::node_owner(k, 2, domain, bc);
                 density(x, y, z, 0) += charge * Shape2(r.x() - i) * Shape2(r.y() - j) * Shape2(r.z() - k);
             }
+        }
+    }
 }
 
 double physical_sum(const Field3d& field, const Domain& domain) {
     const int g = GHOST_CELLS;
     const Vector3I n = domain.num_cells();
     double result = 0;
-    for (int i = g; i < g + n.x(); ++i)
-        for (int j = g; j < g + n.y(); ++j)
-            for (int k = g; k < g + n.z(); ++k)
-                for (int c = 0; c < field.nd(); ++c) result += field(i, j, k, c);
+    for (int i = g; i < g + n.x(); ++i) {
+        for (int j = g; j < g + n.y(); ++j) {
+            for (int k = g; k < g + n.z(); ++k) {
+                for (int c = 0; c < field.nd(); ++c) {
+                    result += field(i, j, k, c);
+                }
+            }
+        }
+    }
     return result;
 }
 
@@ -51,8 +58,8 @@ void continuity(const Field3d& before, const Field3d& after, const Field3d& curr
                 double tolerance) {
     const int g = GHOST_CELLS;
     const Vector3I n = domain.num_cells();
-    for (int i = 0; i < n.x(); ++i)
-        for (int j = 0; j < n.y(); ++j)
+    for (int i = 0; i < n.x(); ++i) {
+        for (int j = 0; j < n.y(); ++j) {
             for (int k = 0; k < n.z(); ++k) {
                 const Vector3I node(i + g, j + g, k + g);
                 double divergence = 0;
@@ -68,6 +75,8 @@ void continuity(const Field3d& before, const Field3d& after, const Field3d& curr
                     after(node.x(), node.y(), node.z(), 0) - before(node.x(), node.y(), node.z(), 0) + dt * divergence,
                     0, tolerance, "pointwise quadratic charge continuity");
             }
+        }
+    }
 }
 
 void orbit_invariants() {
@@ -78,7 +87,9 @@ void orbit_invariants() {
         Field3d electric(domain.size(), 3);
         Field3d magnetic(domain.size(), 3);
         magnetic.setZero();
-        for (int p = 0; p < electric.capacity(); ++p) electric[p] = std::sin(0.13 * p);
+        for (int p = 0; p < electric.capacity(); ++p) {
+            electric[p] = std::sin(0.13 * p);
+        }
         algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
         // Zero orbit, negative coordinates, exact half-grid planes, reverse paths,
         // corner crossing and several whole periods. Different x/y/z strides matter.
@@ -125,9 +136,13 @@ void orbit_invariants() {
         electric.setZero();
         magnetic.setZero();
         const int g = GHOST_CELLS;
-        for (int i = 0; i < domain.size().x(); ++i)
-            for (int j = 0; j < domain.size().y(); ++j)
-                for (int k = 0; k < domain.size().z(); ++k) magnetic(i, j, k, 2) = 1.7;
+        for (int i = 0; i < domain.size().x(); ++i) {
+            for (int j = 0; j < domain.size().y(); ++j) {
+                for (int k = 0; k < domain.size().z(); ++k) {
+                    magnetic(i, j, k, 2) = 1.7;
+                }
+            }
+        }
         Field3d current(domain.size(), 3);
         current.setZero();
         const Particle initial({3.49, 6.59, 2.79}, {0.4, -0.2, 0.1});
@@ -146,7 +161,9 @@ void orbit_invariants() {
 
         // A spatially varying force with only four fixed-point iterations forces
         // time subdivision. Its J must still use the full dt normalization.
-        for (int p = 0; p < electric.capacity(); ++p) electric[p] = 0.2 * std::sin(0.13 * p);
+        for (int p = 0; p < electric.capacity(); ++p) {
+            electric[p] = 0.2 * std::sin(0.13 * p);
+        }
         algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
         magnetic.setZero();
         current.setZero();
@@ -204,11 +221,12 @@ nlohmann::json wall_settings(bool reflecting = false) {
     config["Boundary_conditions"] = nlohmann::json::parse(
         R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},
              {"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
-    if (reflecting)
+    if (reflecting) {
         config["Boundary_conditions"][2] = {
             {"electron_reflection",
              nlohmann::json::array({{{"face", "ZMIN"}, {"radius", 100}, {"energy_threshold", 1e6}},
                                     {{"face", "ZMAX"}, {"radius", 100}, {"energy_threshold", 1e6}}})}};
+    }
     return config;
 }
 
@@ -249,9 +267,13 @@ void wall_orbits() {
             // The z-integrated current equals q times the actual net displacement / full dt.
             const IndexRange range = sim->bc_handler.active_range(domain.grid);
             double jz = 0;
-            for (int i = range.start.x(); i < range.end.x(); ++i)
-                for (int j = range.start.y(); j < range.end.y(); ++j)
-                    for (int k = range.start.z(); k < range.end.z(); ++k) jz += current(i, j, k, Z);
+            for (int i = range.start.x(); i < range.end.x(); ++i) {
+                for (int j = range.start.y(); j < range.end.y(); ++j) {
+                    for (int k = range.start.z(); k < range.end.z(); ++k) {
+                        jz += current(i, j, k, Z);
+                    }
+                }
+            }
             check::near(dt * jz, -0.7 * (end.coord.z() - initial.coord.z()), 1e-13,
                         "wall orbit uses full-step current normalization");
         }
@@ -289,9 +311,13 @@ void accelerated_wall_orbits() {
                 const double acceleration = 0.7;
                 const double distance = 0.1;
                 const double dt = 0.8;
-                for (int i = 0; i < domain.size().x(); ++i)
-                    for (int j = 0; j < domain.size().y(); ++j)
-                        for (int k = 0; k < domain.size().z(); ++k) electric(i, j, k, Z) = -sign * acceleration;
+                for (int i = 0; i < domain.size().x(); ++i) {
+                    for (int j = 0; j < domain.size().y(); ++j) {
+                        for (int k = 0; k < domain.size().z(); ++k) {
+                            electric(i, j, k, Z) = -sign * acceleration;
+                        }
+                    }
+                }
                 const double wall = high ? domain.geom.box_max.z() : 0;
                 const Particle initial({1.4, 2.75, wall - sign * distance}, {0, 0, sign * speed});
                 const double hit_time = (std::sqrt(speed * speed + 2 * acceleration * distance) - speed) / acceleration;
@@ -340,9 +366,13 @@ void decelerating_wall_orbits() {
             current.setZero();
             const double sign = high ? 1 : -1;
             const double wall = high ? domain.geom.box_max.z() : domain.geom.box_min.z();
-            for (int i = 0; i < domain.size().x(); ++i)
-                for (int j = 0; j < domain.size().y(); ++j)
-                    for (int k = 0; k < domain.size().z(); ++k) electric(i, j, k, Z) = sign * acceleration;
+            for (int i = 0; i < domain.size().x(); ++i) {
+                for (int j = 0; j < domain.size().y(); ++j) {
+                    for (int k = 0; k < domain.size().z(); ++k) {
+                        electric(i, j, k, Z) = sign * acceleration;
+                    }
+                }
+            }
             const Particle initial({1.4, 2.75, wall - sign * distance}, {0.03, -0.01, sign * speed});
             algorithmsECCAPFIM::OrbitBoundaryEvents event;
             const Particle end =
@@ -374,8 +404,8 @@ void decelerating_wall_orbits() {
             const int ghost = GHOST_CELLS;
             Vector3I nodes = domain.num_cells();
             ++nodes[Z];
-            for (int i = 0; i < nodes.x(); ++i)
-                for (int j = 0; j < nodes.y(); ++j)
+            for (int i = 0; i < nodes.x(); ++i) {
+                for (int j = 0; j < nodes.y(); ++j) {
                     for (int k = 0; k < nodes.z(); ++k) {
                         const Vector3I node = Vector3I(i, j, k) + Vector3I::Constant(ghost);
                         double divergence = 0;
@@ -391,6 +421,8 @@ void decelerating_wall_orbits() {
                                         dt * divergence,
                                     0, 2e-13, "decelerating wall pointwise charge continuity");
                     }
+                }
+            }
         }
 
         sim->finalize();
@@ -398,7 +430,7 @@ void decelerating_wall_orbits() {
 }
 
 void mixed_boundary_deposit() {
-    for (const int ghost : {GHOST_CELLS})
+    for (const int ghost : {GHOST_CELLS}) {
         for (int axis = 0; axis < 3; ++axis) {
             Domain domain;
             domain.init({4, 5, 6}, {0.7, 1.1, 0.9});
@@ -406,16 +438,20 @@ void mixed_boundary_deposit() {
             const char* high[] = {"XMAX", "YMAX", "ZMAX"};
             nlohmann::json config = settings();
             config["Boundary_conditions"] = nlohmann::json::array();
-            for (int d = 0; d < 3; ++d)
-                if (d != axis)
+            for (int d = 0; d < 3; ++d) {
+                if (d != axis) {
                     config["Boundary_conditions"].push_back({{"periodic", {{"face", low[d]}}}});
+                }
+            }
             config["Boundary_conditions"].push_back(
                 {{"open", nlohmann::json::array({{{"face", low[axis]}}, {{"face", high[axis]}}})}});
             BoundaryConditionHandler bc = boundary_conditions_from_config(config, domain);
             Field3d electric(domain.size(), 3);
             Field3d magnetic(domain.size(), 3);
             magnetic.setZero();
-            for (int p = 0; p < electric.capacity(); ++p) electric[p] = std::sin(0.13 * p);
+            for (int p = 0; p < electric.capacity(); ++p) {
+                electric[p] = std::sin(0.13 * p);
+            }
             algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
             for (bool upper : {false, true}) {
                 Vector3R start = domain.geom.box_max - Vector3R::Constant(0.01);
@@ -440,8 +476,8 @@ void mixed_boundary_deposit() {
                             "mixed boundary gather/scatter work with periodic corner crossing");
                 Vector3I n = domain.num_cells();
                 ++n[axis];   // Include both wall charge nodes on the nonperiodic axis.
-                for (int i = 0; i < n.x(); ++i)
-                    for (int j = 0; j < n.y(); ++j)
+                for (int i = 0; i < n.x(); ++i) {
+                    for (int j = 0; j < n.y(); ++j) {
                         for (int k = 0; k < n.z(); ++k) {
                             const Vector3I node = Vector3I(i, j, k) + Vector3I::Constant(ghost);
                             double divergence = 0;
@@ -458,8 +494,11 @@ void mixed_boundary_deposit() {
                                             before(node.x(), node.y(), node.z(), 0) + dt * divergence,
                                         0, 2e-13, "mixed boundary pointwise charge continuity to wall");
                         }
+                    }
+                }
             }
         }
+    }
 }
 }   // namespace
 
@@ -479,13 +518,16 @@ void magnetized_orbits() {
     electric.setZero();
     magnetic.setZero();
     const int g = GHOST_CELLS;
-    for (int i = 0; i < 8; ++i)
-        for (int j = 0; j < 8; ++j)
-            for (int k = 0; k < 8; ++k)
+    for (int i = 0; i < 8; ++i) {
+        for (int j = 0; j < 8; ++j) {
+            for (int k = 0; k < 8; ++k) {
                 for (int c = 0; c < 3; ++c) {
                     electric(i + g, j + g, k + g, c) = 0.1 * std::sin(0.13 * (3 * ((i * 8 + j) * 8 + k) + c));
                     magnetic(i + g, j + g, k + g, c) = c == 2 ? 1.0 : 0.0;
                 }
+            }
+        }
+    }
     algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
     algorithmsECCAPFIM::copy_periodic_nodes(magnetic, domain, bc);
     std::mt19937 rng(3);
@@ -501,7 +543,9 @@ void magnetized_orbits() {
         const Particle end = algorithmsECCAPFIM::advance_particle(initial, electric, magnetic, current, qm, -1e-3, dt,
                                                                   domain, 1e-12, 100, bc);
         Vector3R displacement = end.coord - initial.coord;
-        for (int a = 0; a < 3; ++a) displacement[a] -= 8.0 * std::round(displacement[a] / 8.0);
+        for (int a = 0; a < 3; ++a) {
+            displacement[a] -= 8.0 * std::round(displacement[a] / 8.0);
+        }
         const algorithmsECCAPFIM::OrbitFields fields = algorithmsECCAPFIM::gather_orbit(
             electric, magnetic, initial.coord, initial.coord + displacement, domain, bc);
         const Vector3R vh = 0.5 * (initial.velocity + end.velocity);
@@ -524,7 +568,9 @@ void sticky_substeps() {
     Field3d electric(domain.size(), 3);
     Field3d magnetic(domain.size(), 3);
     magnetic.setZero();
-    for (int p = 0; p < electric.capacity(); ++p) electric[p] = 0.2 * std::sin(0.13 * p);
+    for (int p = 0; p < electric.capacity(); ++p) {
+        electric[p] = 0.2 * std::sin(0.13 * p);
+    }
     algorithmsECCAPFIM::copy_periodic_nodes(electric, domain, bc);
     const Particle initial({3.49, 6.59, 2.79}, {0.4, -0.2, 0.1});
     const double dt = 2.3;
@@ -570,7 +616,9 @@ void sticky_substeps() {
     Field3d wall_b(wall_domain.size(), 3);
     Field3d wall_j(wall_domain.size(), 3);
     wall_b.setZero();
-    for (int p = 0; p < wall_e.capacity(); ++p) wall_e[p] = 0.5 * std::sin(0.23 * p);
+    for (int p = 0; p < wall_e.capacity(); ++p) {
+        wall_e[p] = 0.5 * std::sin(0.23 * p);
+    }
     algorithmsECCAPFIM::copy_periodic_nodes(wall_e, wall_domain, sim->bc_handler);
     sim->bc_handler.apply_to_fields(wall_e, FieldType::ELECTRIC, wall_domain);
     const double z_max = wall_domain.geom.box_max.z();
@@ -598,7 +646,9 @@ void mass_system() {
     const Eigen::Vector3i nodes(5, 4, 6);
     const auto dof = [&](const Eigen::Vector3i& node, int c) {
         int index = 0;
-        for (int a = 0; a < 3; ++a) index = index * nodes[a] + ((node[a] % nodes[a]) + nodes[a]) % nodes[a];
+        for (int a = 0; a < 3; ++a) {
+            index = index * nodes[a] + ((node[a] % nodes[a]) + nodes[a]) % nodes[a];
+        }
         return 3 * index + c;
     };
     const int rows = 3 * nodes.prod();
@@ -608,23 +658,28 @@ void mass_system() {
     Eigen::Matrix3d block;
     block << 2.0, 0.3, -0.2, 0.3, 1.5, 0.1, -0.2, 0.1, 1.0;
     std::vector<Eigen::Triplet<double>> triplets;
-    for (int i = 0; i < nodes.x(); ++i)
-        for (int j = 0; j < nodes.y(); ++j)
+    for (int i = 0; i < nodes.x(); ++i) {
+        for (int j = 0; j < nodes.y(); ++j) {
             for (int k = 0; k < nodes.z(); ++k) {
                 const Eigen::Vector3i node(i, j, k);
                 const double density = 1 + std::sin(1.7 * dof(node, 0));
                 for (int c = 0; c < 3; ++c) {
                     const int row = dof(node, c);
                     triplets.emplace_back(row, row, 1 + 6 * a);
-                    for (int axis = 0; axis < 3; ++axis)
+                    for (int axis = 0; axis < 3; ++axis) {
                         for (int step : {-1, 1}) {
                             Eigen::Vector3i next = node;
                             next[axis] += step;
                             triplets.emplace_back(row, dof(next, c), -a);
                         }
-                    for (int c2 = 0; c2 < 3; ++c2) triplets.emplace_back(row, dof(node, c2), density * block(c, c2));
+                    }
+                    for (int c2 = 0; c2 < 3; ++c2) {
+                        triplets.emplace_back(row, dof(node, c2), density * block(c, c2));
+                    }
                 }
             }
+        }
+    }
     Operator sparse(rows, rows);
     sparse.setFromTriplets(triplets.begin(), triplets.end());
     eccapfim::MassSystem system;
@@ -657,8 +712,9 @@ void fgmres_nonlinear_preconditioner() {
             a(i, i + 1) = -0.8;
             a(i + 1, i) = 0.6;
         }
-        if (i + 3 < n)
+        if (i + 3 < n) {
             a(i, i + 3) = -0.35;
+        }
     }
     const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(n, -1.0, 1.0).array().sin();
     int call_count = 0;
@@ -705,7 +761,9 @@ void history_coefficients_near_dependent() {
     const std::vector<Eigen::VectorXd> well{rhs + d0, rhs + d1, rhs + d2};
     const Eigen::VectorXd well_coeffs = eccapfim::history_coefficients(well, rhs);
     Eigen::MatrixXd well_cols(n, 3);
-    for (int j = 0; j < 3; ++j) well_cols.col(j) = well[static_cast<size_t>(j)] - rhs;
+    for (int j = 0; j < 3; ++j) {
+        well_cols.col(j) = well[static_cast<size_t>(j)] - rhs;
+    }
     const Eigen::VectorXd well_ref = well_cols.completeOrthogonalDecomposition().solve(-rhs);
     check::near((well_cols * well_coeffs + rhs).norm(), (well_cols * well_ref + rhs).norm(), 1e-12 * rhs.norm(),
                 "history_coefficients matches dense COD on well-conditioned history");
@@ -715,7 +773,9 @@ void history_coefficients_near_dependent() {
     const Eigen::VectorXd coeffs = eccapfim::history_coefficients(history, rhs);
     check::require(coeffs.allFinite(), "history_coefficients stays finite on ill-conditioned history");
     Eigen::MatrixXd cols(n, 3);
-    for (int j = 0; j < 3; ++j) cols.col(j) = history[static_cast<size_t>(j)] - rhs;
+    for (int j = 0; j < 3; ++j) {
+        cols.col(j) = history[static_cast<size_t>(j)] - rhs;
+    }
     const Eigen::VectorXd ref = cols.completeOrthogonalDecomposition().solve(-rhs);
     check::near((cols * coeffs + rhs).norm(), (cols * ref + rhs).norm(), 1e-5 * rhs.norm(),
                 "history_coefficients matches dense COD on ill-conditioned history");
@@ -727,7 +787,9 @@ void history_coefficients_near_dependent() {
     check::require(reg_coeffs.allFinite() && reg_coeffs.norm() < 100.0,
                    "history_coefficients keeps bounded coefficients on nearly collinear history");
     Eigen::MatrixXd cols_collinear(n, 3);
-    for (int j = 0; j < 3; ++j) cols_collinear.col(j) = collinear[static_cast<size_t>(j)] - rhs;
+    for (int j = 0; j < 3; ++j) {
+        cols_collinear.col(j) = collinear[static_cast<size_t>(j)] - rhs;
+    }
     const Eigen::VectorXd rank2_ref = cols.leftCols(2).completeOrthogonalDecomposition().solve(-rhs);
     check::near((cols_collinear * reg_coeffs + rhs).norm(), (cols.leftCols(2) * rank2_ref + rhs).norm(),
                 1e-8 * rhs.norm(), "truncated Gram solution matches the independent history subspace");

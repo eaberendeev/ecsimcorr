@@ -65,7 +65,9 @@ struct Vector2 {
     // dot product of two vectors
     friend T dot(const Vector2<T>& v1, const Vector2<T>& v2) {
         T s = 0;
-        for (int i = 0; i < 2; i++) s += v1(i) * v2(i);
+        for (int i = 0; i < 2; i++) {
+            s += v1(i) * v2(i);
+        }
         return s;
     }
 

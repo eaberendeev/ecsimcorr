@@ -10,8 +10,9 @@ namespace coupling {
 inline Vector3R cylindrical_velocity(const Vector3R& coord, const Vector3R& velocity, const Vector3R& center) {
     const double x = coord.x() - center.x(), y = coord.y() - center.y();
     const double radius2 = x * x + y * y;
-    if (radius2 == 0)
+    if (radius2 == 0) {
         return velocity;
+    }
     const double inverse_radius = 1.0 / std::sqrt(radius2);
     return {(x * velocity.x() + y * velocity.y()) * inverse_radius,
             (-y * velocity.x() + x * velocity.y()) * inverse_radius, velocity.z()};
@@ -66,8 +67,9 @@ void deposit_second_moment(const ParticlesArray& species, Field3d& P, VelocityCa
                         const int k = start.z() + nz;
                         const double sx = stencil(nx, Axis::X) * stencil(ny, Axis::Y) * stencil(nz, Axis::Z);
                         const double contribution = sx * pressure;
-                        if (contribution == 0)
+                        if (contribution == 0) {
                             continue;
+                        }
 #pragma omp atomic update
                         P(i, j, k, 0) += sx * pressure;
                     }

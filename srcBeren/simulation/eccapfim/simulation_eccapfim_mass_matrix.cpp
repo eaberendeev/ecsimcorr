@@ -15,10 +15,14 @@ void SimulationEccapfim::assemble_mass_matrix(const Field3d& magnetic) {
     RECORD_TIMER;
     const int cells = occupied_cells_.capacity();
 #pragma omp parallel for schedule(static)
-    for (int cell = 0; cell < cells; ++cell) occupied_cells_(cell) = 0;
-    for (const Species::value_type& entry : species)
-        if (!entry.second->is_neutral())
+    for (int cell = 0; cell < cells; ++cell) {
+        occupied_cells_(cell) = 0;
+    }
+    for (const Species::value_type& entry : species) {
+        if (!entry.second->is_neutral()) {
             ecsim_response::mark_occupied_cells(*entry.second, occupied_cells_);
+        }
+    }
     field_system_.cover_cells(occupied_cells_);
     field_system_.zero_response();
     ecsim_response::accumulate_species<ShapeType::Linear>(species, magnetic, domain, dt_, field_system_.unknown_index,
@@ -40,25 +44,32 @@ Operator SimulationEccapfim::mapped_response() const {
 #pragma omp parallel for schedule(static)
     for (int row = 0; row < n; ++row) {
         int count = 0;
-        if (response_unknown_[row] >= 0)
-            for (Operator::InnerIterator it(L, response_unknown_[row]); it; ++it) count += kept(it);
+        if (response_unknown_[row] >= 0) {
+            for (Operator::InnerIterator it(L, response_unknown_[row]); it; ++it) {
+                count += kept(it);
+            }
+        }
         outer[row + 1] = count;
     }
-    for (int row = 0; row < n; ++row) outer[row + 1] += outer[row];
+    for (int row = 0; row < n; ++row) {
+        outer[row + 1] += outer[row];
+    }
     mapped.resizeNonZeros(outer[n]);
     int* inner = mapped.innerIndexPtr();
     double* value = mapped.valuePtr();
 #pragma omp parallel for schedule(static)
     for (int row = 0; row < n; ++row) {
-        if (response_unknown_[row] < 0)
+        if (response_unknown_[row] < 0) {
             continue;
+        }
         int p = outer[row];
-        for (Operator::InnerIterator it(L, response_unknown_[row]); it; ++it)
+        for (Operator::InnerIterator it(L, response_unknown_[row]); it; ++it) {
             if (kept(it)) {
                 inner[p] = response_row_[it.col()];
                 value[p] = it.value();
                 ++p;
             }
+        }
     }
     mapped.makeCompressed();
     return mapped;
@@ -83,11 +94,13 @@ int SimulationEccapfim::solve_electric_system(const Vector& rhs, Vector& solutio
     const double tolerance = with_mass ? mass_matrix_tolerance_ : 1e-13;
     const int max_iterations = with_mass ? mass_matrix_max_iterations_ : 2000;
     const eccapfim::GmresResult result = mass_system_.solve(rhs, solution, tolerance, 50, max_iterations);
-    if (!result.ok)
+    if (!result.ok) {
         throw std::runtime_error("ECCAPFIM: electric system GMRES breakdown");
-    if (with_mass)
+    }
+    if (with_mass) {
         mass_solve_iterations_ += result.iterations;
-    else if (!result.converged)
+    } else if (!result.converged) {
         throw std::runtime_error("ECCAPFIM: Maxwell preconditioner did not converge");
+    }
     return result.iterations;
 }

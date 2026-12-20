@@ -21,14 +21,18 @@ DistributionOutput::DistributionOutput(const std::vector<std::string>& species_n
 }
 
 void DistributionOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
-    if (timestep % interval_ == 0)
-        for (const std::string& name : species_names_) measured.request_distribution(name, basename_, request_);
+    if (timestep % interval_ == 0) {
+        for (const std::string& name : species_names_) {
+            measured.request_distribution(name, basename_, request_);
+        }
+    }
 }
 
 void DistributionOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0)
+    if (timestep % interval_ != 0) {
         return;
+    }
     const HistogramAxis& x = request_.axes[0];
     const HistogramAxis& y = request_.axes[1];
     for (const std::string& name : species_names_) {
@@ -37,8 +41,9 @@ void DistributionOutput::output(int timestep, const Diagnostics&, const Diagnost
         filename << "./Particles/" << name << "/Distribution/" << basename_ << "_" << std::setw(6) << std::setfill('0')
                  << timestep << ".txt";
         std::ofstream out(filename.str());
-        if (!out.is_open())
+        if (!out.is_open()) {
             throw std::runtime_error("Cannot open " + filename.str() + " for writing");
+        }
         out << std::setprecision(10);
         out << "# species " << name << " step " << timestep << " projection " << request_.projection << "\n";
         out << "# axis_a " << x.min << " " << x.max << " " << x.bins << "\n";
@@ -49,9 +54,11 @@ void DistributionOutput::output(int timestep, const Diagnostics&, const Diagnost
         out << "# a_center b_center f (sum of weights per bin / (da db))\n";
         const double da = (x.max - x.min) / x.bins;
         const double db = (y.max - y.min) / y.bins;
-        for (int i = 0; i < x.bins; ++i)
-            for (int j = 0; j < y.bins; ++j)
+        for (int i = 0; i < x.bins; ++i) {
+            for (int j = 0; j < y.bins; ++j) {
                 out << x.min + (i + 0.5) * da << " " << y.min + (j + 0.5) * db << " " << f.values(i, j) << "\n";
+            }
+        }
         close_output(out, filename.str());
     }
 }

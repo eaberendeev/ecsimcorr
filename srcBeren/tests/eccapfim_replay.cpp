@@ -27,7 +27,9 @@ int main(int argc, char** argv) {
         config["diagnostics"]["outputs"] = nlohmann::json::array();
         config["Eccapfim"]["failure_dump"] = false;
         config["Eccapfim"]["iteration_log"] = false;
-        for (nlohmann::json& species : particles.at("particles")) species["distribution"] = nlohmann::json::array();
+        for (nlohmann::json& species : particles.at("particles")) {
+            species["distribution"] = nlohmann::json::array();
+        }
         char program[] = "eccapfim_replay";
         char* arguments[] = {program};
         std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, arguments);

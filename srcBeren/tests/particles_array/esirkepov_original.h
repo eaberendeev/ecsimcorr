@@ -37,8 +37,9 @@ inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& 
             Vector3R end_for_J = end;
             if (policy.active()) {
                 const BoundaryCrossing hit = shape_particle_path(start, end, domain, policy, end_for_J);
-                if (hit.clipped)
+                if (hit.clipped) {
                     extend_absorbed_path_end(hit.face, domain, end_for_J);
+                }
             }
 
             double xx = start.x() / domain.cell_size().x();
@@ -85,30 +86,36 @@ inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& 
                     for (int k = 0; k < SMAX; ++k) {
                         int indz = zk + k;
 
-                        if (n == 0)
+                        if (n == 0) {
                             jx[n][m][k] = -charge * conx * (sx_n[n] - sx[n]) *
                                           (sy_n[m] * (2 * sz_n[k] + sz[k]) + sy[m] * (2 * sz[k] + sz_n[k]));
+                        }
 
-                        if (n > 0 && n < SMAX - 1)
+                        if (n > 0 && n < SMAX - 1) {
                             jx[n][m][k] =
                                 jx[n - 1][m][k] - charge * conx * (sx_n[n] - sx[n]) *
                                                       (sy_n[m] * (2 * sz_n[k] + sz[k]) + sy[m] * (2 * sz[k] + sz_n[k]));
+                        }
 
-                        if (m == 0)
+                        if (m == 0) {
                             jy[n][m][k] = -charge * cony * (sy_n[m] - sy[m]) *
                                           (sx_n[n] * (2 * sz_n[k] + sz[k]) + sx[n] * (2 * sz[k] + sz_n[k]));
-                        if (m > 0 && m < SMAX - 1)
+                        }
+                        if (m > 0 && m < SMAX - 1) {
                             jy[n][m][k] =
                                 jy[n][m - 1][k] - charge * cony * (sy_n[m] - sy[m]) *
                                                       (sx_n[n] * (2 * sz_n[k] + sz[k]) + sx[n] * (2 * sz[k] + sz_n[k]));
+                        }
 
-                        if (k == 0)
+                        if (k == 0) {
                             jz[n][m][k] = -charge * conz * (sz_n[k] - sz[k]) *
                                           (sy_n[m] * (2 * sx_n[n] + sx[n]) + sy[m] * (2 * sx[n] + sx_n[n]));
-                        if (k > 0 && k < SMAX - 1)
+                        }
+                        if (k > 0 && k < SMAX - 1) {
                             jz[n][m][k] =
                                 jz[n][m][k - 1] - charge * conz * (sz_n[k] - sz[k]) *
                                                       (sy_n[m] * (2 * sx_n[n] + sx[n]) + sy[m] * (2 * sx[n] + sx_n[n]));
+                        }
 
 #pragma omp atomic update
                         fieldJ(indx, indy, indz, 0) += jx[n][m][k];
@@ -140,7 +147,8 @@ inline void move_and_calc_current_original(Array3D<std::vector<Particle>>& parti
 template <ShapeType ST = SHAPE>
 inline void move_and_calc_current_original(ParticlesArray& sp, double dt, Field3d& fieldJ,
                                            const PathPolicy& policy = PathPolicy::none()) {
-    if (sp.is_neutral())
+    if (sp.is_neutral()) {
         return;
+    }
     ::move_and_calc_current_original<ST>(sp.cells(), sp.get_domain(), sp.charge(), sp.mpw(), dt, fieldJ, policy);
 }

@@ -28,8 +28,9 @@ inline int periodic_node(int physical_index, int axis, const Domain& domain) {
 }
 
 inline int node_owner(int physical_index, int axis, const Domain& domain, const BoundaryConditionHandler& bc) {
-    if (bc.is_periodic(axis))
+    if (bc.is_periodic(axis)) {
         return periodic_node(physical_index, axis, domain);
+    }
     const int stored = physical_index + GHOST_CELLS;
     assert(stored >= 0 && stored < domain.size()[axis]);
     return stored;

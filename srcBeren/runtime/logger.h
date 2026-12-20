@@ -31,11 +31,13 @@ namespace detail {
 inline void write(const std::string& prefix, const std::string& msg, bool flush) {
     const std::string step = current_timestep > 0 ? "[" + std::to_string(current_timestep) + "] " : "";
     log_file << step << prefix << msg << "\n";
-    if (flush)
+    if (flush) {
         log_file.flush();
+    }
     std::cout << step << prefix << msg << "\n";
-    if (flush)
+    if (flush) {
         std::cout.flush();
+    }
 }
 }   // namespace detail
 

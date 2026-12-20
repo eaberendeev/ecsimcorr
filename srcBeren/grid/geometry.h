@@ -33,8 +33,9 @@ struct Geometry {
     }
 
     bool in_cylinder(const Vector3R& p, double eps = 0.0) const {
-        if (!use_cylinder)
+        if (!use_cylinder) {
             return false;   // цилиндр отсутствует ⇒ точка не внутри
+        }
         double dx = p.x() - cyl_center.x();
         double dy = p.y() - cyl_center.y();
         return (dx * dx + dy * dy <= cyl_radius * cyl_radius - eps);
@@ -43,40 +44,50 @@ struct Geometry {
     // Проверка, находится ли точка внутри области (box ∩ cylinder)
     bool contains(const Vector3R& p, double eps = 0.0) const {
         // Проверка прямоугольного параллелепипеда
-        if (p.x() < box_min.x() + eps || p.x() >= box_max.x() - eps)
+        if (p.x() < box_min.x() + eps || p.x() >= box_max.x() - eps) {
             return false;
-        if (p.y() < box_min.y() + eps || p.y() >= box_max.y() - eps)
+        }
+        if (p.y() < box_min.y() + eps || p.y() >= box_max.y() - eps) {
             return false;
-        if (p.z() < box_min.z() + eps || p.z() >= box_max.z() - eps)
+        }
+        if (p.z() < box_min.z() + eps || p.z() >= box_max.z() - eps) {
             return false;
+        }
 
         // Если цилиндр не используется, точка внутри
-        if (!use_cylinder)
+        if (!use_cylinder) {
             return true;
+        }
 
         // Проверка цилиндра
-        if (!in_cylinder(p, eps))
+        if (!in_cylinder(p, eps)) {
             return false;
+        }
 
         return true;
     }
 
     bool contains(const Vector3R& p, bool periodic[3], double eps = 0.0) const {
         // Проверка прямоугольного параллелепипеда
-        if (!periodic[0] && (p.x() < box_min.x() + eps || p.x() >= box_max.x() - eps))
+        if (!periodic[0] && (p.x() < box_min.x() + eps || p.x() >= box_max.x() - eps)) {
             return false;
-        if (!periodic[1] && (p.y() < box_min.y() + eps || p.y() >= box_max.y() - eps))
+        }
+        if (!periodic[1] && (p.y() < box_min.y() + eps || p.y() >= box_max.y() - eps)) {
             return false;
-        if (!periodic[2] && (p.z() < box_min.z() + eps || p.z() >= box_max.z() - eps))
+        }
+        if (!periodic[2] && (p.z() < box_min.z() + eps || p.z() >= box_max.z() - eps)) {
             return false;
+        }
 
         // Если цилиндр не используется, точка внутри
-        if (!use_cylinder)
+        if (!use_cylinder) {
             return true;
+        }
 
         // Проверка цилиндра
-        if (!in_cylinder(p, eps))
+        if (!in_cylinder(p, eps)) {
             return false;
+        }
 
         return true;
     }
@@ -112,24 +123,31 @@ struct Geometry {
     bool contains_ignoring_face(Face face, const Vector3R& p, double eps = 0.0) const {
         // Прямоугольные грани – проверяем только те, которые не совпадают с
         // face
-        if (face != Face::XMIN && p.x() < box_min.x() + eps)
+        if (face != Face::XMIN && p.x() < box_min.x() + eps) {
             return false;
-        if (face != Face::XMAX && p.x() >= box_max.x() - eps)
+        }
+        if (face != Face::XMAX && p.x() >= box_max.x() - eps) {
             return false;
-        if (face != Face::YMIN && p.y() < box_min.y() + eps)
+        }
+        if (face != Face::YMIN && p.y() < box_min.y() + eps) {
             return false;
-        if (face != Face::YMAX && p.y() >= box_max.y() - eps)
+        }
+        if (face != Face::YMAX && p.y() >= box_max.y() - eps) {
             return false;
-        if (face != Face::ZMIN && p.z() < box_min.z() + eps)
+        }
+        if (face != Face::ZMIN && p.z() < box_min.z() + eps) {
             return false;
-        if (face != Face::ZMAX && p.z() >= box_max.z() - eps)
+        }
+        if (face != Face::ZMAX && p.z() >= box_max.z() - eps) {
             return false;
+        }
 
         // Цилиндр – проверяем, только если цилиндр активен и не является
         // игнорируемой гранью
         if (face != Face::CYLINDER && use_cylinder) {
-            if (!in_cylinder(p, eps))
+            if (!in_cylinder(p, eps)) {
                 return false;
+            }
         }
         return true;
     }

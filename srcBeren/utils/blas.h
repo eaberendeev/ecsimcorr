@@ -282,8 +282,9 @@ static inline bool allFinite(const Eigen::VectorX<T>& x) {
     int finite = 1;
 #pragma omp parallel for reduction(& : finite) if (useOmp(size))
     for (int i = 0; i < size; ++i) {
-        if (!std::isfinite(x[i]))
+        if (!std::isfinite(x[i])) {
             finite = 0;
+        }
     }
     return finite != 0;
 }

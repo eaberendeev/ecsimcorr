@@ -167,8 +167,9 @@ void assemble_divE(Operator& mat, const Domain& domain, FieldBoundaryConditions&
     for (int i = 0; i < size.x(); i++) {
         for (int j = 0; j < size.y(); j++) {
             for (int k = 0; k < size.z(); k++) {
-                if (!domain.is_inside_node_periodic(i, j, k, FieldType::DENSITY, 0, is_periodic))
+                if (!domain.is_inside_node_periodic(i, j, k, FieldType::DENSITY, 0, is_periodic)) {
                     continue;
+                }
 
                 const int im = bc_handler.wrap_index(i - 1, 0, domain);
                 const int jm = bc_handler.wrap_index(j - 1, 1, domain);

@@ -23,8 +23,8 @@ void continuity(const Field3d& before, const Field3d& after, const Field3d& curr
                 double tolerance) {
     const int g = GHOST_CELLS;
     const Vector3I n = domain.num_cells();
-    for (int i = 0; i < n.x(); ++i)
-        for (int j = 0; j < n.y(); ++j)
+    for (int i = 0; i < n.x(); ++i) {
+        for (int j = 0; j < n.y(); ++j) {
             for (int k = 0; k < n.z(); ++k) {
                 const Vector3I node(i + g, j + g, k + g);
                 double divergence = 0;
@@ -40,6 +40,8 @@ void continuity(const Field3d& before, const Field3d& after, const Field3d& curr
                     after(node.x(), node.y(), node.z(), 0) - before(node.x(), node.y(), node.z(), 0) + dt * divergence,
                     0, tolerance, "pointwise quadratic charge continuity");
             }
+        }
+    }
 }
 
 nlohmann::json settings() {
@@ -63,10 +65,11 @@ nlohmann::json settings() {
 
 std::unique_ptr<SimulationEccapfim> simulation(nlohmann::json config, bool particles = true) {
     nlohmann::json cfg = nlohmann::json{{"particles", nlohmann::json::array()}};
-    if (particles)
+    if (particles) {
         cfg["particles"] =
             nlohmann::json::array({check::species("Electrons", -1, 1, 1, 1), check::species("Ions", 1, 9, 1, 1),
                                    check::species("Gas", 0, 2, 1, 1), check::species("Neutrals", 1, 4, 1, 1)});
+    }
     char name[] = "eccapfim_invariants";
     char* argv[] = {name};
     std::unique_ptr<Simulation> base = build_simulation(config, cfg, 1, argv);
@@ -85,7 +88,9 @@ double field_energy(const Field3d& field, const IndexRange& range) {
 double energy(const SimulationEccapfim& sim) {
     const IndexRange range = sim.bc_handler.active_range(sim.domain.grid);
     double result = field_energy(sim.fieldEn, range) + field_energy(sim.fieldBn, range);
-    for (const Species::value_type& entry : sim.species) result += entry.second->get_kinetic_energy();
+    for (const Species::value_type& entry : sim.species) {
+        result += entry.second->get_kinetic_energy();
+    }
     return result;
 }
 
@@ -94,11 +99,12 @@ nlohmann::json wall_settings(bool reflecting = false) {
     config["Boundary_conditions"] = nlohmann::json::parse(
         R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},
              {"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
-    if (reflecting)
+    if (reflecting) {
         config["Boundary_conditions"][2] = {
             {"electron_reflection",
              nlohmann::json::array({{{"face", "ZMIN"}, {"radius", 100}, {"energy_threshold", 1e6}},
                                     {{"face", "ZMAX"}, {"radius", 100}, {"energy_threshold", 1e6}}})}};
+    }
     return config;
 }
 
@@ -116,16 +122,19 @@ void wall_coupled_invariants() {
         sim->prepare_step(1);
         sim->make_step(1);
         double lost = 0;
-        for (const Species::value_type& entry : sim->species) lost += entry.second->step_state.total_lost_energy();
+        for (const Species::value_type& entry : sim->species) {
+            lost += entry.second->step_state.total_lost_energy();
+        }
         check::near(energy(*sim) - before + lost, 0, 3e-9, "coupled energy including wall losses");
         check::require(sim->species.at("Electrons")->get_total_num_of_particles() == (reflecting ? 1 : 0),
                        "accepted electron wall fate");
         check::require(sim->species.at("Ions")->get_total_num_of_particles() == 0, "ion wall loss");
         check::require(sim->species.at("Gas")->get_total_num_of_particles() == 0, "neutral wall loss");
         check::require(sim->species.at("Ions")->step_state.total_lost_count_z() == 1, "iterations duplicated losses");
-        if (reflecting)
+        if (reflecting) {
             check::require(sim->species.at("Electrons")->step_state.boundary.at(Face::ZMAX).reflected_count == 1,
                            "iterations duplicated reflections");
+        }
         // Every constrained component uses its Yee position, including ghost layers.
         Field3d masked = sim->fieldEn;
         sim->bc_handler.apply_to_fields(masked, FieldType::ELECTRIC, sim->domain);
@@ -141,12 +150,14 @@ void coupled_invariants() {
     for (bool particles : {false, true}) {
         std::unique_ptr<SimulationEccapfim> sim = simulation(settings(), particles);
         const Vector3I size = sim->domain.size();
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
                 for (int k = 0; k < size.z(); ++k) {
                     sim->fieldEn(i, j, k, 1) = 0.02 * std::sin(2 * M_PI * (i - 1) / 4);
                     sim->fieldBn(i, j, k, 2) = 0.03 * std::cos(2 * M_PI * (i - 1) / 4);
                 }
+            }
+        }
         algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldEn, sim->domain, sim->bc_handler);
         algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldBn, sim->domain, sim->bc_handler);
         if (particles) {
@@ -179,9 +190,11 @@ void coupled_invariants() {
         if (particles) {
             const ParticlesArray& gas = *sim->species.at("Gas");
             check::require(gas.get_total_num_of_particles() == 1, "long neutral orbit rebin lost a particle");
-            for (int c = 0; c < gas.size(); ++c)
-                for (const Particle& p : gas(c))
+            for (int c = 0; c < gas.size(); ++c) {
+                for (const Particle& p : gas(c)) {
                     check::vector(p.velocity, {5, -4, 3}, 0, "neutral accelerated by fields");
+                }
+            }
         }
 
         sim->finalize();
@@ -195,9 +208,12 @@ struct OrbitAccuracyProbe : SimulationEccapfim {
 
     void evaluate_current(const Field3d&, const Field3d&) override {
         fieldJ.setZero();
-        if (orbit_tolerance_ > 0.0)
+        if (orbit_tolerance_ > 0.0) {
             return;
-        for (int i = 0; i < fieldJ.capacity(); i += 3) fieldJ[i] = resolved_current;
+        }
+        for (int i = 0; i < fieldJ.capacity(); i += 3) {
+            fieldJ[i] = resolved_current;
+        }
     }
 };
 
@@ -279,7 +295,9 @@ void cylinder_er0_damping_balance() {
                                         dot_product_sum(free_electric, sim->maxwell.curlB * sim->fieldBHalf, range) -
                                         dot_product_sum(sim->fieldBHalf, sim->maxwell.curlE * sim->fieldEp, range));
         double lost = 0;
-        for (const Species::value_type& entry : sim->species) lost += entry.second->step_state.total_lost_energy();
+        for (const Species::value_type& entry : sim->species) {
+            lost += entry.second->step_state.total_lost_energy();
+        }
         check::near(energy(*sim) - before + lost - work, 0, 1e-9, "cylinder + er0 step energy balance");
         lost_total += lost;
         work_total += std::abs(work);
@@ -314,13 +332,16 @@ void grazing_cylinder_orbit() {
     current.setZero();
     const Vector3R e_field(0.00032201865255260676, -9.627104040384685e-05, 0.0004557704378659335);
     const Vector3R b_field(-0.029299428028536162, -0.0037228725304128793, 0.03863710138731549);
-    for (int i = 0; i < domain.size().x(); ++i)
-        for (int j = 0; j < domain.size().y(); ++j)
-            for (int k = 0; k < domain.size().z(); ++k)
+    for (int i = 0; i < domain.size().x(); ++i) {
+        for (int j = 0; j < domain.size().y(); ++j) {
+            for (int k = 0; k < domain.size().z(); ++k) {
                 for (int c = 0; c < 3; ++c) {
                     electric(i, j, k, c) = e_field[c];
                     magnetic(i, j, k, c) = b_field[c];
                 }
+            }
+        }
+    }
     // The wall masks make the gathered fields jump at the cylinder.
     sim->bc_handler.apply_to_fields(electric, FieldType::ELECTRIC, domain);
     sim->bc_handler.apply_to_fields(magnetic, FieldType::MAGNETIC, domain);
@@ -331,8 +352,9 @@ void grazing_cylinder_orbit() {
                                                               domain, 1e-3, 100, sim->bc_handler, policy, &event);
     const double radius = std::hypot(end.coord.x() - 30.0, end.coord.y() - 30.0);
     check::require(radius <= 30.0 + 1e-12, "grazing orbit ends outside the cylinder");
-    if (event.removed == Face::CYLINDER)
+    if (event.removed == Face::CYLINDER) {
         check::near(radius, 30.0, 1e-12, "grazing orbit is absorbed on the wall");
+    }
     sim->finalize();
 }
 
@@ -343,13 +365,15 @@ void cold_plasma() {
     std::unique_ptr<SimulationEccapfim> sim = simulation(config);
     const int g = GHOST_CELLS;
     const Vector3I n = sim->domain.num_cells();
-    for (int i = 0; i < n.x(); ++i)
-        for (int j = 0; j < n.y(); ++j)
+    for (int i = 0; i < n.x(); ++i) {
+        for (int j = 0; j < n.y(); ++j) {
             for (int k = 0; k < n.z(); ++k) {
                 const Vector3R r((i + 0.5) * 0.7, (j + 0.5) * 1.1, (k + 0.5) * 0.9);
                 sim->species.at("Electrons")->add_particle(Particle(r, {0.01, 0, 0}));
                 sim->species.at("Ions")->add_particle(Particle(r, {0, 0, 0}));
             }
+        }
+    }
     const double initial = energy(*sim);
     sim->prepare_step(1);
     sim->make_step(1);
@@ -357,9 +381,11 @@ void cold_plasma() {
     const double omega2 = 1 + 1.0 / 9;
     const double eh = 0.5 * dt * 0.01 / (1 + 0.25 * dt * dt * omega2);
     check::near(sim->fieldEp(g, g, g, 0), eh, 2e-11, "uniform plasma analytic implicit field");
-    for (int cell = 0; cell < sim->species.at("Electrons")->size(); ++cell)
-        for (const Particle& p : (*sim->species.at("Electrons"))(cell))
+    for (int cell = 0; cell < sim->species.at("Electrons")->size(); ++cell) {
+        for (const Particle& p : (*sim->species.at("Electrons"))(cell)) {
             check::near(p.velocity.x(), 0.01 - dt * eh, 7e-11, "uniform plasma analytic electron velocity");
+        }
+    }
     check::near(energy(*sim), initial, 2e-9, "large dt plasma energy conservation");
     sim->finalize();
 }
@@ -418,8 +444,9 @@ std::unique_ptr<MassProbe> mass_probe() {
         sim->fieldBInit[p + 2] = 0.7;
     }
     for (const Vector3R& r : {Vector3R(3.3, 4.1, 2.7), Vector3R(3.1, 4.4, 2.9), Vector3R(3.8, 4.6, 2.2),
-                              Vector3R(3.6, 4.2, 2.6), Vector3R(5.5, 1.2, 6.9), Vector3R(0.2, 7.7, 0.4)})
+                              Vector3R(3.6, 4.2, 2.6), Vector3R(5.5, 1.2, 6.9), Vector3R(0.2, 7.7, 0.4)}) {
         sim->species.at("Electrons")->add_particle(Particle(r, {0, 0, 0}));
+    }
     sim->start();
     return sim;
 }
@@ -443,21 +470,27 @@ void mass_matrix_response() {
         return sim.current(electric);
     };
     Eigen::Matrix3d response_sum = Eigen::Matrix3d::Zero();
-    for (int c = 0; c < 3; ++c)
-        for (int i = 0; i < 8; ++i)
-            for (int j = 0; j < 8; ++j)
+    for (int c = 0; c < 3; ++c) {
+        for (int i = 0; i < 8; ++i) {
+            for (int j = 0; j < 8; ++j) {
                 for (int k = 0; k < 8; ++k) {
                     const Eigen::VectorXd response =
                         ((0.25 * sim.dt_ / eps) * (current(i, j, k, c, eps) - current(i, j, k, c, -eps))).eval();
-                    for (int row = 0; row < response.size(); ++row) response_sum(row % 3, c) += response[row];
+                    for (int row = 0; row < response.size(); ++row) {
+                        response_sum(row % 3, c) += response[row];
+                    }
                 }
+            }
+        }
+    }
     Eigen::Matrix3d mass_sum = Eigen::Matrix3d::Zero();
     int nonzero = 0;
-    for (int outer = 0; outer < mass.outerSize(); ++outer)
+    for (int outer = 0; outer < mass.outerSize(); ++outer) {
         for (Operator::InnerIterator it(mass, outer); it; ++it) {
             mass_sum(it.row() % 3, it.col() % 3) += it.value();
             nonzero += it.value() != 0.0;
         }
+    }
     check::require(mass_sum.norm() > 0, "particles enter the mass matrix");
     check::near((mass_sum - response_sum).norm(), 0, 1e-8 * response_sum.norm(),
                 "component sums of the mass matrix equal the frozen-orbit response");
@@ -474,9 +507,10 @@ void mass_system_solve(const Vector3I& cells, bool walls = false) {
     config["NumCellsX"] = cells.x();
     config["NumCellsY"] = cells.y();
     config["NumCellsZ"] = cells.z();
-    if (walls)
+    if (walls) {
         config["Boundary_conditions"] = nlohmann::json::parse(
             R"([{"periodic":{"face":"XMIN"}},{"periodic":{"face":"YMIN"}},{"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+    }
     config["Dt"] = 3.0;
     config["Eccapfim"] = {{"preconditioner", "mass_matrix"}};
     const nlohmann::json cfg =
@@ -488,16 +522,19 @@ void mass_system_solve(const Vector3I& cells, bool walls = false) {
     // A nonuniform plasma: markers at fixed fractions of the box, the first
     // ones next to the z walls.
     const Vector3R box(cells.x() * 0.7, cells.y() * 1.1, cells.z() * 0.9);
-    for (const Vector3R& f : {Vector3R(0.07, 0.08, 0.01), Vector3R(0.5, 0.74, 0.7), Vector3R(0.93, 0.24, 0.99)})
+    for (const Vector3R& f : {Vector3R(0.07, 0.08, 0.01), Vector3R(0.5, 0.74, 0.7), Vector3R(0.93, 0.24, 0.99)}) {
         sim.species.at("Electrons")
             ->add_particle(Particle(Vector3R(f.x() * box.x(), f.y() * box.y(), f.z() * box.z()), {0, 0, 0}));
+    }
     sim.start();
     const Operator mass = sim.mass();
     check::require(mass.nonZeros() > 0, "particles enter the mass matrix");
-    for (int outer = 0; outer < mass.outerSize(); ++outer)
-        for (Operator::InnerIterator it(mass, outer); it; ++it)
+    for (int outer = 0; outer < mass.outerSize(); ++outer) {
+        for (Operator::InnerIterator it(mass, outer); it; ++it) {
             check::require(it.value() == 0.0 || (sim.free(it.row()) && sim.free(it.col())),
                            "fixed E components get no response");
+        }
+    }
 
     const Operator sys = sim.system();
     const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(sys.rows(), -1, 1).array().sin();
@@ -558,11 +595,12 @@ void failure_is_not_a_step() {
     check::require(failed, "unconverged nonlinear solve was accepted");
     check::near((sim->fieldEn - previous_e).norm(), 0, 0, "failed solve committed E");
     check::near((sim->fieldBn - previous_b).norm(), 0, 0, "failed solve committed B");
-    for (int cell = 0; cell < sim->species.at("Electrons")->size(); ++cell)
+    for (int cell = 0; cell < sim->species.at("Electrons")->size(); ++cell) {
         for (const Particle& p : (*sim->species.at("Electrons"))(cell)) {
             check::vector(p.coord, initial.coord, 0, "failed solve committed position");
             check::vector(p.velocity, initial.velocity, 0, "failed solve committed velocity");
         }
+    }
     sim->finalize();
     config = settings();
     config["Boundary_conditions"] = nlohmann::json::array();
@@ -599,10 +637,11 @@ void accept_unconverged_step() {
         }
 
         check::require(failed == (accept == 0.0), "accept_rtol decides whether an unconverged step stops the run");
-        if (!failed)
+        if (!failed) {
             check::require(
                 sim->fieldEn.data().allFinite() && sim->species.at("Electrons")->get_total_num_of_particles() == 1,
                 "accepted unconverged step keeps a consistent state");
+        }
         sim->finalize();
     }
 }
@@ -621,10 +660,11 @@ void anderson_stall() {
         sim->species.at("Electrons")->add_particle(Particle({2.79, 1.0, 1.0}, {0.3, 0.1, 0}));
         sim->prepare_step(1);
         sim->make_step(1);
-        if (stall == 0)
+        if (stall == 0) {
             check::require(sim->nonlinear_iterations == 60 + 2, "without anderson_stall Anderson runs to the limit");
-        else
+        } else {
             check::require(sim->nonlinear_iterations < 30, "anderson_stall stops Anderson on a residual floor");
+        }
         sim->finalize();
     }
 
@@ -710,17 +750,20 @@ void absorbed_charge_leaves_solved_nodes() {
         const Field3d after = gauss();
         const Vector3I size = sim->domain.size();
         int solved = 0;
-        for (int i = 1; i < size.x(); ++i)
-            for (int j = 1; j < size.y(); ++j)
+        for (int i = 1; i < size.x(); ++i) {
+            for (int j = 1; j < size.y(); ++j) {
                 for (int k = 1; k < size.z(); ++k) {
                     if (free_edges(i, j, k, 0) * free_edges(i - 1, j, k, 0) * free_edges(i, j, k, 1) *
                             free_edges(i, j - 1, k, 1) * free_edges(i, j, k, 2) * free_edges(i, j, k - 1, 2) ==
-                        0)
+                        0) {
                         continue;
+                    }
                     ++solved;
                     check::near(after(i, j, k, 0) - before(i, j, k, 0), 0, 1e-10,
                                 std::string(c.name) + ": no charge left on a solved node");
                 }
+            }
+        }
         check::require(solved > 50, std::string(c.name) + ": solved nodes checked");
         sim->finalize();
     }
@@ -789,6 +832,7 @@ void restart() {
     original->make_diagnostic(1);
     check::require(std::filesystem::exists("Recovery/Fields/FieldE.backup"), "actual recovery field file missing");
     config["StartFromTime"] = 1;
+    config["StartTimeStep"] = 1;
     config["diagnostics"]["outputs"] = nlohmann::json::array();
     const std::filesystem::path directory = std::filesystem::current_path();
     std::filesystem::create_directories("restart");
@@ -829,12 +873,14 @@ void newton_krylov_preconditioned_fgmres() {
             {"coupled_atol", 1e-10},           {"coupled_rtol", 1e-10}};
         std::unique_ptr<SimulationEccapfim> sim = simulation(config, with_particles);
         const Vector3I size = sim->domain.size();
-        for (int i = 0; i < size.x(); ++i)
-            for (int j = 0; j < size.y(); ++j)
+        for (int i = 0; i < size.x(); ++i) {
+            for (int j = 0; j < size.y(); ++j) {
                 for (int k = 0; k < size.z(); ++k) {
                     sim->fieldEn(i, j, k, 1) = 0.02 * std::sin(2 * M_PI * (i - GHOST_CELLS) / 4);
                     sim->fieldBn(i, j, k, 2) = 0.03 * std::cos(2 * M_PI * (i - GHOST_CELLS) / 4);
                 }
+            }
+        }
         algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldEn, sim->domain, sim->bc_handler);
         algorithmsECCAPFIM::copy_periodic_nodes(sim->fieldBn, sim->domain, sim->bc_handler);
         if (with_particles) {
@@ -875,10 +921,13 @@ struct FdProbe : SimulationEccapfim {
 
     int max_sticky_level() const {
         int level = 0;
-        for (const StepParticleStates::value_type& entry : kinetic_states_)
-            for (int cell = 0; cell < entry.second.events.capacity(); ++cell)
-                for (const algorithmsECCAPFIM::OrbitBoundaryEvents& ev : entry.second.events(cell))
+        for (const StepParticleStates::value_type& entry : kinetic_states_) {
+            for (int cell = 0; cell < entry.second.events.capacity(); ++cell) {
+                for (const algorithmsECCAPFIM::OrbitBoundaryEvents& ev : entry.second.events(cell)) {
                     level = std::max(level, ev.level);
+                }
+            }
+        }
         return level;
     }
 };
@@ -909,7 +958,9 @@ void fd_residual_reproducibility() {
 
     // Large perturbation direction drives orbit halvings during the FD probe.
     Eigen::VectorXd direction = Eigen::VectorXd::Ones(state.size());
-    for (int i = 0; i < direction.size(); ++i) direction[i] = std::sin(0.37 * i);
+    for (int i = 0; i < direction.size(); ++i) {
+        direction[i] = std::sin(0.37 * i);
+    }
     const Eigen::VectorXd jv = sim.eval_jv(state, direction, first);
     check::require(jv.allFinite(), "FD Jacobian-vector product stays finite");
     check::require(sim.max_sticky_level() == base_level, "FD probe does not mutate sticky orbit level");

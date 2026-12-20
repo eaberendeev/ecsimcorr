@@ -16,12 +16,13 @@ Species mixture(const Domain& domain) {
         const bool electron = name == "Electrons";
         auto array =
             std::make_unique<ParticlesArray>(check::species(name, electron ? -1 : 1, electron ? 1 : 7), domain);
-        for (int cell = 0; cell < 3; ++cell)
+        for (int cell = 0; cell < 3; ++cell) {
             for (int i = 0; i < (electron ? 5 : 3); ++i) {
                 const double phase = i + cell * 0.7 + (electron ? 0.1 : 0.6);
                 array->add_particle(Particle(Vector3R(0.5 + cell, 0.5, 0.5),
                                              Vector3R(0.01 * std::sin(phase), 0.02 * std::cos(phase), 0.01 * (i - 2))));
             }
+        }
         species.emplace(name, std::move(array));
     }
     return species;
@@ -31,8 +32,11 @@ std::vector<Particle> particles(const Species& species) {
     std::vector<Particle> result;
     for (const std::string name : {"Electrons", "Ions"}) {
         const auto& array = *species.at(name);
-        for (int cell = 0; cell < array.size(); ++cell)
-            for (const auto& particle : array(cell)) result.push_back(particle);
+        for (int cell = 0; cell < array.size(); ++cell) {
+            for (const auto& particle : array(cell)) {
+                result.push_back(particle);
+            }
+        }
     }
     return result;
 }
@@ -49,9 +53,11 @@ void same_particles(const Species& actual, const std::vector<Particle>& expected
 
 bool velocities_differ(const Species& first, const Species& second) {
     const auto a = particles(first), b = particles(second);
-    for (size_t i = 0; i < a.size(); ++i)
-        if ((a[i].velocity - b[i].velocity).norm() > 1e-14)
+    for (size_t i = 0; i < a.size(); ++i) {
+        if ((a[i].velocity - b[i].velocity).norm() > 1e-14) {
             return true;
+        }
+    }
     return false;
 }
 
@@ -142,7 +148,9 @@ void modern_order_defaults_and_streams(const Domain& domain) {
     }
     check::require(velocities_differ(actual, reversed), "fixture must distinguish the two physical channel orders");
     // Applying another manager after the first has advanced must still start at that manager's own step zero.
-    for (int step = 0; step < 5; ++step) independent.apply(delayed, dt);
+    for (int step = 0; step < 5; ++step) {
+        independent.apply(delayed, dt);
+    }
     same_particles(delayed, particles(actual), "modern managers own independent random streams");
     auto untouched = mixture(domain);
     check::require(velocities_differ(actual, untouched), "positive modern collision rate must scatter particles");
@@ -178,12 +186,13 @@ void neutral_channels_do_not_transport_particles(const Domain& domain) {
             const auto& array = *entry.second;
             const auto label = "reaction-disabled channels: " + entry.first + " step " + std::to_string(step);
             check::equal(array.get_total_num_of_particles(), populated ? 1 : 0, label + " particle count");
-            for (int cell = 0; cell < array.size(); ++cell)
+            for (int cell = 0; cell < array.size(); ++cell) {
                 for (const auto& particle : array(cell)) {
                     check::vector(particle.velocity, entry.first == gas ? gas_velocity : projectile_velocity, 0,
                                   label + " velocity");
                     check::vector(particle.coord, position, 0, label + " coordinate");
                 }
+            }
         }
     }
 }
