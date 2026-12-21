@@ -78,8 +78,7 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
 
     const Field3d rhs = endpoint_rhs(E, B, J, dt);
     Field3d solution = field_system.restrict(E);
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(field_system.IM, field_system.restrict_rhs(rhs),
-                                                                    solution, solution);
+    const double err = corrector_solver_.solve(field_system.restrict_rhs(rhs), solution);
     field_system.prolong(solution, rhs, En);
     LOG_STEP("  corr solver error=" << err << "\n");
 }

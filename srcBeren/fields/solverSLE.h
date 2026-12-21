@@ -1,9 +1,12 @@
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 #include "include/config.h"
 #include "runtime/env_options.h"
@@ -11,6 +14,31 @@
 #include "utils/containers.h"
 #include "utils/sparse.h"
 #include "utils/util.h"
+
+inline void copy_float_coefficients(const Operator& matrix, std::vector<float>& values) {
+    const int count = matrix.nonZeros();
+    values.resize(count);
+#pragma omp parallel for simd
+    for (int j = 0; j < count; ++j) {
+        values[j] = float(matrix.valuePtr()[j]);
+    }
+}
+
+struct RefinementBuffers {
+    Field3d residual;
+    Field3dFp32 rhs;
+    Field3dFp32 correction;
+    Field3dFp32 diagonal;
+    std::array<Field3dFp32, 8> krylov;
+    std::array<Field3d, 8> full_krylov;
+};
+
+inline void report_solver_failure(size_t iterations, double error) {
+    std::ostringstream message;
+    message << "field solver failed after " << iterations << " iterations, relative residual=" << std::scientific
+            << error;
+    throw std::runtime_error(message.str());
+}
 
 #define DEFAULT_MAX_ITERATIONS 1000
 #define DEFAULT_TOLERANCE      1.e-9
@@ -134,8 +162,7 @@ void solve_linear_system_impl(SolverType& solver, const VectorType& rhs, VectorT
     x = solver.solveWithGuess(rhs, x0);
 
     if (!solver.info() || !std::isfinite(solver.error())) {
-        throw std::runtime_error("field solver failed after " + std::to_string(solver.iterations()) +
-                                 " iterations; relative residual=" + std::to_string(solver.error()));
+        report_solver_failure(solver.iterations(), solver.error());
     }
 }
 

@@ -60,7 +60,9 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
 
     const Operator& A = field_system.predictor_matrix();
     Field3d solution = field_system.restrict(E);
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
+    predictor_solver_.prepare(A, field_system.L, field_system.storage_index, field_system.unknown_index,
+                              field_system.domain(), field_system.periodic(), field_system.response_generation());
+    const double err = predictor_solver_.solve(rhs, solution);
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return A;
