@@ -25,6 +25,7 @@ set(UNIT_TESTS
     reflected_current
     lmat2_assembly
     solver_invariants
+    corrector_solver
     simulation_invariants
     simulation_scenarios
     wall_scenarios
@@ -118,7 +119,7 @@ set_tests_properties(halton_loading PROPERTIES LABELS "unit;physics;sources")
 set_tests_properties(density_stencil PROPERTIES PROCESSORS 4)
 set_tests_properties(wall_scenarios PROPERTIES LABELS "unit;physics;geometry_boundary")
 set_tests_properties(domain domain_config path_policy er0_dirichlet PROPERTIES LABELS "unit;geometry_boundary")
-set_tests_properties(field_configuration operator_invariants solver_invariants lmat2_assembly field_solve PROPERTIES LABELS "unit;numerics")
+set_tests_properties(field_configuration operator_invariants solver_invariants corrector_solver lmat2_assembly field_solve PROPERTIES LABELS "unit;numerics")
 set_tests_properties(averaging diagnostic_outputs recovery_fields simulation_restart PROPERTIES LABELS "unit;io")
 set_tests_properties(diagnostic_density PROPERTIES LABELS "unit;physics;io")
 set_tests_properties(corrector_passes PROPERTIES LABELS "unit;physics")
@@ -130,6 +131,14 @@ set_tests_properties(collision_configuration coulomb_invariants neutral_collisio
 add_custom_target(run_coulomb_relaxation_experiment DEPENDS run_coulomb)
 
 configure_file(particles_array/config.json "${CMAKE_BINARY_DIR}/test_results/particles_array/config.json" COPYONLY)
+
+foreach(field_test IN ITEMS field_solve corrector_solver)
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/${field_test}_double")
+    add_test(NAME ${field_test}_double COMMAND $<TARGET_FILE:${field_test}>)
+    set_tests_properties(${field_test}_double PROPERTIES LABELS "unit;numerics" TIMEOUT 60 PROCESSORS 2
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/${field_test}_double"
+        ENVIRONMENT "OMP_NUM_THREADS=2;USE_MIXED_PRECISION=0")
+endforeach()
 
 add_test(NAME solver_double COMMAND $<TARGET_FILE:solver_invariants>)
 set_tests_properties(solver_double PROPERTIES LABELS "unit;numerics" TIMEOUT 60

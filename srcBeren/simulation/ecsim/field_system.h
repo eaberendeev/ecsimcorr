@@ -25,6 +25,19 @@ struct EcsimFieldSystem {
         return std::ssize(storage_index);
     }
 
+    const Domain& domain() const {
+        return domain_;
+    }
+
+    const std::array<bool, 3>& periodic() const {
+        return periodic_;
+    }
+
+    // Incremented whenever build_response() rebuilds the pattern of L.
+    int response_generation() const {
+        return response_generation_;
+    }
+
     Field3d restrict(const Field3d& field) const;
     // Right-hand side on the unknowns: owner rows less the I-M columns of fixed components.
     Field3d restrict_rhs(const Field3d& rhs) const;
@@ -72,6 +85,7 @@ struct EcsimFieldSystem {
     Array3D<int8_t> covered_cells_;
     Array3D<int8_t> node_cells_;     // in cover_cells(): cells whose nodes get response rows
     Array3D<int8_t> widen_buffer_;   // in widen_flags(): the flags between its passes along y and z
+    int response_generation_ = 0;
     int cover_margin_ = min_cover_margin;
     int covers_since_rebuild_ = 0;   // cover_cells() calls since the last rebuild
     Operator fixed_columns_;         // I-M of unknown rows in fixed stored components

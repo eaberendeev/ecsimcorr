@@ -10,6 +10,7 @@
 #include <map>
 #include <string>
 
+#include "fields/corrector_solver.h"
 #include "grid/domain.h"
 #include "particles/particle_array.h"
 #include "simulation/ecsim/simulation_ecsim_base.h"
@@ -38,6 +39,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
                                                      const double dt);
 
    private:
+    CorrectorSolver corrector_solver_;
     std::optional<ChargeContinuityResidual> continuity_;
     void prepare_diagnostic_currents() override;
 
@@ -62,7 +64,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
     Field3d quadratic_point_residual();
-    void refine_predicted_field(const Operator& A);
+    void refine_predicted_field();
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
     void add_wall_birth_field();

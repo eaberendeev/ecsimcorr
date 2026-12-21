@@ -19,6 +19,7 @@ set(UNIT_TARGETS
     corrector_passes
     reflected_current
     solver_invariants
+    corrector_solver
     simulation_invariants
     simulation_scenarios
     wall_scenarios
