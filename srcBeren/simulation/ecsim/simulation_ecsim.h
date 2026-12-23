@@ -14,7 +14,7 @@
 // short paths. Charge is still not conserved exactly.
 class SimulationEcsim : public SimulationEcsimBase {
    public:
-    SimulationEcsim(const nlohmann::json& system_config, const nlohmann::json& particles_config, int argc, char** argv);
+    using SimulationEcsimBase::SimulationEcsimBase;
     void make_step(int timestep) override;
     void diagnostic_values(Diagnostics& diagnostic) const override;
     void drift_particles_and_assemble_response();
@@ -25,5 +25,6 @@ class SimulationEcsim : public SimulationEcsimBase {
 
    private:
     // Shape of the half-shifted gather factors: Linear (ECSIM) or NGP (Whitney).
-    const ShapeType staggered_;
+    const ShapeType shifted_shape_ =
+        system_config.value("Scheme", std::string("ecsim")) == "ecsim_whitney" ? ShapeType::NGP : ShapeType::Linear;
 };

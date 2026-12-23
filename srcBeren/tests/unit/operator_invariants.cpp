@@ -258,13 +258,14 @@ void periodic_response_on_unknowns_sums_images() {
         Operator raw = ecsim_response::response_pattern(domain, {false, false, false}, storage, storage);
         const ecsim_response::ResponseLayout raw_layout =
             ecsim_response::response_layout(raw, domain, storage, storage);
-        ecsim_response::accumulate_species<ShapeType::Linear>(species, b, domain, 0.3, storage, raw_layout, raw);
+        ecsim_response::accumulate_species<ShapeType::Linear, ShapeType::Linear>(species, b, domain, 0.3, storage,
+                                                                                 raw_layout, raw);
         Array3D<int8_t> occupied(domain.size());
         ecsim_response::mark_occupied_cells(sp, occupied);
         check::require(system.cover_cells(occupied), "first particles rebuild the response pattern");
         system.zero_response();
-        ecsim_response::accumulate_species<ShapeType::Linear>(species, b, domain, 0.3, system.unknown_index,
-                                                              system.response_layout, system.L);
+        ecsim_response::accumulate_species<ShapeType::Linear, ShapeType::Linear>(
+            species, b, domain, 0.3, system.unknown_index, system.response_layout, system.L);
 
         Eigen::MatrixXd expected = Eigen::MatrixXd::Zero(system.unknowns(), system.unknowns());
         // Fixed components (outside the field domain along z) carry no response.
@@ -309,8 +310,8 @@ void predictor_matrix_matches_pruned_sum() {
     ecsim_response::mark_occupied_cells(sp, occupied);
     system.cover_cells(occupied);
     system.zero_response();
-    ecsim_response::accumulate_species<ShapeType::Linear>(species, b, domain, 0.3, system.unknown_index,
-                                                          system.response_layout, system.L);
+    ecsim_response::accumulate_species<ShapeType::Linear, ShapeType::Linear>(
+        species, b, domain, 0.3, system.unknown_index, system.response_layout, system.L);
 
     const Operator sum = system.IM + system.L;
     std::vector<Trip> trips;
@@ -363,15 +364,15 @@ static bool covered_response_matches_full(EcsimFieldSystem& system, const Domain
     ecsim_response::mark_occupied_cells(sp, occupied);
     const bool rebuilt = system.cover_cells(occupied);
     system.zero_response();
-    ecsim_response::accumulate_species<ShapeType::Linear>(species, b, domain, 0.3, system.unknown_index,
-                                                          system.response_layout, system.L);
+    ecsim_response::accumulate_species<ShapeType::Linear, ShapeType::Linear>(
+        species, b, domain, 0.3, system.unknown_index, system.response_layout, system.L);
 
     Operator full =
         ecsim_response::response_pattern(domain, {false, false, false}, system.unknown_index, system.storage_index);
     const ecsim_response::ResponseLayout full_layout =
         ecsim_response::response_layout(full, domain, system.unknown_index, system.storage_index);
-    ecsim_response::accumulate_species<ShapeType::Linear>(species, b, domain, 0.3, system.unknown_index, full_layout,
-                                                          full);
+    ecsim_response::accumulate_species<ShapeType::Linear, ShapeType::Linear>(species, b, domain, 0.3,
+                                                                             system.unknown_index, full_layout, full);
     check::require(system.L.nonZeros() < full.nonZeros(), "the covered pattern is smaller than the full one");
     const double scale = Eigen::MatrixXd(full).norm();
     check::require(scale > 0, "nontrivial response");

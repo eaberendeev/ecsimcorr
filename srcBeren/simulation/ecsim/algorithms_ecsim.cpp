@@ -5,7 +5,7 @@
 
 namespace algorithmsECSIM {
 
-template <ShapeType Staggered>
+template <ShapeType shifted_shape>
 void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fieldEp, const Field3d& fieldB,
                                   const double dt) {
     RECORD_TIMER;
@@ -18,7 +18,7 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
         for (Particle& particle : particles(k)) {
             const Vector3R normalized_coord = domain.to_cell_coordinates(particle.coord);
             const Stencil3D<2> no = make_point_stencil<ShapeType::Linear>(normalized_coord);
-            const Stencil3D<2> sh = as_staggered<Staggered>(
+            const Stencil3D<2> sh = as_staggered<shifted_shape>(
                 make_point_stencil<ShapeType::Linear>(normalized_coord, Vector3R::Constant(0.5)));
             const Vector3R E_p = interpolateE(fieldEp, no, sh);
             const Vector3R B_p = interpolateB(fieldB, no, sh);
@@ -27,7 +27,7 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
     }
 }
 
-template <ShapeType ST, ShapeType Staggered>
+template <ShapeType ST, ShapeType shifted_shape>
 void predict_velocity(ParticlesArray& particles, const Field3d& fieldEp, const Field3d& fieldB, const double dt) {
     RECORD_TIMER;
     if (particles.is_neutral()) {
@@ -35,7 +35,7 @@ void predict_velocity(ParticlesArray& particles, const Field3d& fieldEp, const F
     }
 
     static_assert(ST == ShapeType::Linear, "Predict velocity supports Linear shape only");
-    predict_velocity_impl_linear<Staggered>(particles, fieldEp, fieldB, dt);
+    predict_velocity_impl_linear<shifted_shape>(particles, fieldEp, fieldB, dt);
 }
 
 template void predict_velocity<ShapeType::Linear, ShapeType::Linear>(ParticlesArray& particles, const Field3d& fieldEp,

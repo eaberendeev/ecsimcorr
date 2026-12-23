@@ -19,7 +19,7 @@ void gather_rejects_incompatible_domain_before_particle_loop() {
     Field3d electric(domain.size() + Vector3I::Constant(1), 3), magnetic(domain.size(), 3);
     bool rejected = false;
     try {
-        algorithmsECSIM::predict_velocity<ShapeType::Linear>(species, electric, magnetic, 0.1);
+        algorithmsECSIM::predict_velocity<ShapeType::Linear, ShapeType::Linear>(species, electric, magnetic, 0.1);
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
@@ -89,7 +89,7 @@ void common_deposits_have_explicit_accumulation_contracts() {
     current.setZero();
     const Vector3R expected_current = -0.4 * (v1 + v2);
     for (int repeat = 1; repeat <= 2; ++repeat) {
-        coupling::deposit_point_current(species, current);
+        coupling::deposit_point_current<ShapeType::Linear>(species, current);
         Vector3R integral(0, 0, 0);
         for (int i = 0; i < domain.size().x(); ++i) {
             for (int j = 0; j < domain.size().y(); ++j) {
@@ -418,8 +418,8 @@ void oblique_trajectories_obey_charge_continuity() {
 }
 
 // Predicted current J = q w (v + v x b + b (v . b)) / (1 + b^2), b = dt/2 q/m B,
-// deposited particle by particle on the Linear Yee nodes, half-shifted factors of shape Staggered.
-template <ShapeType Staggered = ShapeType::Linear>
+// deposited particle by particle on the Linear Yee nodes, half-shifted factors of shape shifted_shape.
+template <ShapeType shifted_shape>
 void predicted_current_reference(const ParticlesArray& particles, const Field3d& fieldB, Field3d& fieldJ,
                                  const double dt) {
     const double q_m = particles.charge() / particles.mass();
@@ -430,7 +430,7 @@ void predicted_current_reference(const ParticlesArray& particles, const Field3d&
             const Vector3R cell_coord = domain.to_cell_coordinates(particle.coord);
             const Stencil3D<2> shape = make_point_stencil<ShapeType::Linear>(cell_coord);
             const Stencil3D<2> shape05 =
-                as_staggered<Staggered>(make_point_stencil<ShapeType::Linear>(cell_coord, Vector3R::Constant(0.5)));
+                as_staggered<shifted_shape>(make_point_stencil<ShapeType::Linear>(cell_coord, Vector3R::Constant(0.5)));
             const Vector3R b = 0.5 * dt * q_m * interpolateB(fieldB, shape, shape05);
             const Vector3R v = particle.velocity;
             const Vector3R current = qw / (1.0 + b.squaredNorm()) * (v + v.cross(b) + b * v.dot(b));
@@ -444,7 +444,7 @@ void predicted_current_reference(const ParticlesArray& particles, const Field3d&
     }
 }
 
-template <ShapeType Staggered>
+template <ShapeType shifted_shape>
 void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     Domain domain;
     domain.init(Vector3I(6, 6, 6), Vector3R(0.7, 1.1, 0.9));
@@ -465,8 +465,8 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     j1.setZero();
     jp.setZero();
     const double before = sp.get_kinetic_energy();
-    coupling::deposit_point_current<Staggered>(sp, j0);
-    predicted_current_reference<Staggered>(sp, b, jp, dt);
+    coupling::deposit_point_current<shifted_shape>(sp, j0);
+    predicted_current_reference<shifted_shape>(sp, b, jp, dt);
     // Nonperiodic domain: every stored component is its own unknown.
     std::vector<int> unknowns(3 * domain.total_size());
     std::iota(unknowns.begin(), unknowns.end(), 0);
@@ -474,12 +474,12 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     const ecsim_response::ResponseLayout layout = ecsim_response::response_layout(response, domain, unknowns, unknowns);
     Field3d fused(domain.size(), 3);
     fused.setZero();
-    ecsim_response::accumulate_species<ShapeType::Linear, Staggered>(species, b, domain, dt, unknowns, layout, response,
-                                                                     &fused);
+    ecsim_response::accumulate_species<ShapeType::Linear, shifted_shape>(species, b, domain, dt, unknowns, layout,
+                                                                         response, &fused);
     check::near((fused.data() - jp.data()).norm(), 0, 1e-15 * jp.data().norm(),
                 "predicted current of the response pass equals the reference");
-    algorithmsECSIM::predict_velocity<ShapeType::Linear, Staggered>(sp, e, b, dt);
-    coupling::deposit_point_current<Staggered>(sp, j1);
+    algorithmsECSIM::predict_velocity<ShapeType::Linear, shifted_shape>(sp, e, b, dt);
+    coupling::deposit_point_current<shifted_shape>(sp, j1);
     const Eigen::VectorXd mid = 0.5 * (j0.data() + j1.data());
     const Eigen::VectorXd predicted = jp.data() + (2.0 / dt) * (response * e.data());
     check::near((mid - predicted).norm(), 0, 1e-13,
@@ -489,7 +489,7 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
 
 // The response pass adds the predicted current of all species, batched kernels
 // included (64 and more particles in a cell), equal to the reference.
-template <ShapeType Staggered>
+template <ShapeType shifted_shape>
 void response_pass_predicted_current_matches_reference() {
     Domain domain;
     domain.init(Vector3I(5, 4, 6), Vector3R(0.7, 1.1, 0.9));
@@ -519,15 +519,15 @@ void response_pass_predicted_current_matches_reference() {
     expected.setZero();
     fused.setZero();
     for (const Species::value_type& entry : species) {
-        predicted_current_reference<Staggered>(*entry.second, b, expected, dt);
+        predicted_current_reference<shifted_shape>(*entry.second, b, expected, dt);
     }
 
     std::vector<int> unknowns(3 * domain.total_size());
     std::iota(unknowns.begin(), unknowns.end(), 0);
     Operator response = ecsim_response::response_pattern(domain, {false, false, false}, unknowns, unknowns);
     const ecsim_response::ResponseLayout layout = ecsim_response::response_layout(response, domain, unknowns, unknowns);
-    ecsim_response::accumulate_species<ShapeType::Linear, Staggered>(species, b, domain, dt, unknowns, layout, response,
-                                                                     &fused);
+    ecsim_response::accumulate_species<ShapeType::Linear, shifted_shape>(species, b, domain, dt, unknowns, layout,
+                                                                         response, &fused);
     check::require(expected.data().norm() > 0, "nontrivial predicted current");
     check::near((fused.data() - expected.data()).norm(), 0, 1e-14 * expected.data().norm(),
                 "predicted current of the response pass equals the reference");
