@@ -9,6 +9,7 @@ class Domain {
    public:
     Geometry geom;
     Grid grid;
+    bool image_z = false;   // ECSIM-Corr absorbing Z electrodes with zero exterior gather.
 
     int node_owner(int index, int axis, bool periodic) const {
         return grid.node_owner(index, axis, periodic);

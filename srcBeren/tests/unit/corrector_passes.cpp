@@ -64,13 +64,20 @@ nlohmann::json thermal_species(const std::string& name, double charge, double ma
 
 // |(E^n+E^{n+1})/2 - E'| of each component after the last of STEPS steps.
 Vector3R field_mismatch_after_run(int corrector_passes, bool quadratic_predictor = false,
-                                  const std::string& er0_mode = "") {
+                                  const std::string& er0_mode = "", bool image_z = false) {
     const nlohmann::json particles = {
         {"particles", nlohmann::json::array({thermal_species("Electrons", -1, 1), thermal_species("Ions", 1, 100)})}};
     char program[] = "corrector_passes";
     char* argv[] = {program};
-    std::unique_ptr<Simulation> simulation =
-        build_simulation(settings(corrector_passes, quadratic_predictor, er0_mode), particles, 1, argv);
+    auto config = settings(corrector_passes, quadratic_predictor, er0_mode);
+    if (image_z) {
+        config["ImageZ"] = true;
+        config["ImageZZeroGather"] = true;
+        config["NumCellsZ"] = 4;
+        config["Boundary_conditions"][0] = nlohmann::json::parse(R"({"open":[{"face":"XMIN"},{"face":"XMAX"}]})");
+        config["Boundary_conditions"][1] = nlohmann::json::parse(R"({"open":[{"face":"YMIN"},{"face":"YMAX"}]})");
+    }
+    std::unique_ptr<Simulation> simulation = build_simulation(config, particles, 1, argv);
     SimulationEcsimCorr& corr = dynamic_cast<SimulationEcsimCorr&>(*simulation);
     simulation->init();
     for (int step = 1; step <= STEPS; ++step) {
@@ -198,21 +205,23 @@ void tiled_trial_current_matches_particle_deposit() {
     }
 }
 
-void negative_pass_count_is_rejected() {
+void expect_rejected(const nlohmann::json& config, const std::string& reason) {
     char program[] = "corrector_passes";
     char* argv[] = {program};
     std::unique_ptr<Simulation> simulation =
-        build_simulation(settings(-1), {{"particles", nlohmann::json::array()}}, 1, argv);
+        build_simulation(config, {{"particles", nlohmann::json::array()}}, 1, argv);
     bool rejected = false;
     try {
         simulation->init();
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
-    check::require(rejected, "CorrectorPasses = -1 must be rejected");
+    check::require(rejected, reason);
 }
 
 void scenarios() {
+    check::scenario("ImageZ keeps continuity and prescribed fields through a corrector pass",
+                    [] { field_mismatch_after_run(1, true, "solv", true); });
     check::scenario("ECSIM-Corr: corrector passes shrink the predicted-field mismatch", passes_shrink_field_mismatch);
     check::scenario("ECSIM-Corr: the quadratic point predictor shrinks the predicted-field mismatch",
                     quadratic_predictor_shrinks_field_mismatch);
@@ -220,7 +229,18 @@ void scenarios() {
                     quadratic_predictor_at_walls);
     check::scenario("ECSIM-Corr: the tiled trial current equals a particle-by-particle deposit",
                     tiled_trial_current_matches_particle_deposit);
-    check::scenario("ECSIM-Corr: a negative corrector pass count is rejected", negative_pass_count_is_rejected);
+    check::scenario("ECSIM-Corr: a negative corrector pass count is rejected",
+                    [] { expect_rejected(settings(-1), "CorrectorPasses = -1 must be rejected"); });
+    check::scenario("ImageZ requires matching flags and absorbing end faces", [] {
+        auto config = settings(0);
+        config["NumCellsZ"] = 4;
+        config["ImageZ"] = true;
+        config["Boundary_conditions"] = nlohmann::json::parse(R"([{"open":[{"face":"ZMIN"},{"face":"ZMAX"}]}])");
+        expect_rejected(config, "mirror gather is unsupported");
+        config["ImageZZeroGather"] = true;
+        config["Boundary_conditions"][0]["open"].erase(1);
+        expect_rejected(config, "missing upper electrode");
+    });
 }
 }   // namespace
 
