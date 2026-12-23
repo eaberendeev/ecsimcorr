@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+CLANG_FORMAT_VERSION = "21.1.8"
 
 
 def hook_paths(event):
@@ -54,8 +55,10 @@ def main():
     if not files:
         return
     tool = shutil.which("clang-format-21") or shutil.which("clang-format")
-    if not tool or not re.search(r"version 21\.", subprocess.check_output([tool, "--version"], text=True)):
-        raise SystemExit("Install clang-format 21 to format project C++ files")
+    version = subprocess.check_output([tool, "--version"], text=True).strip() if tool else ""
+    if not re.search(r"\bversion " + re.escape(CLANG_FORMAT_VERSION) + r"(?:\s|$)", version):
+        raise SystemExit(f"Install clang-format {CLANG_FORMAT_VERSION} for project C++ files "
+                         f"(found {version or 'no clang-format'})")
     flags = ["--dry-run", "--Werror"] if args.check else ["-i"]
     sys.exit(subprocess.call([tool, *flags, *sorted(files)]))
 

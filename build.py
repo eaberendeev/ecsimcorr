@@ -175,7 +175,8 @@ def main():
             shutil.rmtree(workdir)
         else:
             print(
-                f"Directory {workdir} already exists. Choose a new name. --rerun deletes its contents.",
+                f"Directory {workdir} already exists. Choose a new name or run with --rerun "
+                "to delete the directory and all its contents.",
                 file=sys.stderr,
             )
             sys.exit(1)

@@ -48,12 +48,16 @@ Leave legacy string paths, pointer parameters and single-record reads alone in u
 
 From the repository root run `python3 scripts/format.py PATH` then
 `python3 scripts/format.py --check --base "$(git merge-base master HEAD)"`.
-Install clang-format 21 for C++ edits. With no paths the script selects tracked
+Install clang-format 21.1.8 for C++ edits. The script looks for `clang-format-21`
+first, then `clang-format`, and checks the exact version before formatting.
+`./clang-format.sh` forwards all arguments to the same script.
+With no paths the script selects tracked
 differences from the base plus untracked project C++ files. It excludes vendor code.
 It formats whole files, so inspect the diff for unrelated edits beforehand.
 
-Claude Code, Codex and Antigravity pass edit events to the same script. OpenCode
-passes the edited path. Hooks require project trust and may miss shell edits.
+Claude Code, Codex and Antigravity pass edit events to the same script. [opencode.json](../opencode.json)
+disables OpenCode's built-in C++ formatter and passes the edited path to
+the project script so the same version check applies. Hooks require project trust and may miss shell edits.
 Use the command above before review. No global installation of hooks is required.
 
 Run `python3 tests/check_architecture.py --source-dir srcBeren`. Keep -Wall and
