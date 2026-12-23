@@ -18,7 +18,16 @@ Recovery*
 .vscode
 
 # Local design notes, not tracked with the sources
-/AGENTS.md
 /ARCHITECTURE.md
 /REVIEW.md
 /docs/architecture/module-boundaries.md
+/.work/
+/docs/reviews/
+!/docs/
+/docs/STATUS_*.md
+/docs/*-todo.md
+/docs/ecsim-cuda-*.md
+/docs/hybrid-branch/
+/docs/research/
+/docs/methods/ecsim-cuda.md
+/docs/methods/ecsim-corr-compatible-force.md

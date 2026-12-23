@@ -4,7 +4,11 @@
 splitting of Xiao, Qin, Liu, He, Zhang and Sun, *Physics of Plasmas* **22**,
 112504 (2015), [DOI](https://doi.org/10.1063/1.4935904),
 [author manuscript](https://arxiv.org/abs/1510.06972).
-The local library contains the published paper as `sympl_PIC.Id_10093.pdf`.
+In [arXiv v2, p. 9](https://arxiv.org/pdf/1510.06972v2#page=9), Eqs. (50)–(53)
+give the x flow implemented with cyclic permutations in
+`srcBeren/simulation/symplectic/whitney_pic.cpp` (`symplectic::kinetic_flow`).
+Eq. (55) maps to `SimulationSymplectic::make_step` in simulation_symplectic.cpp.
+The forward and reverse kinetic sweeps surround the B/2, E, B/2 sequence.
 The implementation uses the **lowest-order cubical Whitney forms** described
 in the appendix; it does not implement the paper's higher-order spatial shapes.
 
@@ -220,20 +224,8 @@ energy envelope over 20,000 steps; factory selection, neutral drift, complete
 step continuity/Gauss preservation, particle rebinning, invalid configurations,
 actual energy output, repeated finalize and continuation through disk recovery.
 
-A small runnable electron–positron experiment (creates a **new** directory):
-
-```bash
-python3 examples/symplectic_config.py /tmp/beren-symplectic-example --steps 200
-cd /tmp/beren-symplectic-example
-OMP_NUM_THREADS=2 /tmp/beren-symplectic/beren3d
-```
-
-This experiment exercises the production executable and outputs, but does not
-replace the quantitative assertions. Landau damping and Bernstein dispersion
-from the paper remain larger physical validations; they are not claimed here.
-The old history (`7efb974`, `4de0c69`) was inspected but not restored: its last
-version injects a hardcoded test particle, prints debug arrays and exits after
-two steps. The new implementation directly follows the exact flows above.
+For a short run use the example in AGENTS.md with `-scheme symplectic`.
+For quantitative wave validation see [the wave cases](../../tests/integration/wave_cases/README.md).
 
 ### Verification on 2026-10-28
 
@@ -274,6 +266,7 @@ and coarse stage profiling to `step_profile.json`. Run from a directory with
 the experiment's two JSON files, for example:
 
 ```bash
+cmake -S /path/to/checkout/srcBeren -B /tmp/beren-symplectic-opt -DBUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DUSE_TIMERS=ON
 cmake --build /tmp/beren-symplectic-opt --target step_timing -j 4
 OMP_NUM_THREADS=4 /tmp/beren-symplectic-opt/tests/step_timing/step_timing 2 10
 ```
