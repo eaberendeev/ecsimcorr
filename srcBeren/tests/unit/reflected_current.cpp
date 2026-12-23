@@ -10,8 +10,10 @@
 #include "config/boundary_config.h"
 #include "coupling/current.h"
 #include "coupling/density.h"
+#include "coupling/image_z.h"
 #include "coupling/moments.h"
 #include "simulation/boundary_conditions.h"
+#include "simulation/ecsim/response/response_kernels.h"
 #include "simulation/ecsim_corr/algorithms_ecsim_corr.h"
 #include "test_support.h"
 
@@ -575,10 +577,88 @@ void compatible_force_matches_short_path_current(const std::string& boundary) {
                     boundary + " walls: particle work equals grid work of the short-path current");
     }
 }
+
+// At 0.2 cells from either wall, Jp uses the full normal weight.
+// With zero exterior gather the Ez factor is only 0.5+0.2.
+void image_response(bool upper, bool batch) {
+    Domain domain;
+    domain.init(Vector3I(6, 6, 6), Vector3R(1, 1, 1));
+    domain.image_z = true;
+    const Particle particle(Vector3R(3, 3, upper ? 5.8 : 0.2), Vector3R(0, 0, 0.3));
+    const Field3d magnetic = Field3d::Zero(domain.size(), 3);
+    Block block;
+    block.setZero();
+    ecsim_response::PredictedCurrent current;
+    current.zero();
+    if (batch) {
+        const Particle pair[2] = {particle, particle};
+        ecsim_response::update_Lmat2<2>(VectorView<const Particle>(pair, 2), domain, 1, 2, 0.5, magnetic, 1, block,
+                                        &current);
+    } else {
+        ecsim_response::update_Lmat2(particle, domain, 1, 2, 1, magnetic, 1, block, &current);
+    }
+    for (int k = 0; k < 3; ++k) {
+        check::near(current(1, 1, k, 2), k == 1 ? 0.3 : 0., 1e-14, "folded Jp");
+        for (int l = 0; l < 3; ++l) {
+            check::near(block(BlockDims::indZ(0, 0, k), BlockDims::indZ(0, 0, l), 8),
+                        k == 1 && l == 1 ? 0.125 * 0.7 : 0., 1e-14, "folded Lzz");
+        }
+    }
+}
+
+// Independent two-particle construction in a larger box, with the electrode
+// four cells from the padding. Compare every free edge for oblique motion.
+void image_pair(bool upper, bool impact) {
+    Domain domain, padded;
+    domain.init(Vector3I(6, 6, 6), Vector3R(1, 1, 1));
+    padded.init(Vector3I(6, 6, 14), Vector3R(1, 1, 1));
+    domain.image_z = true;
+    const double sign = upper ? -1 : 1;
+    const double wall = upper ? 6 : 0;
+    const Vector3R start(3.1, 2.7, wall + sign * 0.2);
+    const Vector3R v(0.18, -0.23, sign * (impact ? -0.3 : 0.1));
+    ParticlesArray real(check::species("Ions", 1, 1, 1, 1), domain);
+    real.add_particle(Particle(start, v));
+    PathPolicy policy;
+    policy.enable(upper ? Face::ZMAX : Face::ZMIN);
+    Field3d current = Field3d::Zero(domain.size(), 3);
+    coupling::drift_and_deposit_current<ShapeType::Quadratic>(real, 1, current, policy);
+    fold_image_z(current, domain);
+    Field3d expected = Field3d::Zero(padded.size(), 3);
+    for (double parity : {1., -1.}) {
+        ParticlesArray sp(check::species("test", parity, 1, 1, 1), padded);
+        const Vector3R p(start.x(), start.y(), 4 + wall + parity * sign * 0.2);
+        const Vector3R u(v.x(), v.y(), parity * v.z());
+        sp.add_particle(Particle(p, (impact ? 2. / 3 : 1.) * u));
+        Field3d tmp = Field3d::Zero(padded.size(), 3);
+        coupling::drift_and_deposit_current_reference<ShapeType::Quadratic>(sp, 1, tmp, PathPolicy::none());
+        expected += tmp;
+    }
+    const int g = GHOST_CELLS;
+    for (int i = g; i <= g + 6; ++i) {
+        for (int j = g; j <= g + 6; ++j) {
+            for (int d = 0; d < 3; ++d) {
+                for (int k = g; k <= g + 6 - (d == 2); ++k) {
+                    check::near(current(i, j, k, d), expected(i, j, k + 4, d), 2e-14, "explicit image pair");
+                }
+            }
+        }
+    }
+}
 }   // namespace
 
 int main() {
     return check::run([] {
+        for (bool upper : {false, true}) {
+            for (bool batch : {false, true}) {
+                image_response(upper, batch);
+            }
+        }
+        for (bool upper : {false, true}) {
+            for (bool impact : {false, true}) {
+                image_pair(upper, impact);
+            }
+        }
         check::scenario("A periodic corner preserves nodal continuity and integrated current",
                         periodic_corner_keeps_full_current);
         check::scenario("Reflection and periodic wrap in one substep leave the particle in the box",

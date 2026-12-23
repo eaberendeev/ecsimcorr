@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "coupling/density.h"
+#include "coupling/image_z.h"
 #include "runtime/profiler.h"
 #include "utils/sparse.h"
 #include "utils/thread_partitioned_matrix.h"
@@ -25,6 +26,9 @@ Field3d measure_density(const ParticlesArray& species, const Domain& domain, con
     RECORD_TIMER;
     Field3d density(domain.size(), 1);
     deposit_density(species, shape, density);
+    if (!species.is_neutral()) {
+        fold_image_z(density, domain);
+    }
     boundaries.apply_to_fields(density, FieldType::DENSITY, domain);
     return density;
 }
@@ -61,6 +65,9 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
     } else {
         throw std::invalid_argument("Density measurement supports Linear and Quadratic shapes");
     }
+    if (!species.is_neutral()) {
+        fold_image_z(density, domain);
+    }
     boundaries.apply_to_fields(density, FieldType::DENSITY, domain);
     return density;
 }
@@ -78,6 +85,7 @@ Field3d measure_charge_density(const Species& species, const Domain& domain, con
         charge += density;
     }
     // The density conditions are linear: one application to the sum serves every species.
+    fold_image_z(charge, domain);
     boundaries.apply_to_fields(charge, FieldType::DENSITY, domain);
     return charge;
 }

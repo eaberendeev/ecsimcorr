@@ -11,7 +11,7 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
     const Vector3I no_origin = checked_floor_index(coordLoc);
     const Vector3I sh_origin = linear_half_shifted_origin(coordLoc, no_origin);
     const Stencil3D<2> no = make_linear_stencil_at(coordLoc, no_origin);
-    const Stencil3D<2> sh = make_linear_stencil_at(coordLoc, sh_origin, Vector3R::Constant(0.5));
+    Stencil3D<2> sh = make_linear_stencil_at(coordLoc, sh_origin, Vector3R::Constant(0.5));
     // Raw field/block storage is entered only after logical support selection.
     const Vector3I cell = to_storage_index(no.origin);
     const Vector3I cell05 = to_storage_index(sh.origin);
@@ -37,6 +37,16 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
                 B.z() += (wz * fieldB(indx05, indy05, indz, 2));
             }
         }
+    }
+    // Fold Jp and the deposit side of L. With zero exterior gather only
+    // the original interior fraction multiplies the Ez column of L.
+    double normal_gather = 1.0;
+    // Tangential linear support ends on the prescribed wall itself.
+    if (domain.image_z && (sh.origin.z() < 0 || sh.origin.z() == domain.num_cells().z() - 1)) {
+        const int inner = sh.origin.z() < 0 ? 1 : 0;
+        normal_gather = sh(inner, Axis::Z);
+        sh(inner, Axis::Z) = 1;
+        sh(1 - inner, Axis::Z) = 0;
     }
     const double q_m = charge / mass;
     const Vector3R b = 0.5 * dt * q_m * B;
@@ -65,6 +75,12 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
             matB[i][j] *= betaL;
+        }
+    }
+
+    if (domain.image_z) {
+        for (int c = 0; c < 3; ++c) {
+            matB[c][2] *= normal_gather;
         }
     }
 
@@ -243,6 +259,15 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
                 predicted(i, c) = betaI * (tmp[c][0] * v.x() + tmp[c][1] * v.y() + tmp[c][2] * v.z());
             }
         }
+    }
+
+    if (domain.image_z && (sh_origin.z() < 0 || sh_origin.z() == domain.num_cells().z() - 1)) {
+        const int inner = sh_origin.z() < 0 ? 1 : 0;
+        for (int c = 0; c < 3; ++c) {
+            matB(c, 2).array() *= sz05.col(inner).array();
+        }
+        sz05.col(inner).setOnes();
+        sz05.col(1 - inner).setZero();
     }
 
     Eigen::Vector<Eigen::Matrix<double, size, 3>, SMAX * SMAX * SMAX> sAll;
