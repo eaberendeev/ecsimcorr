@@ -20,12 +20,21 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
     // r = A*x;
     Mpi::SmartPtrMpi<base_t> r(n);
+
+    std::cout << "input x norm: " << blas::squaredNorm(x) << std::endl;
+
     spmv(A, x, r);
+
+    std::cout << "input r norm: " << blas::squaredNorm(r) << std::endl;
+
     // r = rhs - r;
 
     if (Mpi::proc_rank() == 0) {
         blas::axpby(base_t{1}, rhs, base_t{-1}, r);
     }
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    std::cout << "mod r norm: " << blas::squaredNorm(r) << std::endl;
 
     VectorType r0(n);
     blas::copy(r, r0);
@@ -62,6 +71,8 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
         timer::FlatTimer loopTimer("single iteration", i);
 
+        std::cin.get();
+
         double rho_old = rho;
         rho = blas::dot(r0, r);
         if (abs(rho) < eps2 * r0_sqnorm) {
@@ -75,6 +86,8 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
                     r = rhs[i] - r[i];
                 }
             }
+            MPI_Barrier(MPI_COMM_WORLD);
+
             blas::copy(r, r0);
             rho = r0_sqnorm = blas::squaredNorm(r);
             rho_old = 1.0;
@@ -84,6 +97,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             if (Mpi::proc_rank() == 0) {
                 blas::fill(v, base_t{0});
             }
+            MPI_Barrier(MPI_COMM_WORLD);
         }
         if (!std::isfinite(rho) || rho == 0.0 || rho_old == 0.0 || w == 0.0) {
             break;
@@ -160,6 +174,8 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             }
         }
 
+        MPI_Barrier(MPI_COMM_WORLD);
+
         timerOmp3.finish();
         rSquared = blas::squaredNorm(r);
         ++i;
@@ -171,6 +187,8 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     for (int i = 0; i < n; ++i) {
         r[i] = rhs[i] - r[i];
     }
+    MPI_Barrier(MPI_COMM_WORLD);
+
     rSquared = blas::squaredNorm(r);
     tol_error = sqrt(rSquared / rhs_sqnorm);
     divergenceNorm = sqrt(rSquared);
@@ -212,9 +230,16 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
     size_t used = 0;
     double previous = std::numeric_limits<double>::infinity();
     while (true) {
+        std::cout << "Global iter " << used << std::endl;
         timer::commonTimer timerLoop("refinement iteration");
         spmv(full, x, residual);
-        blas::axpby(1.0, rhs, -1.0, residual);
+        if (Mpi::proc_rank() == 0) {
+            blas::axpby(1.0, rhs, -1.0, residual);
+        }
+        MPI_Barrier(MPI_COMM_WORLD);
+
+        std::cout << "P2" << std::endl;
+
         const double norm = std::sqrt(blas::squaredNorm(residual));
         if (norm <= target) {
             iters = used;
@@ -227,11 +252,14 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
             break;
         }
         previous = norm;
-// A unit right-hand side keeps the float dot products in range as the residual shrinks.
+        // A unit right-hand side keeps the float dot products in range as the residual shrinks.
+        if (Mpi::proc_rank() == 0) {
 #pragma omp parallel for
-        for (int i = 0; i < n; ++i) {
-            residual[i] /= norm;
+            for (int i = 0; i < n; ++i) {
+                residual[i] /= norm;
+            }
         }
+        MPI_Barrier(MPI_COMM_WORLD);
         blas::copy(residual, correction_rhs);
         correction.setZero();
         size_t correction_iters = float_budget - used;

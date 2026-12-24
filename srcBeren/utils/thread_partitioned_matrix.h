@@ -448,6 +448,7 @@ struct ThreadPartitionedSparseMatrixView {
                 res[i] = static_cast<TRes>(sum);
             }
         }
+
         MPI_Barrier(MPI_COMM_WORLD);
     }
 
