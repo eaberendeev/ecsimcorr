@@ -129,7 +129,11 @@ void BoundaryConditionHandler::apply_to_particles(
     // добавить новые частицы текущего сорта (отражённые и замкнутые по периодике)
     for (int t = 0; t < nthreads; ++t) {
         for (const Particle& p : local_emitters[t].current_species_particles()) {
-            particles.add_particle(p);
+            const Vector3I coord = domain.storage_cell_index(p.coord);
+            /// TODO: some particles are lost here
+            if (particles.contains(coord.x(), coord.y(), coord.z())) {
+                particles.add_particle(p);
+            }
         }
         // слияние поточной диагностики в общую
         particles.step_state.merge_from(local_diag[t]);

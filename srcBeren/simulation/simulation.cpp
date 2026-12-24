@@ -143,7 +143,9 @@ void Simulation::calculate() {
              (periodicProfile ? !in_profiling_window(timestep + 1)
                               : timestep == timerEndStep || (timeredSimSteps > 0 && timestep % timeredSimSteps == 0)));
         if (groupEnds) {
-            std::ofstream tree("profile_tree_" + std::to_string(timestep) + ".txt");
+            int myproc;
+            MPI_Comm_rank(MPI_COMM_WORLD, &myproc);
+            std::ofstream tree("profile_tree_" + std::to_string(timestep) + "_proc_" + std::to_string(myproc) + ".txt");
             timer::printTreeProfile(tree);
             treeCollecting = false;
         }
@@ -246,10 +248,10 @@ std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config
 
     if (scheme_name == "ecsim") {
         simulation = std::make_unique<SimulationEcsim>(system_config, particles_config, argc, argv);
-    // } else if (scheme_name == "ecsim_corr") {
-    //     simulation = std::make_unique<SimulationEcsimCorr>(system_config, particles_config, argc, argv);
-    // } else if (scheme_name == "symplectic") {
-    //     simulation = std::make_unique<SimulationSymplectic>(system_config, particles_config, argc, argv);
+        // } else if (scheme_name == "ecsim_corr") {
+        //     simulation = std::make_unique<SimulationEcsimCorr>(system_config, particles_config, argc, argv);
+        // } else if (scheme_name == "symplectic") {
+        //     simulation = std::make_unique<SimulationSymplectic>(system_config, particles_config, argc, argv);
     } else {
         std::cout << "Scheme " << scheme_name << " is not supported\n";
         exit(-1);
