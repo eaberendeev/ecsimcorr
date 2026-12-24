@@ -2,12 +2,22 @@
 // Email: evgeny.berendeev@gmail.com
 // Copyright: (C) 2023, for licensing details see the LICENSE file
 
+#include <mpi.h>
+
 #include <fstream>
 
 #include "simulation/simulation.h"
 
 // Main function simply hands off control to the Simulation class
 int main(int argc, char** argv) {
+    int mpi_thread_support;
+    MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &mpi_thread_support);
+
+    if (mpi_thread_support != MPI_THREAD_MULTIPLE) {
+        std::cout << "MPI did not provided enough thread support." << std::endl;
+        return 1;
+    }
+
     std::ifstream system_config_file("system_config.json");
     std::ifstream particles_config_file("particles_config.json");
 
@@ -27,5 +37,6 @@ int main(int argc, char** argv) {
     simulation->calculate();
     simulation->finalize();
 
+    MPI_Finalize();
     return 0;
 }

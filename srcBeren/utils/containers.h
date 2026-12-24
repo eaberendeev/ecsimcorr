@@ -2,9 +2,11 @@
 #define CONTAINERS_H_
 #include <assert.h>
 #include <math.h>
+#include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <cassert>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -142,6 +144,147 @@ class Array3D {
     }
 
    private:
+    std::vector<T> data_;
+    Vector3I size_;
+
+    bool checkIndex(int i, int j, int k) const {
+        assert(i >= 0 && i < size_[0]);
+        assert(j >= 0 && j < size_[1]);
+        assert(k >= 0 && k < size_[2]);
+        return true;
+    }
+};
+
+template <typename T>
+class Array3DMpi {
+   public:
+    Array3DMpi() : size_() {
+    }
+
+    Array3DMpi(int n1, int n2, int n3) {
+        resize(n1, n2, n3);
+    }
+
+    explicit Array3DMpi(const Vector3I& nn) {
+        resize(nn);
+    }
+
+    Array3DMpi(const Array3DMpi&) = default;
+
+    Array3DMpi(Array3DMpi&& other) noexcept : data_(std::move(other.data_)), size_(other.size_) {
+        other.size_ = {};
+    }
+
+    Array3DMpi& operator=(const Array3DMpi& other) {
+        RECORD_TIMER;
+
+        if (this == &other) {
+            return *this;
+        }
+        if (size_ != other.size_) {
+            fatalDimensionMismatch("Array3DMpi copy assignment");
+        }
+        data_ = other.data_;
+        return *this;
+    }
+
+    Array3DMpi& operator=(Array3DMpi&& other) {
+        RECORD_TIMER;
+        if (this == &other) {
+            return *this;
+        }
+        if (size_ != other.size_) {
+            fatalDimensionMismatch("Array3D move assignment");
+        }
+        data_ = std::move(other.data_);
+        size_ = other.size_;
+        other.size_ = {};
+        return *this;
+    }
+
+    void resize(int n1, int n2, int n3) {
+        size_ = Vector3I(n1, n2, n3);
+        const int64_t cells = size_.prod();
+        int proc;
+        int num_procs;
+        MPI_Comm_rank(MPI_COMM_WORLD, &proc);
+        MPI_Comm_size(MPI_COMM_WORLD, &num_procs);
+        start_cell_ = cells * proc / num_procs;
+        end_cell_ = cells * (proc + 1) / num_procs;
+
+        data_.resize(end_cell_ - start_cell_);
+    }
+
+    void resize(const Vector3I& nn) {
+        data_.resize(nn.prod());
+        size_ = nn;
+
+        const int64_t cells = nn.prod();
+        int proc;
+        int num_procs;
+        MPI_Comm_rank(MPI_COMM_WORLD, &proc);
+        MPI_Comm_size(MPI_COMM_WORLD, &num_procs);
+        start_cell_ = cells * proc / num_procs;
+        end_cell_ = cells * (proc + 1) / num_procs;
+
+        data_.resize(end_cell_ - start_cell_);
+    }
+
+    void setZero() {
+        std::fill(data_.begin(), data_.end(), T(0));
+    }
+
+    T& operator()(int i, int j, int k) {
+        const int index =
+            static_cast<std::size_t>(i) * size_[1] * size_[2] + static_cast<std::size_t>(j) * size_[2] + k;
+        return this->operator()(index);
+    }
+
+    const T& operator()(int i, int j, int k) const {
+        const int index =
+            static_cast<std::size_t>(i) * size_[1] * size_[2] + static_cast<std::size_t>(j) * size_[2] + k;
+        return this->operator()(index);
+    }
+
+    T& operator()(int i) {
+        assert(start_cell_ <= i && i < end_cell_);
+        return data_[i];
+    }
+
+    const T& operator()(int i) const {
+        assert(start_cell_ <= i && i < end_cell_);
+        return data_[i];
+    }
+
+    std::vector<T>& data() {
+        return data_;
+    }
+
+    const std::vector<T>& data() const {
+        return data_;
+    }
+
+    Vector3I size() const {
+        return size_;
+    }
+
+    int capacity() const {
+        return size_.prod();
+    }
+
+    bool contains(int i, int j, int k) const {
+        const int index =
+            static_cast<std::size_t>(i) * size_[1] * size_[2] + static_cast<std::size_t>(j) * size_[2] + k;
+        return contains(index);
+    }
+
+    bool contains(int index) const {
+        return start_cell_ <= index && index < end_cell_;
+    }
+
+   private:
+    int start_cell_;
+    int end_cell_;
     std::vector<T> data_;
     Vector3I size_;
 
@@ -686,6 +829,11 @@ static inline double dot_product_sum(const Field3d& f, const Field3d& g, const I
     }
 
     return res;
+}
+
+inline void allreduce_fields(Field3d fields) {
+    RECORD_TIMER;
+    MPI_Allreduce(MPI_IN_PLACE, fields.data().data(), fields.size(), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
 }
 
 #endif

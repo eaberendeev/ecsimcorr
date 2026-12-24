@@ -43,8 +43,10 @@ void BoundaryConditionHandler::apply_to_particles(
     const Domain& domain, ParticleBoundaryEvents* captured) {
     RECORD_TIMER;
 
-    Array3D<std::vector<Particle>>& data = particles.cells();
-    int nx = data.size().x(), ny = data.size().y(), nz = data.size().z();
+    Array3DMpi<std::vector<Particle>>& data = particles.cells();
+    const int nx = data.size().x();
+    const int ny = data.size().y();
+    const int nz = data.size().z();
 
     // Двухфазный подход без #pragma omp critical:
     // 1) параллельная фаза — условия классифицируют частицы и пишут только в
@@ -105,14 +107,16 @@ void BoundaryConditionHandler::apply_to_particles(
         for (int ix = 0; ix < nx; ++ix) {
             for (int iy = 0; iy < ny; ++iy) {
                 for (int iz = 0; iz < nz; ++iz) {
-                    std::vector<Particle>& cell = data(ix, iy, iz);
+                    if (data.contains(ix, iy, iz)) {
+                        std::vector<Particle>& cell = data(ix, iy, iz);
 
-                    // Walk backwards: a swapped survivor was already processed.
-                    // Its saved event need not move with the particle's storage address.
-                    for (int i = std::ssize(cell) - 1; i >= 0; --i) {
-                        if (classifyAndRecord(cell[i], ix, iy, iz)) {
-                            std::swap(cell[i], cell.back());
-                            cell.pop_back();
+                        // Walk backwards: a swapped survivor was already processed.
+                        // Its saved event need not move with the particle's storage address.
+                        for (int i = std::ssize(cell) - 1; i >= 0; --i) {
+                            if (classifyAndRecord(cell[i], ix, iy, iz)) {
+                                std::swap(cell[i], cell.back());
+                                cell.pop_back();
+                            }
                         }
                     }
                 }

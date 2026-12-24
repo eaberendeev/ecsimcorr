@@ -146,7 +146,7 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     const Domain& domain = sp.get_domain();
     require_gather_grid(fieldE, domain.grid);
     require_gather_grid(fieldB, domain.grid);
-    const Array3D<std::vector<Particle>>& particlesData = sp.cells();
+    const Array3DMpi<std::vector<Particle>>& particlesData = sp.cells();
     const CellTiles tiles(particlesData.size(), domain.num_cells(), 3, omp_get_max_threads());
 
     auto deposit_cell = [&](const Vector3I& cell) {

@@ -18,6 +18,11 @@ if(NOT USE_TIMERS AND MEMORY_TIMERS_LEVEL GREATER 0)
 endif()
 
 find_package(OpenMP REQUIRED)
+find_package(MPI REQUIRED)
+# add_definitions(-DOMPI_SKIP_MPICXX)
+
+link_libraries(MPI::MPI_CXX)
+
 
 # These settings apply to every project target, including new tests and tools.
 set(CMAKE_CXX_STANDARD 20)

@@ -19,7 +19,7 @@ class ParticlesArray {
     const SpeciesParameters parameters_;
     // One shared simulation domain; its address and grid layout outlive this species.
     const Domain& domain_;
-    Array3D<std::vector<Particle>> cells_;
+    Array3DMpi<std::vector<Particle>> cells_;
 
    public:
     ParticlesArray(const nlohmann::json& config, const Domain& domain);
@@ -51,6 +51,14 @@ class ParticlesArray {
         return charge() == 0 || name() == "Neutrals";
     }
 
+    bool contains(int i, int j, int k) const {
+        return cells_.contains(i, j, k);
+    }
+
+    bool contains(int ix) const {
+        return cells_.contains(ix);
+    }
+
     const SpeciesParameters& parameters() const noexcept {
         return parameters_;
     }
@@ -67,11 +75,11 @@ class ParticlesArray {
         return parameters_.particles_per_cell;
     }
 
-    Array3D<std::vector<Particle>>& cells() {
+    Array3DMpi<std::vector<Particle>>& cells() {
         return cells_;
     }
 
-    const Array3D<std::vector<Particle>>& cells() const {
+    const Array3DMpi<std::vector<Particle>>& cells() const {
         return cells_;
     }
 

@@ -27,6 +27,7 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
     const int nthr = useThreads ? omp_get_max_threads() : 1;
     std::vector<double> energyArray(nthr, 0.0);
     int accepted_count = 0;
+
 #pragma omp parallel if (useThreads) num_threads(nthr) reduction(+ : accepted_count)
     {
         timer::FlatTimer timer("OMP section");
@@ -53,13 +54,15 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
                 ++accepted_count;
                 threadLocalEnergy += dist.get_energy(particle.velocity);
 
-                if (useThreads) {
-                    const int cell = species.get_domain().sind(cell_id.x(), cell_id.y(), cell_id.z());
-                    locks.lock(cell);
-                    species(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
-                    locks.unlock(cell);
-                } else {
-                    species.add_particle(particle);
+                if (species.contains(cell_id.x(), cell_id.y(), cell_id.z())) {
+                    if (useThreads) {
+                        const int cell = species.get_domain().sind(cell_id.x(), cell_id.y(), cell_id.z());
+                        locks.lock(cell);
+                        species(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
+                        locks.unlock(cell);
+                    } else {
+                        species.add_particle(particle);
+                    }
                 }
             }
         }
