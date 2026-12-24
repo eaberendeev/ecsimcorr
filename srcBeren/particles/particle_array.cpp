@@ -151,7 +151,7 @@ void ParticlesArray::update_cells(const Domain& domain) {
         MPI_Bcast(&count, 1, MPI_INT, i, MPI_COMM_WORLD);
         std::vector<Particle> buf(count);
         Particle* src_dst = i == myproc ? moved_particles.data() : buf.data();
-        MPI_Bcast(src_dst, sizeof(Particle) / sizeof(double), MPI_DOUBLE, i, MPI_COMM_WORLD);
+        MPI_Bcast(src_dst, count * sizeof(Particle) / sizeof(double), MPI_DOUBLE, i, MPI_COMM_WORLD);
         for (const Particle& particle : buf) {
             const Vector3I pos = domain_.storage_cell_index(particle.coord);
             if (contains(pos.x(), pos.y(), pos.z())) {

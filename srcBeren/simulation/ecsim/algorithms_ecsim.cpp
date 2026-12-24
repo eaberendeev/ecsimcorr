@@ -14,13 +14,16 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
     require_gather_grid(fieldB, domain.grid);
 #pragma omp parallel for schedule(dynamic, 32)
     for (auto k = 0; k < particles.size(); ++k) {
-        for (Particle& particle : particles(k)) {
-            const Vector3R normalized_coord = domain.to_cell_coordinates(particle.coord);
-            const Stencil3D<2> no = make_point_stencil<ShapeType::Linear>(normalized_coord);
-            const Stencil3D<2> sh = make_point_stencil<ShapeType::Linear>(normalized_coord, Vector3R::Constant(0.5));
-            const Vector3R E_p = interpolateE(fieldEp, no, sh);
-            const Vector3R B_p = interpolateB(fieldB, no, sh);
-            borisPusher::update_vEB(particle, qm, E_p, B_p, dt);
+        if (particles.contains(k)) {
+            for (Particle& particle : particles(k)) {
+                const Vector3R normalized_coord = domain.to_cell_coordinates(particle.coord);
+                const Stencil3D<2> no = make_point_stencil<ShapeType::Linear>(normalized_coord);
+                const Stencil3D<2> sh =
+                    make_point_stencil<ShapeType::Linear>(normalized_coord, Vector3R::Constant(0.5));
+                const Vector3R E_p = interpolateE(fieldEp, no, sh);
+                const Vector3R B_p = interpolateB(fieldB, no, sh);
+                borisPusher::update_vEB(particle, qm, E_p, B_p, dt);
+            }
         }
     }
 }

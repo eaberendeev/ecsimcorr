@@ -483,6 +483,9 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
     PredictedCurrent cellCurrent;
     bool isEmpty = true;
     for (const ParticlesArray* species : charged) {
+        if (!species->contains(i, j, k)) {
+            continue;
+        }
         const std::vector<Particle>& currVec = (*species)(i, j, k);
         if (currVec.empty()) {
             continue;
@@ -553,6 +556,9 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
             }
         }
     }
+
+    /// TODO: is this correct?
+    MPI_Allreduce(MPI_IN_PLACE, response.valuePtr(), response.nonZeros(), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
 }
 
 template void accumulate_species<ShapeType::Linear>(const Species&, const Field3d&, const Domain&, double,
