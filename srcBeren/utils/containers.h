@@ -216,18 +216,7 @@ class Array3DMpi {
     }
 
     void resize(const Vector3I& nn) {
-        data_.resize(nn.prod());
-        size_ = nn;
-
-        const int64_t cells = nn.prod();
-        int proc;
-        int num_procs;
-        MPI_Comm_rank(MPI_COMM_WORLD, &proc);
-        MPI_Comm_size(MPI_COMM_WORLD, &num_procs);
-        start_cell_ = cells * proc / num_procs;
-        end_cell_ = cells * (proc + 1) / num_procs;
-
-        data_.resize(end_cell_ - start_cell_);
+        resize(nn.x(), nn.y(), nn.z());
     }
 
     void setZero() {
@@ -248,12 +237,12 @@ class Array3DMpi {
 
     T& operator()(int i) {
         assert(start_cell_ <= i && i < end_cell_);
-        return data_[i];
+        return data_[i - start_cell_];
     }
 
     const T& operator()(int i) const {
         assert(start_cell_ <= i && i < end_cell_);
-        return data_[i];
+        return data_[i - start_cell_];
     }
 
     std::vector<T>& data() {

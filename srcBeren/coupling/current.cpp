@@ -1,6 +1,7 @@
 #include "coupling/current.h"
 
 #include "coupling/gather.h"
+#include "utils/containers.h"
 
 namespace coupling {
 void deposit_point_current(const ParticlesArray& particles, Field3d& fieldJ) {
@@ -12,7 +13,7 @@ void deposit_point_current(const ParticlesArray& particles, Field3d& fieldJ) {
 
 #pragma omp parallel for schedule(dynamic, particles.omp_granularity())
     for (int pk = 0; pk < particles.size(); ++pk) {
-        if (particles(pk).empty()) {
+        if (!particles.contains(pk) || particles(pk).empty()) {
             continue;
         }
         const Vector3R first_coord = domain.to_cell_coordinates(particles(pk).front().coord);
@@ -31,6 +32,8 @@ void deposit_point_current(const ParticlesArray& particles, Field3d& fieldJ) {
         }
         flush_current_buffer(fieldJ, cur_buff, to_storage_index(buffer_origin));
     }
+
+    allreduce_fields(fieldJ);
 }
 
 }   // namespace coupling

@@ -1,5 +1,7 @@
 #include "particle_array.h"
 
+#include <mpi.h>
+
 #include <iterator>
 #include <source_location>
 #include <vector>
@@ -38,9 +40,11 @@ void ParticlesArray::move(double dt) {
     int64_t totalParticles = 0;
 #pragma omp parallel for schedule(dynamic, 32) reduction(+ : totalParticles)
     for (int k = 0; k < size(); ++k) {
-        totalParticles += std::ssize(cells_(k));
-        for (Particle& particle : cells_(k)) {
-            particle.move(dt);
+        if (contains(k)) {
+            totalParticles += std::ssize(cells_(k));
+            for (Particle& particle : cells_(k)) {
+                particle.move(dt);
+            }
         }
     }
     timer.flat.m = sizeof(Particle) * totalParticles;
@@ -83,6 +87,8 @@ void ParticlesArray::update_cells(const Domain& domain) {
 
     BucketLocks locks;
 
+    std::vector<Particle> moved_particles;
+
 #pragma omp parallel
     {
         for (int colorX = 0; colorX < colorStep; ++colorX) {
@@ -92,38 +98,64 @@ void ParticlesArray::update_cells(const Domain& domain) {
                     for (int ix = colorX; ix < nx; ix += colorStep) {
                         for (int iy = colorY; iy < ny; iy += colorStep) {
                             for (int iz = colorZ; iz < nz; iz += colorStep) {
-                                std::vector<Particle>& cell_particles = cells_(ix, iy, iz);
-                                int ip = 0;
+                                if (cells_.contains(ix, iy, iz)) {
+                                    std::vector<Particle>& cell_particles = cells_(ix, iy, iz);
+                                    int ip = 0;
 
-                                while (ip < std::ssize(cell_particles)) {
-                                    Particle particle = cell_particles[ip];
-                                    const Vector3I cell_id = domain.storage_cell_index(particle.coord);
-                                    const int dx = std::abs(cell_id.x() - ix);
-                                    const int dy = std::abs(cell_id.y() - iy);
-                                    const int dz = std::abs(cell_id.z() - iz);
-                                    if (dx == 0 && dy == 0 && dz == 0) {
-                                        ++ip;
-                                    } else if (dx > 1 || dy > 1 || dz > 1) [[unlikely]] {
-                                        std::cerr << "particle move error " << particle << std::endl;
-                                        exit(1);
-                                    } else {
-                                        assert(domain_.grid.contains_cell_index(cell_id));
-                                        std::swap(cell_particles[ip], cell_particles.back());
-                                        cell_particles.pop_back();
-                                        const int ix2 = cell_id[0];
-                                        const int iy2 = cell_id[1];
-                                        const int iz2 = cell_id[2];
+                                    while (ip < std::ssize(cell_particles)) {
+                                        Particle particle = cell_particles[ip];
+                                        const Vector3I cell_id = domain.storage_cell_index(particle.coord);
+                                        const int dx = std::abs(cell_id.x() - ix);
+                                        const int dy = std::abs(cell_id.y() - iy);
+                                        const int dz = std::abs(cell_id.z() - iz);
+                                        if (dx == 0 && dy == 0 && dz == 0) {
+                                            ++ip;
+                                        } else if (dx > 1 || dy > 1 || dz > 1) [[unlikely]] {
+                                            std::cerr << "particle move error " << particle << std::endl;
+                                            exit(1);
+                                        } else {
+                                            assert(domain_.grid.contains_cell_index(cell_id));
+                                            std::swap(cell_particles[ip], cell_particles.back());
+                                            cell_particles.pop_back();
+                                            const int ix2 = cell_id[0];
+                                            const int iy2 = cell_id[1];
+                                            const int iz2 = cell_id[2];
 
-                                        const int target = domain_.sind(ix2, iy2, iz2);
-                                        locks.lock(target);
-                                        cells_(ix2, iy2, iz2).push_back(particle);
-                                        locks.unlock(target);
+                                            // const int target = domain_.sind(ix2, iy2, iz2);
+// locks.lock(target);
+#pragma omp critical
+                                            {
+                                                moved_particles.push_back(particle);
+                                            }
+                                            // cells_(ix2, iy2, iz2).push_back(particle);
+                                            // locks.unlock(target);
+                                        }
                                     }
                                 }
                             }
                         }
                     }   // sync
                 }
+            }
+        }
+    }
+
+    timer::commonTimer("redistribute over processes");
+    int nprocs;
+    int myproc;
+    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD, &myproc);
+
+    for (int i = 0; i < nprocs; ++i) {
+        int count = i == myproc ? std::ssize(moved_particles) : -1;
+        MPI_Bcast(&count, 1, MPI_INT, i, MPI_COMM_WORLD);
+        std::vector<Particle> buf(count);
+        Particle* src_dst = i == myproc ? moved_particles.data() : buf.data();
+        MPI_Bcast(src_dst, sizeof(Particle) / sizeof(double), MPI_DOUBLE, i, MPI_COMM_WORLD);
+        for (const Particle& particle : buf) {
+            const Vector3I pos = domain_.storage_cell_index(particle.coord);
+            if (contains(pos.x(), pos.y(), pos.z())) {
+                cells_(pos.x(), pos.y(), pos.z()).push_back(particle);
             }
         }
     }

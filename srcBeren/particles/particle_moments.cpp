@@ -8,6 +8,7 @@
 
 ParticleMoments ParticlesArray::diagnostic_moments() const {
     RECORD_TIMER;
+
     const Vector3I grid_dims = cells().size();
     Array2D<ParticleMoments> rowMoments(grid_dims.x(), grid_dims.y());
     const double factor = 0.5 * mass() * mpw();
@@ -17,12 +18,14 @@ ParticleMoments ParticlesArray::diagnostic_moments() const {
             double ex = 0, ey = 0, ez = 0;
             int64_t count = 0;
             for (int k = 0; k < grid_dims.z(); ++k) {
-                count += std::ssize(cells_(i, j, k));
-                for (const Particle& particle : cells_(i, j, k)) {
-                    const Vector3R& v = particle.velocity;
-                    ex += factor * v.x() * v.x();
-                    ey += factor * v.y() * v.y();
-                    ez += factor * v.z() * v.z();
+                if (cells_.contains(i, j, k)) {
+                    count += std::ssize(cells_(i, j, k));
+                    for (const Particle& particle : cells_(i, j, k)) {
+                        const Vector3R& v = particle.velocity;
+                        ex += factor * v.x() * v.x();
+                        ey += factor * v.y() * v.y();
+                        ez += factor * v.z() * v.z();
+                    }
                 }
             }
             rowMoments(i, j) = {Vector3R(ex, ey, ez), count};
@@ -40,7 +43,12 @@ ParticleMoments ParticlesArray::diagnostic_moments() const {
             count += m.count;
         }
     }
-    return {Vector3R(ex, ey, ez), count};
+
+    Vector3R res(ex, ey, ez);
+    MPI_Allreduce(MPI_IN_PLACE, &res, 3, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &count, 1, MPI_INT64_T, MPI_SUM, MPI_COMM_WORLD);
+
+    return {res, count};
 }
 
 double ParticlesArray::get_kinetic_energy() const {
@@ -48,8 +56,10 @@ double ParticlesArray::get_kinetic_energy() const {
     double energy = 0;
 #pragma omp parallel for reduction(+ : energy)
     for (auto k = 0; k < size(); ++k) {
-        for (const Particle& particle : cells_(k)) {
-            energy += get_energy_particle(particle.velocity, mass(), mpw());
+        if (contains(k)) {
+            for (const Particle& particle : cells_(k)) {
+                energy += get_energy_particle(particle.velocity, mass(), mpw());
+            }
         }
     }
 

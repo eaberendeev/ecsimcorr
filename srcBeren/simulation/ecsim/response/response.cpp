@@ -260,10 +260,15 @@ void mark_occupied_cells(const ParticlesArray& species, Array3D<int8_t>& occupie
     assert(occupied.size() == species.cells().size() && "one flag per storage cell");
 #pragma omp parallel for schedule(static)
     for (int cell = 0; cell < species.size(); ++cell) {
-        if (!species(cell).empty()) {
+        if (species.contains(cell) && !species(cell).empty()) {
             occupied(cell) = 1;
+        } else {
+            occupied(cell) = 0;
         }
     }
+
+    MPI_Allreduce(MPI_IN_PLACE, occupied.data().data(), std::ssize(occupied.data()), MPI_INT8_T, MPI_MAX,
+                  MPI_COMM_WORLD);
 }
 
 namespace {
