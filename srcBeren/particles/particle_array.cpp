@@ -75,13 +75,14 @@ void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& 
 void ParticlesArray::update_cells(const Domain& domain) {
     RECORD_TIMER;
 
-    constexpr int colorStep = 3;
+    constexpr int maxCellOffset = 1;
+    // Same-color sources differ by at least colorStep on some axis, so their
+    // destination neighborhoods are disjoint. The omp for barrier separates colors.
+    constexpr int colorStep = 2 * maxCellOffset + 1;
 
     const int nx = cells_.size().x();
     const int ny = cells_.size().y();
     const int nz = cells_.size().z();
-
-    BucketLocks locks;
 
 #pragma omp parallel
     {
@@ -103,21 +104,15 @@ void ParticlesArray::update_cells(const Domain& domain) {
                                     const int dz = std::abs(cell_id.z() - iz);
                                     if (dx == 0 && dy == 0 && dz == 0) {
                                         ++ip;
-                                    } else if (dx > 1 || dy > 1 || dz > 1) [[unlikely]] {
+                                    } else if (dx > maxCellOffset || dy > maxCellOffset ||
+                                               dz > maxCellOffset) [[unlikely]] {
                                         std::cerr << "particle move error " << particle << std::endl;
                                         exit(1);
                                     } else {
                                         assert(domain_.grid.contains_cell_index(cell_id));
                                         std::swap(cell_particles[ip], cell_particles.back());
                                         cell_particles.pop_back();
-                                        const int ix2 = cell_id[0];
-                                        const int iy2 = cell_id[1];
-                                        const int iz2 = cell_id[2];
-
-                                        const int target = domain_.sind(ix2, iy2, iz2);
-                                        locks.lock(target);
-                                        cells_(ix2, iy2, iz2).push_back(particle);
-                                        locks.unlock(target);
+                                        cells_(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
                                     }
                                 }
                             }
