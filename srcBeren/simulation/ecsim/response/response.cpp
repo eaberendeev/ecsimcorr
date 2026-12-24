@@ -478,15 +478,15 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
         assert(sp->cells().size() == cells && "species share the cell grid");
     }
 
-    const CellTiles tiles(cells, domain.num_cells(), 2, omp_get_max_threads());
-    std::array<std::vector<Vector3I>, 27> local_colors;
-    for (int c = 0; c < 27; ++c) {
-        for (const Vector3I& tile : tiles.colors()[c]) {
-            if (tiles.intersects(tile, local_begin, local_end)) {
-                local_colors[c].push_back(tile);
+    const CellTiles tiles(cells, domain.num_cells(), 2);
+    const auto local_colors = tiles.active_colors_in(local_begin, local_end, [&](int x, int y, int z) {
+        for (const ParticlesArray* sp : charged) {
+            if (!(*sp)(x, y, z).empty()) {
+                return true;
             }
         }
-    }
+        return false;
+    });
 
 #pragma omp parallel
     {

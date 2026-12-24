@@ -161,36 +161,28 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
             pred[1][l] = betaI * (m10 * vx[l] + m11 * vy[l] + m12 * vz[l]);
             pred[2][l] = betaI * (m20 * vx[l] + m21 * vy[l] + m22 * vz[l]);
         }
+    }
 
-        const double yz00 = sy0 * sz0, yz01 = sy0 * sz1, yz10 = sy1 * sz0, yz11 = sy1 * sz1;
-        S_row[0][l][0] = sx05_0 * yz00;
-        S_row[0][l][1] = sx05_0 * yz01;
-        S_row[0][l][2] = sx05_0 * yz10;
-        S_row[0][l][3] = sx05_0 * yz11;
-        S_row[0][l][4] = sx05_1 * yz00;
-        S_row[0][l][5] = sx05_1 * yz01;
-        S_row[0][l][6] = sx05_1 * yz10;
-        S_row[0][l][7] = sx05_1 * yz11;
+    for (int l = 0; l < n; ++l) {
+        const double sx1 = fx[l], sx0 = 1.0 - sx1;
+        const double sy1 = fy[l], sy0 = 1.0 - sy1;
+        const double sz1 = fz[l], sz0 = 1.0 - sz1;
+        const double sx05_1 = fx05[l], sx05_0 = 1.0 - sx05_1;
+        const double sy05_1 = fy05[l], sy05_0 = 1.0 - sy05_1;
+        const double sz05_1 = fz05[l], sz05_0 = 1.0 - sz05_1;
 
-        const double y05z00 = sy05_0 * sz0, y05z01 = sy05_0 * sz1, y05z10 = sy05_1 * sz0, y05z11 = sy05_1 * sz1;
-        S_row[1][l][0] = sx0 * y05z00;
-        S_row[1][l][1] = sx0 * y05z01;
-        S_row[1][l][2] = sx0 * y05z10;
-        S_row[1][l][3] = sx0 * y05z11;
-        S_row[1][l][4] = sx1 * y05z00;
-        S_row[1][l][5] = sx1 * y05z01;
-        S_row[1][l][6] = sx1 * y05z10;
-        S_row[1][l][7] = sx1 * y05z11;
-
-        const double yz05_00 = sy0 * sz05_0, yz05_01 = sy0 * sz05_1, yz05_10 = sy1 * sz05_0, yz05_11 = sy1 * sz05_1;
-        S_row[2][l][0] = sx0 * yz05_00;
-        S_row[2][l][1] = sx0 * yz05_01;
-        S_row[2][l][2] = sx0 * yz05_10;
-        S_row[2][l][3] = sx0 * yz05_11;
-        S_row[2][l][4] = sx1 * yz05_00;
-        S_row[2][l][5] = sx1 * yz05_01;
-        S_row[2][l][6] = sx1 * yz05_10;
-        S_row[2][l][7] = sx1 * yz05_11;
+        const double yz[4] = {sy0 * sz0, sy0 * sz1, sy1 * sz0, sy1 * sz1};
+        const double y05z[4] = {sy05_0 * sz0, sy05_0 * sz1, sy05_1 * sz0, sy05_1 * sz1};
+        const double yz05[4] = {sy0 * sz05_0, sy0 * sz05_1, sy1 * sz05_0, sy1 * sz05_1};
+#pragma omp simd
+        for (int q = 0; q < 4; ++q) {
+            S_row[0][l][q] = sx05_0 * yz[q];
+            S_row[0][l][q + 4] = sx05_1 * yz[q];
+            S_row[1][l][q] = sx0 * y05z[q];
+            S_row[1][l][q + 4] = sx1 * y05z[q];
+            S_row[2][l][q] = sx0 * yz05[q];
+            S_row[2][l][q + 4] = sx1 * yz05[q];
+        }
     }
 
     if (current) {
@@ -228,29 +220,41 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
         }
     }
 
-    // Register-resident 8-wide FMA outer products: acc[0..7] stays in 2 YMM registers
-    // across all n particles with zero horizontal reductions.
+    // 4-row x 8-col register-blocked AVX2 FMA outer products: 8 YMM accumulators
+    // keep Zen3/SKX dual-FMA pipelines saturated with zero horizontal reductions.
     for (int c1 = 0; c1 < 3; ++c1) {
         for (int c2 = 0; c2 < 3; ++c2) {
             const int pair = c1 * 3 + c2;
             const double* __restrict__ m = matB[pair];
             const int contiguous = 8 >> c2;
-            for (int i = 0; i < 8; ++i) {
-                alignas(64) double acc[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            for (int i0 = 0; i0 < 8; i0 += 4) {
+                alignas(64) double a0[8]{}, a1[8]{}, a2[8]{}, a3[8]{};
                 for (int l = 0; l < n; ++l) {
-                    const double w = S_row[c1][l][i] * m[l];
+                    const double ml = m[l];
+                    const double* __restrict__ s1 = S_row[c1][l] + i0;
+                    const double w0 = s1[0] * ml;
+                    const double w1 = s1[1] * ml;
+                    const double w2 = s1[2] * ml;
+                    const double w3 = s1[3] * ml;
                     const double* __restrict__ s2 = S_row[c2][l];
 #pragma omp simd
                     for (int j = 0; j < 8; ++j) {
-                        acc[j] += w * s2[j];
+                        const double v = s2[j];
+                        a0[j] += w0 * v;
+                        a1[j] += w1 * v;
+                        a2[j] += w2 * v;
+                        a3[j] += w3 * v;
                     }
                 }
-                const int row_idx = idxAll[c1][i];
-                for (int j = 0; j < 8; j += contiguous) {
-                    double* __restrict__ dst = &currentBlock(row_idx, idxAll[c2][j], pair);
+                const double* acc[4] = {a0, a1, a2, a3};
+                for (int r = 0; r < 4; ++r) {
+                    const int row_idx = idxAll[c1][i0 + r];
+                    for (int j = 0; j < 8; j += contiguous) {
+                        double* __restrict__ dst = &currentBlock(row_idx, idxAll[c2][j], pair);
 #pragma omp simd
-                    for (int k = 0; k < contiguous; ++k) {
-                        dst[k] += acc[j + k];
+                        for (int k = 0; k < contiguous; ++k) {
+                            dst[k] += acc[r][j + k];
+                        }
                     }
                 }
             }
