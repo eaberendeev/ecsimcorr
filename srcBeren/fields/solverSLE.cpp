@@ -10,10 +10,6 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
                              size_t& iters, double& tol_error, double& divergenceNorm) {
     RECORD_TIMER;
 
-    if (Mpi::proc_rank() != 0) {
-        return true;
-    }
-
     using std::abs;
     using std::sqrt;
     const double tol = tol_error;
@@ -26,7 +22,10 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     Mpi::SmartPtrMpi<base_t> r(n);
     spmv(A, x, r);
     // r = rhs - r;
-    blas::axpby(base_t{1}, rhs, base_t{-1}, r);
+
+    if (Mpi::proc_rank() == 0) {
+        blas::axpby(base_t{1}, rhs, base_t{-1}, r);
+    }
 
     VectorType r0(n);
     blas::copy(r, r0);
@@ -42,9 +41,11 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     double rho = 1;
     double alpha = 1;
     double w = 1;
-    VectorType v(n);
+    Mpi::SmartPtrMpi<base_t> v(n);
     VectorType p(n);
-    blas::fill(v, base_t{0});
+    if (Mpi::proc_rank() == 0) {
+        blas::fill(v, base_t{0});
+    }
     blas::fill(p, base_t{0});
     VectorType y(n), z(n);
     VectorType s(n);
@@ -53,8 +54,12 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     const double eps2 = Eigen::NumTraits<double>::epsilon() * Eigen::NumTraits<double>::epsilon();
     int i = 0;
 
+    MPI_Barrier(MPI_COMM_WORLD);
+
     double rSquared = blas::squaredNorm(r);
     while (std::isfinite(rSquared) && rSquared > tol2 && i < maxIters) {
+        std::cout << "it " << i << " r squared: " << rSquared << std::endl;
+
         timer::FlatTimer loopTimer("single iteration", i);
 
         double rho_old = rho;
@@ -63,9 +68,12 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             // Restart: rebuild the true residual and start BiCGSTAB over with
             // the first-iteration state (rho_old=1, alpha=1, w=1, p=0, v=0).
             spmv(A, x, r);
+
+            if (Mpi::proc_rank() == 0) {
 #pragma omp parallel for
-            for (int i = 0; i < n; ++i) {
-                r = rhs[i] - r[i];
+                for (int i = 0; i < n; ++i) {
+                    r = rhs[i] - r[i];
+                }
             }
             blas::copy(r, r0);
             rho = r0_sqnorm = blas::squaredNorm(r);
@@ -73,7 +81,9 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             alpha = 1.0;
             w = 1.0;
             blas::fill(p, base_t{0});
-            blas::fill(v, base_t{0});
+            if (Mpi::proc_rank() == 0) {
+                blas::fill(v, base_t{0});
+            }
         }
         if (!std::isfinite(rho) || rho == 0.0 || rho_old == 0.0 || w == 0.0) {
             break;
@@ -141,8 +151,15 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 #pragma omp parallel for simd
         for (int i = 0; i < n; i++) {
             x(i) += alpha * y(i) + w * z(i);
-            r(i) = s(i) - w * t[i];
         }
+
+        if (Mpi::proc_rank() == 0) {
+#pragma omp parallel for simd
+            for (int i = 0; i < n; i++) {
+                r(i) = s(i) - w * t[i];
+            }
+        }
+
         timerOmp3.finish();
         rSquared = blas::squaredNorm(r);
         ++i;
@@ -174,14 +191,14 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
                      double& tol_error, double& divergenceNorm) {
     RECORD_TIMER;
     if (!envOptions::useMixedPrecision()) {
-        const DoubleMatrix full(A);
-        return bicgstab_iteration_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
+        // const DoubleMatrix full(A);
+        // return bicgstab_iteration_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
     }
     const MatrixArray matrices(A);
     const typename MatrixArray::template view_t<double> full = matrices.template get<double>();
     const double rhs_norm = std::sqrt(blas::squaredNorm(rhs));
     if (rhs_norm == 0) {
-        return bicgstab_iteration_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
+        // return bicgstab_iteration_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
     }
 
     const typename MatrixArray::template view_t<float> lower = matrices.template get<float>();
@@ -210,8 +227,8 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
             break;
         }
         previous = norm;
-        // A unit right-hand side keeps the float dot products in range as the residual shrinks.
-        #pragma omp parallel for
+// A unit right-hand side keeps the float dot products in range as the residual shrinks.
+#pragma omp parallel for
         for (int i = 0; i < n; ++i) {
             residual[i] /= norm;
         }
