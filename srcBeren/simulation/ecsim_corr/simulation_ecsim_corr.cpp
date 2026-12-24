@@ -105,7 +105,7 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     allreduce_fields(current);
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
-    return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);
+    return restrict_field_rhs(storage_rhs) - field_system.apply_IM(field_system.restrict(fieldEp));
 }
 
 // Particles are pushed by the predicted field E', while E^{n+1} follows from
@@ -117,7 +117,7 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
 void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     RECORD_TIMER;
     const Field3d endpoint = field_system.restrict_rhs(endpoint_rhs(fieldE, fieldB, fieldJe, dt_));
-    const Field3d rhs = field_system.IM * field_system.restrict(0.5 * fieldE - fieldEp) + 0.5 * endpoint;
+    const Field3d rhs = field_system.apply_IM(field_system.restrict(0.5 * fieldE - fieldEp)) + 0.5 * endpoint;
     if (rhs.norm() == 0.0) {
         return;
     }
@@ -158,7 +158,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
     bc_handler.apply_to_fields(fieldJp, FieldType::CURRENT, domain);
 
-    bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
+    field_system.apply_boundaries_to_L(bc_handler);
 }
 
 // The deposited paths already fixed absorption/reflection. Rescale first,

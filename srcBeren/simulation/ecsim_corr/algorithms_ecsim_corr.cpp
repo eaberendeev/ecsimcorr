@@ -15,14 +15,39 @@ double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt
         return 1.0;
     }
 
-    const Field3d fieldEp_corr_full = 0.5 * (fieldE + fieldEn) + fieldE_external;
-
     const auto& currentOnGrid = sort.currentOnGrid;
     const auto& domain = sort.get_domain();
-
     const IndexRange irange = bc_handler.active_range(domain.grid);
 
-    const double corrected_field_power = dot_product_sum(fieldEp_corr_full, currentOnGrid, irange);
+    // Fused <0.5*(E + En) + E_ext, J> over active range with zero temporary Field3d copies.
+    double corrected_field_power = 0.0;
+    const int ny = domain.size().y();
+    const int nz = domain.size().z();
+    const double* __restrict__ e0 = fieldE.data().data();
+    const double* __restrict__ e1 = fieldEn.data().data();
+    const double* __restrict__ eex = fieldE_external.data().data();
+    const double* __restrict__ jptr = currentOnGrid.data().data();
+    const bool has_eex = fieldE_external.capacity() == fieldE.capacity();
+#pragma omp parallel for collapse(2) reduction(+ : corrected_field_power) schedule(static)
+    for (int i = irange.start.x(); i < irange.end.x(); ++i) {
+        for (int j = irange.start.y(); j < irange.end.y(); ++j) {
+            const int base = 3 * ((i * ny + j) * nz + irange.start.z());
+            const int len = 3 * (irange.end.z() - irange.start.z());
+            double local_sum = 0.0;
+            if (has_eex) {
+#pragma omp simd reduction(+ : local_sum)
+                for (int k = 0; k < len; ++k) {
+                    local_sum += (0.5 * (e0[base + k] + e1[base + k]) + eex[base + k]) * jptr[base + k];
+                }
+            } else {
+#pragma omp simd reduction(+ : local_sum)
+                for (int k = 0; k < len; ++k) {
+                    local_sum += 0.5 * (e0[base + k] + e1[base + k]) * jptr[base + k];
+                }
+            }
+            corrected_field_power += local_sum;
+        }
+    }
 
     const double energyK = kinetic ? *kinetic : sort.get_kinetic_energy();
     if (energyK <= 0.0) {

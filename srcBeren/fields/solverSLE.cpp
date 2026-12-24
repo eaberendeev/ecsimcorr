@@ -71,10 +71,12 @@ struct MpiMatrixLayout {
     const Operator* A = nullptr;
     int rank = 0;
     int nprocs = 1;
-    int n = 0;
-    int start = 0;
+    int n = 0;          // global number of columns / unknowns
+    int start = 0;      // global unknown offset of this rank
     int end = 0;
     int local_n = 0;
+    int row_base = 0;   // 0 when matrix stores only owned rows [0..local_n), else `start`
+    bool local_rows = false;
     int halo_size = 0;
     int serve_total = 0;
     std::vector<int> counts;
@@ -142,10 +144,12 @@ struct MpiMatrixLayout {
         }
     }
 
-    MpiMatrixLayout(const Operator& matrix, bool mixed, const std::vector<int>& cuts = {}) : A(&matrix) {
+    MpiMatrixLayout(const Operator& matrix, bool mixed, const std::vector<int>& cuts = {},
+                    bool is_local_rows = false)
+        : A(&matrix), local_rows(is_local_rows) {
         rank = Mpi::proc_rank();
         nprocs = Mpi::num_procs();
-        n = A->rows();
+        n = A->cols();
         counts.resize(nprocs);
         displs.resize(nprocs);
         for (int r = 0; r < nprocs; ++r) {
@@ -157,6 +161,8 @@ struct MpiMatrixLayout {
         start = displs[rank];
         end = start + counts[rank];
         local_n = end - start;
+        row_base = local_rows ? 0 : start;
+        assert(row_base + local_n <= A->rows() && "matrix must contain all owned rows for this rank");
         const int* outer = A->outerIndexPtr();
         const int* global_inner = A->innerIndexPtr();
 
@@ -177,8 +183,9 @@ struct MpiMatrixLayout {
                     auto& cols = thread_cols[tid];
                     cols.reserve(1024);
 #pragma omp for schedule(dynamic, 2048)
-                    for (int row = start; row < end; ++row) {
-                        for (int j = outer[row]; j < outer[row + 1]; ++j) {
+                    for (int r = 0; r < local_n; ++r) {
+                        const int mat_row = row_base + r;
+                        for (int j = outer[mat_row]; j < outer[mat_row + 1]; ++j) {
                             const int col = global_inner[j];
                             if (col < start || col >= end) {
                                 if (__atomic_exchange_n(&seen[col], static_cast<uint8_t>(1), __ATOMIC_RELAXED) == 0) {
@@ -239,16 +246,16 @@ struct MpiMatrixLayout {
         bind_subpattern(matrix, mixed);
     }
 
-    // Bind a matrix whose sparsity pattern on rows [start, end) is a subset of the
+    // Bind a matrix whose sparsity pattern on owned rows is a subset of the
     // superset pattern used to construct this layout (no MPI communication needed).
     void bind_subpattern(const Operator& matrix, bool mixed) {
         A = &matrix;
-        assert(A->rows() == n);
+        assert(A->cols() == n && row_base + local_n <= A->rows());
         const int* outer = A->outerIndexPtr();
         const int* global_inner = A->innerIndexPtr();
         const double* global_values = A->valuePtr();
-        const int inner_start = outer[start];
-        const int local_nnz = outer[end] - inner_start;
+        const int inner_start = outer[row_base];
+        const int local_nnz = outer[row_base + local_n] - inner_start;
 
         inner.resize(static_cast<size_t>(local_nnz));
         if (mixed) {
@@ -288,7 +295,8 @@ struct MpiMatrixLayout {
         if (local.size() != static_cast<size_t>(local_n) || local.halo != static_cast<size_t>(halo_size)) {
             local.resize_local(static_cast<size_t>(local_n), static_cast<size_t>(halo_size));
         }
-        const double* __restrict__ src = full.data().data() + start;
+        const bool already_local = (full.rows() == local_n && local_n != n);
+        const double* __restrict__ src = full.data().data() + (already_local ? 0 : start);
         double* __restrict__ dst = local.data.data();
 #pragma omp parallel for schedule(static) if (local_n >= 16384)
         for (int i = 0; i < local_n; ++i) {
@@ -299,11 +307,13 @@ struct MpiMatrixLayout {
     void copy_from_local(const DistVector<double>& local, Field3d& full) const {
         double* __restrict__ data = full.data().data();
         const double* __restrict__ src = local.data.data();
+        const bool already_local = (full.rows() == local_n && local_n != n);
+        const int offset = already_local ? 0 : start;
 #pragma omp parallel for schedule(static) if (local_n >= 16384)
         for (int i = 0; i < local_n; ++i) {
-            data[start + i] = src[i];
+            data[offset + i] = src[i];
         }
-        if (nprocs == 1) {
+        if (nprocs == 1 || already_local) {
             return;
         }
         std::vector<MPI_Request> requests;
@@ -339,7 +349,8 @@ struct MpiMatrixView {
 
     void spmv(const DistVector<T>& v, DistVector<T>& res) const {
         const int* outer = L->A->outerIndexPtr();
-        const int inner_start = outer[L->start];
+        const int row_base = L->row_base;
+        const int inner_start = outer[row_base];
         const double* dvals = L->A->valuePtr();
         const float* fvals = L->float_values.data();
         T* xp = const_cast<T*>(v.data.data());
@@ -387,7 +398,6 @@ struct MpiMatrixView {
         const int* innerp = L->inner.data();
         T* resp = res.data.data();
         const int local_n = L->local_n;
-        const int start = L->start;
         const int nthr = omp_get_max_threads();
 #pragma omp parallel num_threads(nthr)
         {
@@ -398,13 +408,13 @@ struct MpiMatrixView {
                 if (part == 0 || part == team) {
                     return part == 0 ? 0 : local_n;
                 }
-                const int target = inner_start + int64_t(outer[start + local_n] - inner_start) * part / team;
-                return int(std::lower_bound(outer + start, outer + start + local_n, target) - (outer + start));
+                const int target = inner_start + int64_t(outer[row_base + local_n] - inner_start) * part / team;
+                return int(std::lower_bound(outer + row_base, outer + row_base + local_n, target) - (outer + row_base));
             };
             const int r0 = split(tid);
             const int r1 = split(tid + 1);
             for (int r = r0; r < r1; ++r) {
-                const int row = start + r;
+                const int row = row_base + r;
                 const int begin = outer[row] - inner_start;
                 const int finish = outer[row + 1] - inner_start;
                 double sum = 0.0;
@@ -768,14 +778,15 @@ template <bool unit_diag>
 static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d* diagonal,
                               size_t& iters, double& tol_error, double& divergenceNorm,
                               const std::vector<int>& cuts = {},
-                              std::shared_ptr<MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false) {
+                              std::shared_ptr<MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false,
+                              bool local_rows = false) {
     RECORD_TIMER;
     const bool mixed = envOptions::useMixedPrecision();
     timer::commonTimer timerLayout("mpi layout");
     std::shared_ptr<MpiMatrixLayout> temporary;
     auto& saved = cache ? *cache : temporary;
     if (!saved) {
-        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts);
+        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts, local_rows);
     } else if (is_subpattern) {
         saved->bind_subpattern(A, mixed);
     }
@@ -897,18 +908,19 @@ bool bicgstab_iteration(const Operator& A, const VectorType& rhs, VectorType& x,
 template bool bicgstab_iteration<Field3d>(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal,
                                           size_t& iters, double& tol_error, double& divergenceNorm);
 
-std::shared_ptr<MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts) {
-    return std::make_shared<MpiMatrixLayout>(pattern, envOptions::useMixedPrecision(), cuts);
+std::shared_ptr<MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts,
+                                                    bool local_rows) {
+    return std::make_shared<MpiMatrixLayout>(pattern, envOptions::useMixedPrecision(), cuts, local_rows);
 }
 
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution, const std::vector<int>& cuts,
-                          std::shared_ptr<MpiMatrixLayout>* cache, bool is_subpattern) {
+                          std::shared_ptr<MpiMatrixLayout>* cache, bool is_subpattern, bool local_rows) {
     RECORD_TIMER;
     size_t iterations = SLE_SOLVER_MAX_ITERATIONS;
     double error = SLE_SOLVER_TOLERANCE;
     double divergence = -1;
     if (!solve_distributed<true>(A, rhs, solution, nullptr, iterations, error, divergence, cuts, cache,
-                                 is_subpattern) ||
+                                 is_subpattern, local_rows) ||
         !std::isfinite(error)) {
         throw std::runtime_error("field solver failed after " + std::to_string(iterations) +
                                  " iterations; relative residual=" + std::to_string(error));

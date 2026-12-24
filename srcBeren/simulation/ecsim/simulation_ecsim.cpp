@@ -33,7 +33,7 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
     bc_handler.apply_to_fields(fieldJp, FieldType::CURRENT, domain);
 
-    bc_handler.apply_to_operator(field_system.L, domain, field_system.storage_index);
+    field_system.apply_boundaries_to_L(bc_handler);
 }
 
 void SimulationEcsim::advance_particle_velocities() {

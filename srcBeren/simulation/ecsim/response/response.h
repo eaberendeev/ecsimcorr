@@ -26,7 +26,8 @@ constexpr double response_value_tolerance = 1e-16;
 // the pattern of `united_with`, if given, is added to every row. Values are zero.
 Operator response_pattern(const Domain& domain, const std::array<bool, 3>& periodic,
                           const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
-                          const std::vector<int8_t>& active_rows = {}, const Operator* united_with = nullptr);
+                          const std::vector<int8_t>& active_rows = {}, const Operator* united_with = nullptr,
+                          const std::vector<int>& row_to_global = {}, int united_row_offset = 0);
 
 // Add to the existing flags for the storage cells that hold particles of a species; `occupied` has the
 // size of the species cell grid.
@@ -45,7 +46,7 @@ struct ResponseLayout {
 };
 
 ResponseLayout response_layout(const Operator& response, const Domain& domain, const std::vector<int>& unknown_index,
-                               const std::vector<int>& storage_index);
+                               const std::vector<int>& storage_index, const std::vector<int>& row_to_global = {});
 
 // Add the response of the charged species to `response`, whose pattern comes
 // from response_pattern() and whose layout is `layout`. Particles must already
@@ -61,5 +62,5 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 template <ShapeType ST = SHAPE>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, double dt,
                         const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
-                        Field3d* current = nullptr);
+                        Field3d* current = nullptr, const std::vector<int>* local_row_of_unknown = nullptr);
 }   // namespace ecsim_response

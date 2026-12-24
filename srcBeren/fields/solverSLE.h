@@ -163,8 +163,9 @@ struct MpiMatrixLayout;
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution,
                           const std::vector<int>& cuts = {},
                           std::shared_ptr<mpi_solver::MpiMatrixLayout>* cache = nullptr,
-                          bool is_subpattern = false);
+                          bool is_subpattern = false, bool local_rows = false);
 
 // Build a reusable halo communication layout from a superset sparsity pattern (e.g. L).
 std::shared_ptr<mpi_solver::MpiMatrixLayout> make_matrix_layout(const Operator& pattern,
-                                                                const std::vector<int>& cuts);
+                                                                const std::vector<int>& cuts,
+                                                                bool local_rows = false);

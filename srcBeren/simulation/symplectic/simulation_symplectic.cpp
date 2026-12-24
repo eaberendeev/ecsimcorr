@@ -79,6 +79,9 @@ void validate_initial_state(const Domain& domain, const Species& species, const 
     for (const Species::value_type& entry : species) {
         const ParticlesArray& sp = *entry.second;
         for (int cell = 0; cell < sp.size(); ++cell) {
+            if (!sp.contains(cell)) {
+                continue;
+            }
             for (const Particle& p : sp(cell)) {
                 for (int d = 0; d < 3; ++d) {
                     if (!std::isfinite(p.coord[d]) || !std::isfinite(p.velocity[d])) {
@@ -241,7 +244,10 @@ void SimulationSymplectic::particle_pass(std::initializer_list<symplectic::AxisF
             throw std::runtime_error("symplectic: " + sp.name() +
                                      " moves more than a cell per axis; restart with a smaller Dt");
         }
-        boundary_energy_ -= sp.step_state.total_lost_energy() - previous_loss;
+        Mpi::allreduce_sparse_sum(current.data().data(), static_cast<int>(current.size()));
+        double delta_loss = sp.step_state.total_lost_energy() - previous_loss;
+        Mpi::allreduce_sum(delta_loss);
+        boundary_energy_ -= delta_loss;
         bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
 
         // E does not enter the kinetic flows, so the deposits of all particles commute.

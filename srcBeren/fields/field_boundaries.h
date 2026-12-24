@@ -83,8 +83,11 @@ class FieldBoundaryCondition {
     }
 
     // Rows and columns of `mat` are field unknowns; storage_index gives the stored E component of each.
+    // For row-distributed operators, `row_offset` is the global unknown index of local row 0 and
+    // `num_rows` limits zeroing to the first `num_rows` rows (default -1 processes all rows).
     virtual void apply_to_operator(Operator& /*mat*/, const Domain& /*domain*/,
-                                   const std::vector<int>& /*storage_index*/) {
+                                   const std::vector<int>& /*storage_index*/, int /*row_offset*/ = 0,
+                                   int /*num_rows*/ = -1) {
     }
 
     // Сбор электрических Дирихле-DOF (используется в режиме "solv" er0).
@@ -127,10 +130,11 @@ class FieldBoundaryConditions {
         }
     }
 
-    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) const {
+    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                           int row_offset = 0, int num_rows = -1) const {
         RECORD_TIMER;
         for (const std::unique_ptr<FieldBoundaryCondition>& cond : conditions_) {
-            cond->apply_to_operator(mat, domain, storage_index);
+            cond->apply_to_operator(mat, domain, storage_index, row_offset, num_rows);
         }
     }
 

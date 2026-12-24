@@ -41,7 +41,8 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
     field_system.cover_cells(occupied_cells_);
     field_system.zero_response();
     ecsim_response::accumulate_species<SHAPE>(species, fieldBFull, domain, dt, field_system.unknown_index,
-                                              field_system.response_layout, field_system.L, &fieldJp);
+                                              field_system.response_layout, field_system.L, &fieldJp,
+                                              &field_system.local_row_of_unknown());
     field_system.reduce_response();
     Mpi::allreduce_sparse_sum(fieldJp.data().data(), static_cast<int>(fieldJp.size()));
 }
