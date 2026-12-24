@@ -169,7 +169,7 @@ void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& 
     distribute_external_particles(all);
 }
 
-void ParticlesArray::update_cells(const Domain& domain) {
+void ParticlesArray::update_cells(const Domain& domain, double velocity_scale) {
     RECORD_TIMER;
 
     const int nprocs = Mpi::num_procs();
@@ -180,13 +180,23 @@ void ParticlesArray::update_cells(const Domain& domain) {
     // Same-color sources differ by at least colorStep on some axis, so their
     // destination neighborhoods are disjoint. The omp for barrier separates colors.
     constexpr int colorStep = 2 * maxCellOffset + 1;
+    // Earlier colors may append already scaled migrants. Only the original
+    // prefix of a source bin is scaled, before any swap-and-pop operations.
+    std::vector<size_t> original;
+    if (velocity_scale != 1.0) {
+        original.resize(cells_.local_size());
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < cells_.local_size(); ++i) {
+            original[i] = cells_.data()[i].size();
+        }
+    }
 
 #pragma omp parallel
     {
         for (int colorX = 0; colorX < colorStep; ++colorX) {
             for (int colorY = 0; colorY < colorStep; ++colorY) {
                 for (int colorZ = 0; colorZ < colorStep; ++colorZ) {
-#pragma omp for schedule(static) collapse(3)
+#pragma omp for schedule(dynamic, 12) collapse(3)
                     for (int lix = colorX; lix < extent.x(); lix += colorStep) {
                         for (int liy = colorY; liy < extent.y(); liy += colorStep) {
                             for (int lik = colorZ; lik < extent.z(); lik += colorStep) {
@@ -194,6 +204,13 @@ void ParticlesArray::update_cells(const Domain& domain) {
                                 const int iy = begin.y() + liy;
                                 const int iz = begin.z() + lik;
                                 std::vector<Particle>& cell_particles = cells_(ix, iy, iz);
+                                if (!original.empty()) {
+                                    const size_t count = original[cells_.local_index(ix, iy, iz)];
+                                    assert(count <= cell_particles.size());
+                                    for (size_t i = 0; i < count; ++i) {
+                                        cell_particles[i].velocity = velocity_scale * cell_particles[i].velocity;
+                                    }
+                                }
                                 int ip = 0;
                                 while (ip < std::ssize(cell_particles)) {
                                     Particle particle = cell_particles[ip];

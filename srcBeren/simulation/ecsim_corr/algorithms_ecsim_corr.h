@@ -22,14 +22,17 @@
 template <bool commit, ShapeFunction shapeFn, int shapeSize>
 inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, ParticlesArray, const ParticlesArray>& sp,
                                                 const Field3d& fieldE, const Field3d& fieldB, double dt,
-                                                Field3d& fieldJ, double& predictor_power, const PathPolicy& policy) {
+                                                Field3d& fieldJ, double& predictor_power, const PathPolicy& policy,
+                                                double* kinetic = nullptr) {
     using StoredParticle = std::conditional_t<commit, Particle, const Particle>;
     RECORD_TIMER;
     constexpr int SMAX = 2 * shapeSize;
     const double half_dt = 0.5 * dt;
     static_assert(SMAX == 4, "trajectory deposition uses a common four-node envelope");
 
-    const double qm = sp.charge() / sp.mass();
+    double energy = 0.0;
+    const double mass = sp.mass();
+    const double qm = sp.charge() / mass;
     const double charge = sp.charge();
     const double mpw = sp.mpw();
     const Domain& domain = sp.get_domain();
@@ -43,7 +46,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
 
     const Vector3I cell_begin = cells.local_begin();
     const Vector3I cell_extent = cells.local_extent();
-#pragma omp parallel for schedule(dynamic, 64) collapse(3) reduction(+ : predictor_power)
+#pragma omp parallel for schedule(dynamic, 64) collapse(3) reduction(+ : predictor_power, energy)
     for (int li = 0; li < cell_extent.x(); ++li) {
         for (int lj = 0; lj < cell_extent.y(); ++lj) {
             for (int lk = 0; lk < cell_extent.z(); ++lk) {
@@ -101,6 +104,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
                                         });
 
             if constexpr (commit) {
+                energy += get_energy_particle(trial.velocity, mass, mpw);
                 predictor_power += mpw * charge * 0.5 * (old_v + trial.velocity).dot(E_p);
             }
         }
@@ -108,18 +112,21 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
             }
         }
     }
+    if (kinetic) {
+        *kinetic = energy;
+    }
 }
 
 template <ShapeType ST>
 inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, const Field3d& fieldB, double dt,
                                    Field3d& fieldJ, double& predictor_power,
-                                   const PathPolicy& policy = PathPolicy::none()) {
+                                   const PathPolicy& policy = PathPolicy::none(), double* kinetic = nullptr) {
     if (sp.is_neutral()) {
         return;
     }
 
     update_v_move_and_calc_current_impl<true, ShapeKernel<ST>::weight, ShapeKernel<ST>::deposit_half_width>(
-        sp, fieldE, fieldB, dt, fieldJ, predictor_power, policy);
+        sp, fieldE, fieldB, dt, fieldJ, predictor_power, policy, kinetic);
 }
 
 // The current of fused_push_and_deposit without moving the particles or

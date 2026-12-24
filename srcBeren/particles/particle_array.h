@@ -42,7 +42,7 @@ class ParticlesArray {
     void reduce_step_state();
     // Drift and boundary handling must already have placed particles in their
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
-    void update_cells(const Domain& domain);
+    void update_cells(const Domain& domain, double velocity_scale = 1.0);
 
     // Several threads may append to the same destination cell.
     void insert_particles(const std::vector<std::vector<Particle>>& particles);

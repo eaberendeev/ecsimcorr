@@ -23,7 +23,7 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
     : Simulation(system_config, particles_config, argc, argv) {
 }
 
-void SimulationEcsimBase::assembleLmat2(double dt) {
+void SimulationEcsimBase::assembleLmat2(double dt, bool distribute) {
     RECORD_TIMER;
     if (occupied_cells_.size() != domain.size()) {
         occupied_cells_.resize(domain.size());
@@ -39,10 +39,70 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
         }
     }
     field_system.cover_cells(occupied_cells_);
-    field_system.zero_response();
+    auto* touched = field_system.zero_response(distribute);
     ecsim_response::accumulate_species<SHAPE>(species, fieldBFull, domain, dt, field_system.unknown_index,
-                                              field_system.response_layout, field_system.L, &fieldJp);
-    allreduce_fields(fieldJp);
+                                              field_system.response_layout, field_system.L, &fieldJp, touched);
+    if (distribute) {
+        field_system.reduce_response();
+    }
+    sum_current(fieldJp);
+}
+
+// Select the union of blocks with any nonzero contribution. Inactive
+// entries already equal zero on all ranks. Fall back for dense currents.
+void SimulationEcsimBase::sum_current(Field3d& current) {
+    RECORD_TIMER;
+    const int n = current.size();
+    if (Mpi::num_procs() == 1 || n == 0) {
+        return;
+    }
+    constexpr int width = 64;
+    const int blocks = (n - 1) / width + 1;
+    double* values = current.data().data();
+    current_blocks_.resize(blocks);
+#pragma omp parallel for schedule(static)
+    for (int b = 0; b < blocks; ++b) {
+        int any = 0;
+        const int first = b * width;
+        const int count = std::min(width, n - first);
+#pragma omp simd reduction(| : any)
+        for (int i = 0; i < count; ++i) {
+            any |= values[first + i] != 0.0;
+        }
+        current_blocks_[b] = any;
+    }
+    MPI_Allreduce(MPI_IN_PLACE, current_blocks_.data(), blocks, MPI_UNSIGNED_CHAR, MPI_MAX, MPI_COMM_WORLD);
+    current_offsets_.resize(blocks);
+    int total = 0;
+    for (int b = 0; b < blocks; ++b) {
+        current_offsets_[b] = total;
+        if (current_blocks_[b]) {
+            total += std::min(width, n - b * width);
+        }
+    }
+    if (total == 0) {
+        return;
+    }
+    if (total > n / 2) {
+        allreduce_fields(current);
+        return;
+    }
+    current_values_.resize(total);
+#pragma omp parallel for schedule(static)
+    for (int b = 0; b < blocks; ++b) {
+        if (current_blocks_[b]) {
+            std::copy_n(values + b * width, std::min(width, n - b * width),
+                        current_values_.data() + current_offsets_[b]);
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, current_values_.data(), total, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+#pragma omp parallel for schedule(static)
+    for (int b = 0; b < blocks; ++b) {
+        if (current_blocks_[b]) {
+            std::copy_n(current_values_.data() + current_offsets_[b], std::min(width, n - b * width),
+                        values + b * width);
+        }
+    }
 }
 
 const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
@@ -55,13 +115,24 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     Field3d curlB = maxwell.curlB * B;
     Field3d storage_rhs = E + 0.5 * dt * (curlB - J);
     // Ep is overwritten by the solution; until then it holds L E_external on storage.
-    field_system.prolong(field_system.L * field_system.restrict(E_ex), Ep);
-    storage_rhs -= Ep;
+    // Avoid a sparse product and an Allgatherv for an exactly zero field.
+    int nonzero = 0;
+#pragma omp parallel for schedule(static) reduction(| : nonzero)
+    for (int i = 0; i < E_ex.capacity(); ++i) {
+        nonzero |= E_ex[i] != 0.0;
+    }
+    if (!field_system.cuts.empty()) {
+        Mpi::allreduce_max(nonzero);
+    }
+    if (nonzero) {
+        field_system.prolong(field_system.apply_response(E_ex), Ep);
+        storage_rhs -= Ep;
+    }
     const Field3d rhs = restrict_field_rhs(storage_rhs);
     timerRhs.finish();
     const Operator& A = field_system.predictor_matrix();
     Field3d solution = field_system.restrict(E);
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
+    const double err = solve_field_system(A, rhs, solution, field_system.cuts);
     field_system.prolong(solution, storage_rhs, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return A;

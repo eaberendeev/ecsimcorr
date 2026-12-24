@@ -1,6 +1,7 @@
 #include "solverSLE.h"
 
 #include <algorithm>
+#include <optional>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -86,15 +87,15 @@ struct MpiMatrixLayout {
     std::vector<int> serve_local;
     std::vector<float> float_values;
 
-    MpiMatrixLayout(const Operator& matrix, bool mixed) : A(&matrix) {
+    MpiMatrixLayout(const Operator& matrix, bool mixed, const std::vector<int>& cuts = {}) : A(&matrix) {
         rank = Mpi::proc_rank();
         nprocs = Mpi::num_procs();
         n = A->rows();
         counts.resize(nprocs);
         displs.resize(nprocs);
         for (int r = 0; r < nprocs; ++r) {
-            const int begin = thread_partitioned_mat_impl::findBestPos(*A, r, nprocs);
-            const int finish = thread_partitioned_mat_impl::findBestPos(*A, r + 1, nprocs);
+            const int begin = cuts.empty() ? thread_partitioned_mat_impl::findBestPos(*A, r, nprocs) : cuts[r];
+            const int finish = cuts.empty() ? thread_partitioned_mat_impl::findBestPos(*A, r + 1, nprocs) : cuts[r + 1];
             displs[r] = begin;
             counts[r] = finish - begin;
         }
@@ -266,6 +267,7 @@ struct MpiMatrixView {
         const float* fvals = L->float_values.data();
         T* xp = const_cast<T*>(v.data.data());
         if (L->nprocs > 1) {
+#pragma omp parallel for schedule(static) if(L->serve_total >= 16384)
             for (int i = 0; i < L->serve_total; ++i) {
                 send_buf[i] = v.data[L->serve_local[i]];
             }
@@ -314,8 +316,18 @@ struct MpiMatrixView {
 #pragma omp parallel num_threads(nthr)
             {
                 const int tid = omp_get_thread_num();
-                const int r0 = static_cast<int>(static_cast<int64_t>(local_n) * tid / nthr);
-                const int r1 = static_cast<int>(static_cast<int64_t>(local_n) * (tid + 1) / nthr);
+                // Plasma rows can be much wider than vacuum rows. Balance
+                // actual entries within each rank, with the actual team size.
+                const int team = omp_get_num_threads();
+                const auto split = [&](int part) {
+                    if (part == 0 || part == team) {
+                        return part == 0 ? 0 : local_n;
+                    }
+                    const int target = inner_start + int64_t(outer[start + local_n] - inner_start) * part / team;
+                    return int(std::lower_bound(outer + start, outer + start + local_n, target) - (outer + start));
+                };
+                const int r0 = split(tid);
+                const int r1 = split(tid + 1);
                 for (int r = r0; r < r1; ++r) {
                     const int row = start + r;
                     const int begin = outer[row] - inner_start;
@@ -515,9 +527,16 @@ using mpi_solver::vec_normalizedDot;
 using mpi_solver::vec_scale;
 using mpi_solver::vec_squaredNorm;
 
-template <typename OperatorType, typename VectorType>
+template <class V>
+struct KrylovWorkspace {
+    V r, r0, v, p, y, z, s, t;
+    explicit KrylovWorkspace(int n) : r(n), r0(n), v(n), p(n), y(n), z(n), s(n), t(n) {}
+};
+
+template <bool zero_guess = false, typename OperatorType, typename VectorType>
 bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, VectorType& x, const VectorType& diagonal,
-                             size_t& iters, double& tol_error, double& divergenceNorm) {
+                             size_t& iters, double& tol_error, double& divergenceNorm,
+                             KrylovWorkspace<VectorType>* work = nullptr) {
     RECORD_TIMER;
 
     using std::abs;
@@ -528,14 +547,21 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
     using base_t = std::remove_reference_t<decltype(x[0])>;
 
-    VectorType r(n);
-    spmv(A, x, r);
-    vec_axpby(base_t{1}, rhs, base_t{-1}, r);
+    std::optional<KrylovWorkspace<VectorType>> own;
+    if (!work) {
+        work = &own.emplace(n);
+    }
+    auto& [r, r0, v, p, y, z, s, t] = *work;
+    if constexpr (zero_guess) {
+        vec_copy(rhs, r);
+    } else {
+        spmv(A, x, r);
+        vec_axpby(base_t{1}, rhs, base_t{-1}, r);
+    }
 
-    VectorType r0(n);
     vec_copy(r, r0);
     double r0_sqnorm = vec_squaredNorm(r0);
-    const double rhs_sqnorm = vec_squaredNorm(rhs);
+    const double rhs_sqnorm = zero_guess ? r0_sqnorm : vec_squaredNorm(rhs);
     if (rhs_sqnorm == 0) {
         vec_fill(x, base_t{0});
         iters = 0;
@@ -546,17 +572,13 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     double rho = 1;
     double alpha = 1;
     double w = 1;
-    VectorType v(n);
-    VectorType p(n);
     vec_fill(v, base_t{0});
     vec_fill(p, base_t{0});
-    VectorType y(n), z(n);
-    VectorType s(n), t(n);
     const double tol2 = tol * tol * rhs_sqnorm;
     const double eps2 = Eigen::NumTraits<double>::epsilon() * Eigen::NumTraits<double>::epsilon();
     int i = 0;
 
-    double rSquared = vec_squaredNorm(r);
+    double rSquared = r0_sqnorm;
     while (std::isfinite(rSquared) && rSquared > tol2 && i < maxIters) {
         timer::FlatTimer loopTimer("single iteration", i);
 
@@ -713,11 +735,17 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
 // The mixed-precision MPI path is kept separate from the templates above so
 // layout construction and the final gather happen once per solve.
 static bool solve_mpi(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal, size_t& iters,
-                      double& tol_error, double& divergenceNorm) {
+                      double& tol_error, double& divergenceNorm, const std::vector<int>& cuts = {},
+                      std::shared_ptr<MpiMatrixLayout>* cache = nullptr) {
     RECORD_TIMER;
     const bool mixed = envOptions::useMixedPrecision();
     timer::commonTimer timerLayout("mpi layout");
-    MpiMatrixLayout layout(A, mixed);
+    std::shared_ptr<MpiMatrixLayout> temporary;
+    auto& saved = cache ? *cache : temporary;
+    if (!saved) {
+        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts);
+    }
+    const auto& layout = *saved;
     timerLayout.finish();
     mpi_solver::dist_halo_size() = layout.halo_size;
     DistVector<double> rhs_d, x_d, diag_d;
@@ -743,6 +771,7 @@ static bool solve_mpi(const Operator& A, const Field3d& rhs, Field3d& x, const F
     }
     const MpiMatrixView<float> lower(layout);
     DistVector<float> diag_f(static_cast<size_t>(layout.local_n));
+#pragma omp parallel for schedule(static)
     for (int i = 0; i < layout.local_n; ++i) {
         diag_f.data[i] = static_cast<float>(diag_d.data[i]);
     }
@@ -750,6 +779,7 @@ static bool solve_mpi(const Operator& A, const Field3d& rhs, Field3d& x, const F
     DistVector<double> residual(static_cast<size_t>(layout.local_n));
     DistVector<float> correction_rhs(static_cast<size_t>(layout.local_n));
     DistVector<float> correction(static_cast<size_t>(layout.local_n));
+    KrylovWorkspace<DistVector<float>> work(layout.local_n);
     const size_t float_budget = iters / 2;
     size_t used = 0;
     double previous = std::numeric_limits<double>::infinity();
@@ -774,12 +804,13 @@ static bool solve_mpi(const Operator& A, const Field3d& rhs, Field3d& x, const F
         vec_fill(correction, 0.0f);
         size_t correction_iters = float_budget - used;
         double correction_tol = correctionTolerance;
-        bicgstab_iteration_impl(lower, correction_rhs, correction, diag_f, correction_iters, correction_tol,
-                                divergenceNorm);
+        bicgstab_iteration_impl<true>(lower, correction_rhs, correction, diag_f, correction_iters, correction_tol,
+                                     divergenceNorm, &work);
         used += correction_iters;
         if (!(correction_tol <= 0.5)) {
             break;
         }
+#pragma omp parallel for schedule(static)
         for (int i = 0; i < layout.local_n; ++i) {
             x_d.data[i] += norm * static_cast<double>(correction.data[i]);
         }
@@ -820,3 +851,24 @@ bool bicgstab_iteration(const Operator& A, const VectorType& rhs, VectorType& x,
 
 template bool bicgstab_iteration<Field3d>(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal,
                                           size_t& iters, double& tol_error, double& divergenceNorm);
+
+double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution,
+                          const std::vector<int>& cuts, std::shared_ptr<MpiMatrixLayout>* cache) {
+    if (Mpi::num_procs() == 1) {
+        return solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
+    }
+    RECORD_TIMER;
+    Field3d diagonal(A.rows());
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < A.rows(); ++i) {
+        diagonal[i] = 1.0;
+    }
+    size_t iterations = SLE_SOLVER_MAX_ITERATIONS;
+    double error = SLE_SOLVER_TOLERANCE;
+    double divergence = -1;
+    if (!solve_mpi(A, rhs, solution, diagonal, iterations, error, divergence, cuts, cache) || !std::isfinite(error)) {
+        throw std::runtime_error("field solver failed after " + std::to_string(iterations) +
+                                 " iterations; relative residual=" + std::to_string(error));
+    }
+    return divergence;
+}

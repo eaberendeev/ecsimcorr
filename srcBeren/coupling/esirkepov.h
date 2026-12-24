@@ -300,8 +300,14 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
                                const Domain& domain, const PathPolicy& policy, const Deposit& deposit) {
     static_assert(Size == 4, "trajectory deposition uses a common four-node envelope");
     ParticleCurrentPath path{trial.coord, trial.coord, {}, false, false};
-    if (policy.active()) {
-        path = current_particle_path(start, trial, domain, policy, shape_support_radius<ShapeFn>());
+    // A hit on a plane or cylinder requires an outside endpoint.
+    if (!domain.contains(trial.coord)) {
+        if (policy.events) {
+            policy.events->mark_outside();
+        }
+        if (policy.active()) {
+            path = current_particle_path(start, trial, domain, policy, shape_support_radius<ShapeFn>());
+        }
     }
     if (policy.events && path.crossing.clipped) {
         policy.events->record(trial, {path.crossing.fate, path.crossing.face});

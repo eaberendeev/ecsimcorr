@@ -47,9 +47,20 @@ class ParticleBoundaryEvents {
     };
 
     std::vector<std::vector<Entry>> threads_;
+    bool outside_ = false;
 
    public:
     ParticleBoundaryEvents() : threads_(omp_get_max_threads()) {
+    }
+
+    // Also track periodic exits, which need wrapping but have no clipped hit.
+    void mark_outside() {
+#pragma omp atomic write
+        outside_ = true;
+    }
+
+    bool has_outside() const {
+        return outside_;  // read only after the deposition barrier
     }
 
     void record(const Particle& p, ParticleFateResult fate) {

@@ -8,11 +8,11 @@
 #include "runtime/log_macros.h"
 #include "simulation_ecsim_corr.h"
 
-void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
-                                                                double predictor_power) {
+double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt, double predictor_power,
+                                           std::optional<double> kinetic) const {
     RECORD_TIMER;
     if (sort.is_neutral()) {
-        return;
+        return 1.0;
     }
 
     const Field3d fieldEp_corr_full = 0.5 * (fieldE + fieldEn) + fieldE_external;
@@ -24,9 +24,9 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 
     const double corrected_field_power = dot_product_sum(fieldEp_corr_full, currentOnGrid, irange);
 
-    const double energyK = sort.get_kinetic_energy();
+    const double energyK = kinetic ? *kinetic : sort.get_kinetic_energy();
     if (energyK <= 0.0) {
-        return;
+        return 1.0;
     }
     // K' is the kinetic energy after the Boris predictor, including particles
     // whose saved wall fate has not yet been applied. Both P values are powers
@@ -42,6 +42,16 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 
     LOG_STEP("  lambda " << sort.name() << "=" << lambda << "\n");
 
+    return lambda;
+}
+
+void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
+                                                                double predictor_power, std::optional<double> kinetic) {
+    RECORD_TIMER;
+    const double lambda = velocity_scale(sort, dt, predictor_power, kinetic);
+    if (lambda == 1.0) {
+        return;
+    }
     int64_t totalParticles = 0;
     timer::FlatTimer timerWrap("OMP section wrap");
     auto& allCells = sort.cells();
@@ -79,8 +89,8 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
 
     const Field3d rhs = endpoint_rhs(E, B, J, dt);
     Field3d solution = field_system.restrict(E);
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(field_system.IM, field_system.restrict_rhs(rhs),
-                                                                    solution, solution);
+    const double err = solve_field_system(field_system.IM, field_system.restrict_rhs(rhs), solution, {},
+                                          &endpoint_layout_);
     field_system.prolong(solution, rhs, En);
     LOG_STEP("  corr solver error=" << err << "\n");
 }

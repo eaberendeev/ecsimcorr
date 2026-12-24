@@ -8,6 +8,7 @@
 #include "runtime/profiler.h"
 #include "simulation/ecsim/response/response.h"
 #include "utils/memory.h"
+#include "utils/mpi.h"
 
 namespace {
 Vector3I owner_node(const Grid& grid, const FieldBoundaryConditions& boundaries, Vector3I node) {
@@ -216,6 +217,8 @@ void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     // Nonzero I-M entries by their positions in L: both rows are sorted, and the
     // columns of an I-M row are a subset of the columns of the L row.
     const int n = unknowns();
+    cuts.clear();
+    touched_.clear();  // response_pattern initializes all values to zero
     im_start_ = SmartPtr<int>(n + 1);
     im_start_[0] = 0;
 
@@ -256,7 +259,140 @@ void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     }
 }
 
-void EcsimFieldSystem::zero_response() {
+void EcsimFieldSystem::reduce_response() {
+    RECORD_TIMER;
+    const int ranks = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
+    if (ranks == 1) {
+        return;
+    }
+    const int* outer = L.outerIndexPtr();
+    if (cuts.empty()) {
+        cuts.resize(ranks + 1);
+        cuts.back() = unknowns();
+        for (int r = 1; r < ranks; ++r) {
+            const int target = int64_t(L.nonZeros()) * r / ranks;
+            cuts[r] = std::lower_bound(outer, outer + unknowns(), target) - outer;
+        }
+    }
+
+    // CSR columns are identical on every rank. Exchange row numbers first,
+    // then only the corresponding values. Keep self contributions in place.
+    std::vector<int> rows, send_start(ranks + 1), recv_start(ranks + 1);
+    std::vector<int> send_count(ranks), recv_count(ranks);
+    for (int r = 0; r < ranks; ++r) {
+        if (r != rank) {
+            for (int i = cuts[r]; i < cuts[r + 1]; ++i) {
+                if (touched_[i]) {
+                    rows.push_back(i);
+                }
+            }
+        }
+        send_start[r + 1] = rows.size();
+        send_count[r] = send_start[r + 1] - send_start[r];
+    }
+    MPI_Alltoall(send_count.data(), 1, MPI_INT, recv_count.data(), 1, MPI_INT, MPI_COMM_WORLD);
+    for (int r = 0; r < ranks; ++r) {
+        recv_start[r + 1] = recv_start[r] + recv_count[r];
+    }
+    std::vector<int> incoming(recv_start.back());
+    MPI_Alltoallv(rows.data(), send_count.data(), send_start.data(), MPI_INT,
+                  incoming.data(), recv_count.data(), recv_start.data(), MPI_INT, MPI_COMM_WORLD);
+
+    auto offsets = [outer](const std::vector<int>& ids, const std::vector<int>& starts,
+                           std::vector<int>& counts, std::vector<int>& displs) {
+        std::vector<int> pos(ids.size() + 1);
+        for (int i = 0; i < std::ssize(ids); ++i) {
+            const int row = ids[i];
+            const int len = outer[row + 1] - outer[row];
+            if (pos[i] > std::numeric_limits<int>::max() - len) {
+                throw std::overflow_error("MPI response exceeds Alltoallv count range");
+            }
+            pos[i + 1] = pos[i] + len;
+        }
+        for (int r = 0; r < std::ssize(counts); ++r) {
+            displs[r] = pos[starts[r]];
+            counts[r] = pos[starts[r + 1]] - displs[r];
+        }
+        return pos;
+    };
+    std::vector<int> send_disp(ranks), recv_disp(ranks);
+    const auto src = offsets(rows, send_start, send_count, send_disp);
+    const auto dst = offsets(incoming, recv_start, recv_count, recv_disp);
+    packed_.resize(src.back());
+    received_.resize(dst.back());
+    double* values = L.valuePtr();
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < std::ssize(rows); ++i) {
+        std::copy_n(values + outer[rows[i]], src[i + 1] - src[i], packed_.data() + src[i]);
+    }
+    MPI_Alltoallv(packed_.data(), send_count.data(), send_disp.data(), MPI_DOUBLE,
+                  received_.data(), recv_count.data(), recv_disp.data(), MPI_DOUBLE, MPI_COMM_WORLD);
+
+    // Within a sender rows are unique. Different senders may share a row,
+    // so finish each sender before accumulating the next.
+#pragma omp parallel
+    {
+        for (int r = 0; r < ranks; ++r) {
+            if (recv_count[r] == 0) {
+                continue;
+            }
+#pragma omp for schedule(static)
+            for (int i = recv_start[r]; i < recv_start[r + 1]; ++i) {
+                const int row = incoming[i];
+                assert(cuts[rank] <= row && row < cuts[rank + 1]);
+                touched_[row] = 1;
+                double* target = values + outer[row];
+                for (int j = dst[i]; j < dst[i + 1]; ++j) {
+                    target[j - dst[i]] += received_[j];
+                }
+            }
+        }
+    }
+}
+
+Field3d EcsimFieldSystem::apply_response(const Field3d& external) const {
+    if (cuts.empty()) {
+        return L * restrict(external);
+    }
+    const Field3d x = restrict(external);
+    Field3d y(unknowns());
+    const int rank = Mpi::proc_rank();
+    std::vector<int> counts(cuts.size() - 1);
+    for (int r = 0; r < std::ssize(counts); ++r) {
+        counts[r] = cuts[r + 1] - cuts[r];
+    }
+#pragma omp parallel for schedule(static)
+    for (int row = cuts[rank]; row < cuts[rank + 1]; ++row) {
+        double sum = 0;
+        for (Operator::InnerIterator it(L, row); it; ++it) {
+            sum += it.value() * x[it.col()];
+        }
+        y[row] = sum;
+    }
+    MPI_Allgatherv(MPI_IN_PLACE, 0, MPI_DOUBLE, y.data().data(), counts.data(), cuts.data(), MPI_DOUBLE, MPI_COMM_WORLD);
+    return y;
+}
+
+unsigned char* EcsimFieldSystem::zero_response(bool distribute) {
+    if (distribute && Mpi::num_procs() > 1) {
+        RECORD_TIMER;
+        // Includes received rows and local deposits sent to other ranks.
+        // On a rebuild the new pattern is already zero.
+        if (touched_.empty()) {
+            touched_.resize(unknowns());
+        } else {
+            const int* outer = L.outerIndexPtr();
+#pragma omp parallel for schedule(dynamic, 4096)
+            for (int i = 0; i < unknowns(); ++i) {
+                if (touched_[i]) {
+                    std::fill(L.valuePtr() + outer[i], L.valuePtr() + outer[i + 1], 0.0);
+                    touched_[i] = 0;
+                }
+            }
+        }
+        return touched_.data();
+    }
     const int entries = L.nonZeros();
     RECORD_TIMER_PARAMS(int64_t(entries) * int64_t(sizeof(double)), timer::MeasureUnit::byte);
     const VectorView<double> values(L.valuePtr(), entries);
@@ -265,6 +401,7 @@ void EcsimFieldSystem::zero_response() {
     for (int i = 0; i < entries; ++i) {
         values[i] = 0.0;
     }
+    return nullptr;
 }
 
 // An entry of I-M+L is kept when I-M has it or its response exceeds
@@ -291,7 +428,9 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     }
 
     const VectorView<int> starts(predictor_.outerIndexPtr(), n + 1);
-    const int chunks = (n + chunk_rows - 1) / chunk_rows;
+    const int first = cuts.empty() ? 0 : cuts[Mpi::proc_rank()];
+    const int last = cuts.empty() ? n : cuts[Mpi::proc_rank() + 1];
+    const int chunks = (last - first + chunk_rows - 1) / chunk_rows;
     if (chunk_offsets_.size != chunks + 1) {
         chunk_offsets_ = SmartPtr<int>(chunks + 1);
     }
@@ -303,8 +442,8 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     timer::commonTimer timerCount("count kept entries");
 #pragma omp parallel for schedule(dynamic, 1)
     for (int chunk = 0; chunk < chunks; ++chunk) {
-        const int begin = chunk * chunk_rows;
-        const int end = std::min(n, begin + chunk_rows);
+        const int begin = first + chunk * chunk_rows;
+        const int end = std::min(last, begin + chunk_rows);
         int kept = 0;
 
         for (int row = begin; row < end; ++row) {
@@ -324,7 +463,9 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     for (int chunk = 0; chunk < chunks; ++chunk) {
         chunk_offsets[chunk + 1] += chunk_offsets[chunk];
     }
-    starts[0] = 0;
+    // Keep global row numbering for the halo map, with empty remote rows.
+    std::fill_n(predictor_.outerIndexPtr(), first + 1, 0);
+    std::fill_n(predictor_.outerIndexPtr() + last + 1, n - last, chunk_offsets[chunks]);
 
     timer::commonTimer timerResize("predictor_.resizeNonZeros(...)");
     predictor_.resizeNonZeros(chunk_offsets[chunks]);
@@ -337,8 +478,8 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     timer::commonTimer timerFill("fill kept entries");
 #pragma omp parallel for schedule(dynamic, 1)
     for (int chunk = 0; chunk < chunks; ++chunk) {
-        const int begin = chunk * chunk_rows;
-        const int end = std::min(n, begin + chunk_rows);
+        const int begin = first + chunk * chunk_rows;
+        const int end = std::min(last, begin + chunk_rows);
         const int offset = chunk_offsets[chunk];
         int q = offset;
         int k = im_start[begin];

@@ -28,7 +28,7 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
                           const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
                           const std::vector<int8_t>& active_rows = {}, const Operator* united_with = nullptr);
 
-// Flag the storage cells that hold particles of a species; `occupied` has the
+// Add to the existing flags for the storage cells that hold particles of a species; `occupied` has the
 // size of the species cell grid.
 void mark_occupied_cells(const ParticlesArray& species, Array3D<int8_t>& occupied);
 
@@ -58,8 +58,9 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 // cell are written once for all species.
 // With `current`, the predicted current J(x^{n+1/2}, v^n) of all species is
 // added to it in the same pass, from the same magnetic field.
+// With a touched array (one byte per row), record local contributions for sparse exchange.
 template <ShapeType ST = SHAPE>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, double dt,
                         const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
-                        Field3d* current = nullptr);
+                        Field3d* current = nullptr, unsigned char* touched = nullptr);
 }   // namespace ecsim_response

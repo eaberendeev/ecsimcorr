@@ -58,7 +58,11 @@ struct EcsimFieldSystem {
     static constexpr double full_cover_fraction = 0.7;
     // `occupied` has one flag per storage cell (ParticlesArray cell order).
     bool cover_cells(const Array3D<int8_t>& occupied);
-    void zero_response();
+    unsigned char* zero_response(bool distribute = false);
+    // Corr only. After reduction each rank owns [cuts[r], cuts[r+1]) of L and A.
+    void reduce_response();
+    std::vector<int> cuts;
+    Field3d apply_response(const Field3d& external) const;
     // I-M+L without the response entries no particle reached; rows without a plasma
     // response reduce to the compact I-M row. Assembled into a member matrix on
     // each call: the reference stays valid until the next call.
@@ -67,6 +71,8 @@ struct EcsimFieldSystem {
    private:
     void build_response(const std::vector<int8_t>& active_rows);
 
+    std::vector<unsigned char> touched_;
+    std::vector<double> packed_, received_;
     Domain domain_;
     std::array<bool, 3> periodic_;
     Array3D<int8_t> covered_cells_;

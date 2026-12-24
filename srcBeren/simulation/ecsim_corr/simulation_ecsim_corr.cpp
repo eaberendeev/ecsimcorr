@@ -27,6 +27,7 @@
 #include "utils/containers.h"
 
 void SimulationEcsimCorr::init_fields() {
+    endpoint_layout_.reset();
     SimulationEcsimBase::init_fields();
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
     if (corrector_passes_ < 0) {
@@ -57,9 +58,10 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         auto& sp = kv.second.get();
         auto& result = second_half_step[sp.name()];
         fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
-                                         bc_handler.path_policy(sp, domain, &result.boundary_events));
-        allreduce_fields(sp.currentOnGrid);
+                                         bc_handler.path_policy(sp, domain, &result.boundary_events), &result.kinetic);
+        sum_current(sp.currentOnGrid);
         Mpi::allreduce_sum(result.predictor_power);
+        Mpi::allreduce_sum(result.kinetic);
         sp.currentOnGrid *= 0.5;
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
@@ -79,8 +81,8 @@ void SimulationEcsimCorr::deposit_trial_current() {
     fieldJe.setZero();
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
         const ParticlesArray& sp = kv.second.get();
+        // Both half currents are local until the single sum below.
         trial_current_ = sp.currentOnGrid;
-        allreduce_fields(trial_current_);
         trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, trial_current_,
                                          bc_handler.path_policy(sp, domain));
         allreduce_fields(trial_current_);
@@ -122,7 +124,7 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     }
     Field3d solution(field_system.unknowns());
     solution.setZero();
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
+    const double err = solve_field_system(A, rhs, solution, field_system.cuts);
     LOG_STEP("  corrector pass: |(I-M)(E_mid-E')|=" << rhs.norm() << " solver error=" << err << "\n");
     Field3d correction(domain.size(), 3);
     field_system.prolong(solution, correction);
@@ -144,12 +146,14 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
                                                       bc_handler.path_policy(sp, domain, &events));
         // Apply the x^n -> x^{n+1/2} decisions before redistribution changes
         // particle addresses. The snapshots are not used after this call.
-        bc_handler.apply_to_particles(sp, species, domain, &events);
+        if (events.has_outside()) {
+            bc_handler.apply_to_particles(sp, species, domain, &events);
+        }
         sp.update_cells(domain);
     }
 
     // L and the predicted current J(x_{n+1/2}, v_n) in one pass.
-    assembleLmat2(dt);
+    assembleLmat2(dt, true);
 
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
@@ -169,10 +173,16 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
         auto& result = second_half_step.at(sp.name());
         // Only velocities may change here. Apply the decisions made at the
         // crossing velocity before discarding the address snapshots.
-        rescale_velocities_for_energy_balance(sp, dt, result.predictor_power);
-        bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
+        double scale = 1.0;
+        if (result.boundary_events.has_outside()) {
+            // Wall losses and emission must see the corrected velocities.
+            rescale_velocities_for_energy_balance(sp, dt, result.predictor_power, result.kinetic);
+            bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
+        } else {
+            scale = velocity_scale(sp, dt, result.predictor_power, result.kinetic);
+        }
         second_half_step.erase(sp.name());
-        sp.update_cells(domain);
+        sp.update_cells(domain, scale);
     }
 }
 
@@ -205,7 +215,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
             const Field3d residual = quadratic_point_residual();
             Field3d update(field_system.unknowns());
             update.setZero();
-            const double error = solve_linear_system<BicgstabSolver<Field3d>>(A, residual, update, update);
+            const double error = solve_field_system(A, residual, update, field_system.cuts);
             Field3d correction(domain.size(), 3);
             field_system.prolong(update, correction);
             fieldEp += correction;

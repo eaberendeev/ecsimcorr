@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cmath>
+#include <memory>
+#include <vector>
 #include <iterator>
 #include <stdexcept>
 #include <type_traits>
@@ -147,3 +149,12 @@ double solve_linear_system(const Operator& A, const VectorType& rhs, VectorType&
     solve_linear_system_impl(solver, rhs, x, x0, tol);
     return solver.divergenceNorm;
 }
+
+namespace mpi_solver {
+struct MpiMatrixLayout;
+}
+// Supply cuts for a row-distributed predictor. A cache may only be supplied
+// for an immutable matrix and must be cleared on field-system reinitialization.
+double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution,
+                          const std::vector<int>& cuts = {},
+                          std::shared_ptr<mpi_solver::MpiMatrixLayout>* cache = nullptr);
