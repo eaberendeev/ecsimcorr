@@ -103,20 +103,23 @@ void BoundaryConditionHandler::apply_to_particles(
             return true;
         };
 
+        const Vector3I begin = data.local_begin();
+        const Vector3I extent = data.local_extent();
 #pragma omp for collapse(3) schedule(dynamic, 32)
-        for (int ix = 0; ix < nx; ++ix) {
-            for (int iy = 0; iy < ny; ++iy) {
-                for (int iz = 0; iz < nz; ++iz) {
-                    if (data.contains(ix, iy, iz)) {
-                        std::vector<Particle>& cell = data(ix, iy, iz);
+        for (int li = 0; li < extent.x(); ++li) {
+            for (int lj = 0; lj < extent.y(); ++lj) {
+                for (int lk = 0; lk < extent.z(); ++lk) {
+                    const int ix = begin.x() + li;
+                    const int iy = begin.y() + lj;
+                    const int iz = begin.z() + lk;
+                    std::vector<Particle>& cell = data(ix, iy, iz);
 
-                        // Walk backwards: a swapped survivor was already processed.
-                        // Its saved event need not move with the particle's storage address.
-                        for (int i = std::ssize(cell) - 1; i >= 0; --i) {
-                            if (classifyAndRecord(cell[i], ix, iy, iz)) {
-                                std::swap(cell[i], cell.back());
-                                cell.pop_back();
-                            }
+                    // Walk backwards: a swapped survivor was already processed.
+                    // Its saved event need not move with the particle's storage address.
+                    for (int i = std::ssize(cell) - 1; i >= 0; --i) {
+                        if (classifyAndRecord(cell[i], ix, iy, iz)) {
+                            std::swap(cell[i], cell.back());
+                            cell.pop_back();
                         }
                     }
                 }
@@ -129,11 +132,7 @@ void BoundaryConditionHandler::apply_to_particles(
     // добавить новые частицы текущего сорта (отражённые и замкнутые по периодике)
     for (int t = 0; t < nthreads; ++t) {
         for (const Particle& p : local_emitters[t].current_species_particles()) {
-            const Vector3I coord = domain.storage_cell_index(p.coord);
-            /// TODO: some particles are lost here
-            if (particles.contains(coord.x(), coord.y(), coord.z())) {
-                particles.add_particle(p);
-            }
+            particles.add_particle(p);
         }
         // слияние поточной диагностики в общую
         particles.step_state.merge_from(local_diag[t]);

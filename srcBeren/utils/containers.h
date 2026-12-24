@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <algorithm>
 #include <cassert>
+#include <limits>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -171,31 +173,36 @@ class Array3DMpi {
 
     Array3DMpi(const Array3DMpi&) = default;
 
-    Array3DMpi(Array3DMpi&& other) noexcept : data_(std::move(other.data_)), size_(other.size_) {
+    Array3DMpi(Array3DMpi&& other) noexcept
+        : x0_(other.x0_),
+          y0_(other.y0_),
+          z0_(other.z0_),
+          lx_(other.lx_),
+          ly_(other.ly_),
+          lz_(other.lz_),
+          px_(other.px_),
+          py_(other.py_),
+          pz_(other.pz_),
+          data_(std::move(other.data_)),
+          size_(other.size_) {
         other.size_ = {};
     }
 
-    Array3DMpi& operator=(const Array3DMpi& other) {
-        RECORD_TIMER;
+    Array3DMpi& operator=(const Array3DMpi& other) = default;
 
+    Array3DMpi& operator=(Array3DMpi&& other) noexcept {
         if (this == &other) {
             return *this;
         }
-        if (size_ != other.size_) {
-            fatalDimensionMismatch("Array3DMpi copy assignment");
-        }
-        data_ = other.data_;
-        return *this;
-    }
-
-    Array3DMpi& operator=(Array3DMpi&& other) {
-        RECORD_TIMER;
-        if (this == &other) {
-            return *this;
-        }
-        if (size_ != other.size_) {
-            fatalDimensionMismatch("Array3D move assignment");
-        }
+        x0_ = other.x0_;
+        y0_ = other.y0_;
+        z0_ = other.z0_;
+        lx_ = other.lx_;
+        ly_ = other.ly_;
+        lz_ = other.lz_;
+        px_ = other.px_;
+        py_ = other.py_;
+        pz_ = other.pz_;
         data_ = std::move(other.data_);
         size_ = other.size_;
         other.size_ = {};
@@ -204,13 +211,51 @@ class Array3DMpi {
 
     void resize(int n1, int n2, int n3) {
         size_ = Vector3I(n1, n2, n3);
-        const int64_t cells = size_.prod();
-        const int64_t nprocs = Mpi::num_procs();
-        const int64_t myproc = Mpi::proc_rank();
-        start_cell_ = cells * myproc / nprocs;
-        end_cell_ = cells * (myproc + 1) / nprocs;
-
-        data_.resize(end_cell_ - start_cell_);
+        const int nprocs = Mpi::num_procs();
+        const int rank = Mpi::proc_rank();
+        int best_px = 1, best_py = 1, best_pz = 1;
+        int best_score = std::numeric_limits<int>::max();
+        long long best_sq_score = std::numeric_limits<long long>::max();
+        for (int px = 1; px <= nprocs; ++px) {
+            if (nprocs % px != 0) {
+                continue;
+            }
+            for (int py = 1; py <= nprocs / px; ++py) {
+                if ((nprocs / px) % py != 0) {
+                    continue;
+                }
+                const int pz = nprocs / (px * py);
+                const long long dx = (n1 + px - 1) / px;
+                const long long dy = (n2 + py - 1) / py;
+                const long long dz = (n3 + pz - 1) / pz;
+                const int score = static_cast<int>(std::max({dx, dy, dz}));
+                const long long sq_score = dx * dx + dy * dy + dz * dz;
+                if (score < best_score || (score == best_score && sq_score < best_sq_score)) {
+                    best_score = score;
+                    best_sq_score = sq_score;
+                    best_px = px;
+                    best_py = py;
+                    best_pz = pz;
+                }
+            }
+        }
+        px_ = best_px;
+        py_ = best_py;
+        pz_ = best_pz;
+        const int iz = rank / (px_ * py_);
+        const int rem = rank % (px_ * py_);
+        const int iy = rem / px_;
+        const int ix = rem % px_;
+        x0_ = n1 * ix / px_;
+        const int x1 = n1 * (ix + 1) / px_;
+        y0_ = n2 * iy / py_;
+        const int y1 = n2 * (iy + 1) / py_;
+        z0_ = n3 * iz / pz_;
+        const int z1 = n3 * (iz + 1) / pz_;
+        lx_ = x1 - x0_;
+        ly_ = y1 - y0_;
+        lz_ = z1 - z0_;
+        data_.resize(static_cast<size_t>(lx_) * ly_ * lz_);
     }
 
     void resize(const Vector3I& nn) {
@@ -221,26 +266,65 @@ class Array3DMpi {
         std::fill(data_.begin(), data_.end(), T(0));
     }
 
+    bool contains(int i, int j, int k) const {
+        return i >= x0_ && i < x0_ + lx_ && j >= y0_ && j < y0_ + ly_ && k >= z0_ && k < z0_ + lz_;
+    }
+
+    bool contains(int global_index) const {
+        int i, j, k;
+        split_index(global_index, i, j, k);
+        return contains(i, j, k);
+    }
+
+    int local_index(int i, int j, int k) const {
+        assert(contains(i, j, k));
+        return ((i - x0_) * ly_ + (j - y0_)) * lz_ + (k - z0_);
+    }
+
+    void split_index(int global_index, int& i, int& j, int& k) const {
+        const int ny = size_[1];
+        const int nz = size_[2];
+        i = global_index / (ny * nz);
+        const int rem = global_index % (ny * nz);
+        j = rem / nz;
+        k = rem % nz;
+    }
+
+    void global_coords(int local, int& i, int& j, int& k) const {
+        assert(local >= 0 && local < local_size());
+        const int li = local / (ly_ * lz_);
+        const int rem = local % (ly_ * lz_);
+        const int lj = rem / lz_;
+        const int lk = rem % lz_;
+        i = x0_ + li;
+        j = y0_ + lj;
+        k = z0_ + lk;
+    }
+
+    int global_index(int local) const {
+        int i, j, k;
+        global_coords(local, i, j, k);
+        return (i * size_[1] + j) * size_[2] + k;
+    }
+
     T& operator()(int i, int j, int k) {
-        const int index =
-            static_cast<std::size_t>(i) * size_[1] * size_[2] + static_cast<std::size_t>(j) * size_[2] + k;
-        return this->operator()(index);
+        return data_[local_index(i, j, k)];
     }
 
     const T& operator()(int i, int j, int k) const {
-        const int index =
-            static_cast<std::size_t>(i) * size_[1] * size_[2] + static_cast<std::size_t>(j) * size_[2] + k;
-        return this->operator()(index);
+        return data_[local_index(i, j, k)];
     }
 
-    T& operator()(int i) {
-        assert(start_cell_ <= i && i < end_cell_);
-        return data_[i - start_cell_];
+    T& operator()(int global_index) {
+        int i, j, k;
+        split_index(global_index, i, j, k);
+        return (*this)(i, j, k);
     }
 
-    const T& operator()(int i) const {
-        assert(start_cell_ <= i && i < end_cell_);
-        return data_[i - start_cell_];
+    const T& operator()(int global_index) const {
+        int i, j, k;
+        split_index(global_index, i, j, k);
+        return (*this)(i, j, k);
     }
 
     std::vector<T>& data() {
@@ -259,28 +343,42 @@ class Array3DMpi {
         return size_.prod();
     }
 
-    bool contains(int i, int j, int k) const {
-        const int index =
-            static_cast<std::size_t>(i) * size_[1] * size_[2] + static_cast<std::size_t>(j) * size_[2] + k;
-        return contains(index);
+    int local_size() const {
+        return lx_ * ly_ * lz_;
     }
 
-    bool contains(int index) const {
-        return start_cell_ <= index && index < end_cell_;
+    Vector3I local_begin() const {
+        return {x0_, y0_, z0_};
+    }
+
+    Vector3I local_extent() const {
+        return {lx_, ly_, lz_};
+    }
+
+    int owner_rank(int global_index) const {
+        int i, j, k;
+        split_index(global_index, i, j, k);
+        const int ix = block_index(i, px_, size_[0]);
+        const int iy = block_index(j, py_, size_[1]);
+        const int iz = block_index(k, pz_, size_[2]);
+        return ix + px_ * (iy + py_ * iz);
     }
 
    private:
-    int start_cell_;
-    int end_cell_;
+    static int block_index(int coordinate, int blocks, int total) {
+        for (int b = 1; b < blocks; ++b) {
+            if (coordinate < total * b / blocks) {
+                return b - 1;
+            }
+        }
+        return blocks - 1;
+    }
+
+    int x0_ = 0, y0_ = 0, z0_ = 0;
+    int lx_ = 0, ly_ = 0, lz_ = 0;
+    int px_ = 1, py_ = 1, pz_ = 1;
     std::vector<T> data_;
     Vector3I size_;
-
-    bool checkIndex(int i, int j, int k) const {
-        assert(i >= 0 && i < size_[0]);
-        assert(j >= 0 && j < size_[1]);
-        assert(k >= 0 && k < size_[2]);
-        return true;
-    }
 };
 
 template <typename T>
@@ -822,9 +920,13 @@ static inline double dot_product_sum(const Field3d& f, const Field3d& g, const I
     return res;
 }
 
-inline void allreduce_fields(Field3d fields) {
+inline void allreduce_fields(Field3d& fields) {
     RECORD_TIMER;
-    MPI_Allreduce(MPI_IN_PLACE, fields.data().data(), fields.size(), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    if (fields.size() == 0 || Mpi::num_procs() == 1) {
+        return;
+    }
+    MPI_Allreduce(MPI_IN_PLACE, fields.data().data(), static_cast<int>(fields.size()), MPI_DOUBLE, MPI_SUM,
+                  MPI_COMM_WORLD);
 }
 
 #endif

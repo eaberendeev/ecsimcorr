@@ -20,6 +20,7 @@ class ParticlesArray {
     // One shared simulation domain; its address and grid layout outlive this species.
     const Domain& domain_;
     Array3DMpi<std::vector<Particle>> cells_;
+    std::vector<Particle> pending_;
 
    public:
     ParticlesArray(const nlohmann::json& config, const Domain& domain);
@@ -36,6 +37,9 @@ class ParticlesArray {
     SpeciesStepState step_state;
     void add_particle(const Particle& particle);
     void add_particles(const std::vector<Particle>& particles);
+    void exchange_pending();
+    void distribute_external_particles(std::vector<Particle>& particles);
+    void reduce_step_state();
     // Drift and boundary handling must already have placed particles in their
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
     void update_cells(const Domain& domain);
@@ -141,9 +145,10 @@ class ParticlesArray {
     int64_t get_total_num_of_particles() const {
         int64_t count = 0;
 #pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : count)
-        for (int cell = 0; cell < size(); ++cell) {
-            count += std::ssize(cells_(cell));
+        for (int cell = 0; cell < cells_.local_size(); ++cell) {
+            count += std::ssize(cells_.data()[cell]);
         }
+        Mpi::allreduce_sum(count);
         return count;
     }
 

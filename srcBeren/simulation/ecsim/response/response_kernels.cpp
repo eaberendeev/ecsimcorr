@@ -95,33 +95,23 @@ void update_Lmat2(const Particle& particle, const Domain& domain, double charge,
             }
         }
     }
-    for (int i1 = 0; i1 < SMAX; ++i1) {
-        for (int j1 = 0; j1 < SMAX; ++j1) {
-            for (int k1 = 0; k1 < SMAX; ++k1) {
-                const int ix1 = (i1 * SMAX + j1) * SMAX + k1;
-                const Vector3d& s1 = sAll[ix1];
-                const Vector3i& idx1 = idxAll[ix1];
-
-                for (int i2 = 0; i2 < SMAX; ++i2) {
-                    for (int j2 = 0; j2 < SMAX; ++j2) {
-                        for (int k2 = 0; k2 < SMAX; ++k2) {
-                            const int ix2 = (i2 * SMAX + j2) * SMAX + k2;
-                            const Vector3d& s2 = sAll[ix2];
-                            const Vector3i& idx2 = idxAll[ix2];
-
-                            for (int c1 = 0; c1 < 3; ++c1) {
-                                const int rowIndex = idx1[c1];
-                                for (int c2 = 0; c2 < 3; ++c2) {
-                                    const int colIndex = idx2[c2];
-                                    currentBlock(rowIndex, colIndex, c1 * 3 + c2) += s1[c1] * s2[c2] * matB[c1][c2];
-                                }
-                            }
-                        }   // k2
-                    }   // j2
-                }   // i2
-            }   // k1
-        }   // j1
-    }   // i1
+    for (int c1 = 0; c1 < 3; ++c1) {
+        for (int c2 = 0; c2 < 3; ++c2) {
+            // X, Y and Z rows have contiguous runs of 8, 4 and 2 nodes.
+            const int contiguous = 8 >> c2;
+            const double coupling = matB[c1][c2];
+            for (int i = 0; i < SMAX * SMAX * SMAX; ++i) {
+                const double weighted = sAll[i][c1] * coupling;
+                for (int j = 0; j < SMAX * SMAX * SMAX; j += contiguous) {
+                    double* row = &currentBlock(idxAll[i][c1], idxAll[j][c2], c1 * 3 + c2);
+#pragma omp simd
+                    for (int k = 0; k < contiguous; ++k) {
+                        row[k] += weighted * sAll[j + k][c2];
+                    }
+                }
+            }
+        }
+    }
 }
 
 /* The same as update_Lmat2, but deals with an array of coordinates => much better CPU utilization
@@ -281,39 +271,29 @@ void update_Lmat2(const VectorView<const Particle> particles, const Domain& doma
         }
     }
 
-    for (int i1 = 0; i1 < SMAX; ++i1) {
-        for (int j1 = 0; j1 < SMAX; ++j1) {
-            for (int k1 = 0; k1 < SMAX; ++k1) {
-                const int ix1 = (i1 * SMAX + j1) * SMAX + k1;
-                const Vector3i& idx1 = idxAll[ix1];
-                const Eigen::Matrix<double, size, 3>& sLoc1 = sAll(ix1);
-
-                for (int i2 = 0; i2 < SMAX; ++i2) {
-                    for (int j2 = 0; j2 < SMAX; ++j2) {
-                        for (int k2 = 0; k2 < SMAX; ++k2) {
-                            const int ix2 = (i2 * SMAX + j2) * SMAX + k2;
-                            const Vector3i& idx2 = idxAll[ix2];
-                            const Eigen::Matrix<double, size, 3>& sLoc2 = sAll(ix2);
-
-                            for (int c1 = 0; c1 < 3; ++c1) {
-                                const int rowIndex = idx1[c1];
-                                for (int c2 = 0; c2 < 3; ++c2) {
-                                    const int colIndex = idx2[c2];
-                                    const Eigen::Vector<double, size>& matBLoc = matB(c1, c2);
-                                    double acc = 0.0;
+    for (int c1 = 0; c1 < 3; ++c1) {
+        for (int c2 = 0; c2 < 3; ++c2) {
+            const int contiguous = 8 >> c2;
+            const Eigen::Vector<double, size>& matBLoc = matB(c1, c2);
+            for (int i = 0; i < SMAX * SMAX * SMAX; ++i) {
+                Eigen::Matrix<double, size, 1> weighted;
+                for (int l = 0; l < size; ++l)
+                    weighted(l) = sAll(i)(l, c1) * matBLoc(l);
+                for (int j = 0; j < SMAX * SMAX * SMAX; j += contiguous) {
+                    double* row = &currentBlock(idxAll[i][c1], idxAll[j][c2], c1 * 3 + c2);
+                    for (int k = 0; k < contiguous; ++k) {
+                        const auto& sLoc2 = sAll(j + k);
+                        double acc = 0.0;
 #pragma omp simd reduction(+ : acc)
-                                    for (int ix = 0; ix < size; ix += 1) {
-                                        acc += sLoc1(ix, c1) * sLoc2(ix, c2) * matBLoc(ix);
-                                    }
-                                    currentBlock(rowIndex, colIndex, c1 * 3 + c2) += acc;
-                                }
-                            }
-                        }   // k2
-                    }   // j2
-                }   // i2
-            }   // k1
-        }   // j1
-    }   // i1
+                        for (int l = 0; l < size; ++l) {
+                            acc += weighted(l) * sLoc2(l, c2);
+                        }
+                        row[k] += acc;
+                    }
+                }
+            }
+        }
+    }
 }
 
 template void update_Lmat2<2>(const VectorView<const Particle>, const Domain&, double, double, double, const Field3d&,

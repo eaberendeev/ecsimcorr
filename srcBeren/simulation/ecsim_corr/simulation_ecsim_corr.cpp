@@ -58,6 +58,8 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         auto& result = second_half_step[sp.name()];
         fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
                                          bc_handler.path_policy(sp, domain, &result.boundary_events));
+        allreduce_fields(sp.currentOnGrid);
+        Mpi::allreduce_sum(result.predictor_power);
         sp.currentOnGrid *= 0.5;
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
@@ -78,8 +80,10 @@ void SimulationEcsimCorr::deposit_trial_current() {
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
         const ParticlesArray& sp = kv.second.get();
         trial_current_ = sp.currentOnGrid;
+        allreduce_fields(trial_current_);
         trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, trial_current_,
                                          bc_handler.path_policy(sp, domain));
+        allreduce_fields(trial_current_);
         trial_current_ *= 0.5;
         bc_handler.apply_to_fields(trial_current_, FieldType::CURRENT, domain);
         fieldJe += trial_current_;
@@ -97,6 +101,7 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
         deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt, current);
     }
+    allreduce_fields(current);
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
     return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);
@@ -237,6 +242,10 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     // Make them visible to endpoint diagnostics and the next step.
     add_wall_birth_field();
     bc_handler.flush_species(species);
+    for (auto& kv : species) {
+        kv.second->exchange_pending();
+        kv.second->reduce_step_state();
+    }
 }
 
 // Secondaries born on a wall carry its charge back into the domain: their
@@ -252,6 +261,7 @@ void SimulationEcsimCorr::add_wall_birth_field() {
     Field3d current(domain.size(), 3);
     current.setZero();
     deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current);
+    allreduce_fields(current);
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     const IndexRange irange = bc_handler.active_range(domain.grid);
     const double energy_before = 0.5 * dot_product_sum(fieldEn, fieldEn, irange);

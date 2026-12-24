@@ -5,6 +5,7 @@
 
 #include "particle_array.h"
 #include "runtime/profiler.h"
+#include "utils/mpi.h"
 
 ParticleMoments ParticlesArray::diagnostic_moments() const {
     RECORD_TIMER;
@@ -54,30 +55,28 @@ ParticleMoments ParticlesArray::diagnostic_moments() const {
 double ParticlesArray::get_kinetic_energy() const {
     RECORD_TIMER;
     double energy = 0;
-#pragma omp parallel for reduction(+ : energy)
-    for (auto k = 0; k < size(); ++k) {
-        if (contains(k)) {
-            for (const Particle& particle : cells_(k)) {
-                energy += get_energy_particle(particle.velocity, mass(), mpw());
-            }
+#pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : energy)
+    for (int k = 0; k < cells_.local_size(); ++k) {
+        for (const Particle& particle : cells_.data()[k]) {
+            energy += get_energy_particle(particle.velocity, mass(), mpw());
         }
     }
-
+    Mpi::allreduce_sum(energy);
     return energy;
 }
 
 double ParticlesArray::get_kinetic_energy(int dim) const {
     RECORD_TIMER;
     double energy = 0;
-#pragma omp parallel for reduction(+ : energy)
-    for (auto k = 0; k < size(); ++k) {
-        for (const Particle& particle : cells_(k)) {
+#pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : energy)
+    for (int k = 0; k < cells_.local_size(); ++k) {
+        for (const Particle& particle : cells_.data()[k]) {
             Vector3R velocity(0, 0, 0);
             velocity[dim] = particle.velocity[dim];
             energy += get_energy_particle(velocity, mass(), mpw());
         }
     }
-
+    Mpi::allreduce_sum(energy);
     return energy;
 }
 
@@ -86,45 +85,45 @@ Vector3R ParticlesArray::get_kinetic_energy_component() const {
     double enx = 0;
     double eny = 0;
     double enz = 0;
-#pragma omp parallel for reduction(+ : enx) reduction(+ : eny) reduction(+ : enz)
-    for (auto k = 0; k < size(); ++k) {
-        for (const Particle& particle : cells_(k)) {
+#pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : enx, eny, enz)
+    for (int k = 0; k < cells_.local_size(); ++k) {
+        for (const Particle& particle : cells_.data()[k]) {
             auto velocity = particle.velocity;
             enx += get_energy_particle(velocity.x(), mass(), mpw());
             eny += get_energy_particle(velocity.y(), mass(), mpw());
             enz += get_energy_particle(velocity.z(), mass(), mpw());
         }
     }
-
-    return Vector3R(enx, eny, enz);
+    double values[3] = {enx, eny, enz};
+    MPI_Allreduce(MPI_IN_PLACE, values, 3, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    return Vector3R(values[0], values[1], values[2]);
 }
 
 double ParticlesArray::get_kinetic_energy(int dim1, int dim2) const {
     RECORD_TIMER;
     double energy = 0;
-#pragma omp parallel for reduction(+ : energy)
-    for (auto k = 0; k < size(); ++k) {
-        for (const Particle& particle : cells_(k)) {
+#pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : energy)
+    for (int k = 0; k < cells_.local_size(); ++k) {
+        for (const Particle& particle : cells_.data()[k]) {
             Vector3R velocity(0, 0, 0);
             velocity[dim1] = particle.velocity[dim1];
             velocity[dim2] = particle.velocity[dim2];
             energy += get_energy_particle(velocity, mass(), mpw());
         }
     }
-
+    Mpi::allreduce_sum(energy);
     return energy;
 }
 
 EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
     RECORD_TIMER;
     const int num_bins = 1000;
-    // Находим минимальную и максимальную энергии
     double min_energy = std::numeric_limits<double>::max();
     double max_energy = std::numeric_limits<double>::lowest();
 
-#pragma omp parallel for reduction(min : min_energy) reduction(max : max_energy)
-    for (int k = 0; k < size(); ++k) {
-        for (const Particle& particle : cells_(k)) {
+#pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(min : min_energy) reduction(max : max_energy)
+    for (int k = 0; k < cells_.local_size(); ++k) {
+        for (const Particle& particle : cells_.data()[k]) {
             double e = get_energy_particle(particle.velocity, mass(), mpw());
             if (e < min_energy) {
                 min_energy = e;
@@ -134,32 +133,31 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
             }
         }
     }
+    double minmax[2] = {min_energy, max_energy};
+    MPI_Allreduce(MPI_IN_PLACE, &minmax[0], 1, MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &minmax[1], 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    min_energy = minmax[0];
+    max_energy = minmax[1];
 
-    // Обработка случая с одинаковыми энергиями
     if (min_energy == max_energy) {
         min_energy -= 0.1;
         max_energy += 0.1;
     }
     double bin_width = (max_energy - min_energy) / num_bins;
 
-    // Счётчики частиц в бинах
     std::vector<int> counts(num_bins, 0);
-
-// Заполнение гистограммы
 #pragma omp parallel
     {
         std::vector<int> local_counts(num_bins, 0);
-
 #pragma omp for
-        for (int k = 0; k < size(); ++k) {
-            for (const Particle& particle : cells_(k)) {
+        for (int k = 0; k < cells_.local_size(); ++k) {
+            for (const Particle& particle : cells_.data()[k]) {
                 double e = get_energy_particle(particle.velocity, mass(), mpw());
                 int index = static_cast<int>((e - min_energy) / bin_width);
                 index = std::clamp(index, 0, num_bins - 1);
                 local_counts[index]++;
             }
         }
-
 #pragma omp critical
         {
             for (int i = 0; i < num_bins; ++i) {
@@ -167,5 +165,6 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
             }
         }
     }
+    MPI_Allreduce(MPI_IN_PLACE, counts.data(), num_bins, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
     return EnergySpectrum(counts, min_energy, max_energy);
 }

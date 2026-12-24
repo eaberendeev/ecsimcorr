@@ -35,15 +35,22 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
     const Domain& domain = sp.get_domain();
     require_gather_grid(fieldE, domain.grid);
     require_gather_grid(fieldB, domain.grid);
-    const Array3D<std::vector<Particle>>& cells = sp.cells();
+    const Array3DMpi<std::vector<Particle>>& cells = sp.cells();
 
     const double qx = charge * domain.cell_size().x() / (6 * half_dt) * mpw;
     const double qy = charge * domain.cell_size().y() / (6 * half_dt) * mpw;
     const double qz = charge * domain.cell_size().z() / (6 * half_dt) * mpw;
 
-#pragma omp parallel for schedule(dynamic, 64) reduction(+ : predictor_power)
-    for (int pk = 0; pk < cells.capacity(); ++pk) {
-        std::conditional_t<commit, std::vector<Particle>, const std::vector<Particle>>& particles = sp(pk);
+    const Vector3I cell_begin = cells.local_begin();
+    const Vector3I cell_extent = cells.local_extent();
+#pragma omp parallel for schedule(dynamic, 64) collapse(3) reduction(+ : predictor_power)
+    for (int li = 0; li < cell_extent.x(); ++li) {
+        for (int lj = 0; lj < cell_extent.y(); ++lj) {
+            for (int lk = 0; lk < cell_extent.z(); ++lk) {
+        const int ix = cell_begin.x() + li;
+        const int iy = cell_begin.y() + lj;
+        const int iz = cell_begin.z() + lk;
+        std::conditional_t<commit, std::vector<Particle>, const std::vector<Particle>>& particles = sp(ix, iy, iz);
         if (particles.empty()) {
             continue;
         }
@@ -98,6 +105,8 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
             }
         }
         flush_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);
+            }
+        }
     }
 }
 
@@ -150,6 +159,9 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     const CellTiles tiles(particlesData.size(), domain.num_cells(), 3, omp_get_max_threads());
 
     auto deposit_cell = [&](const Vector3I& cell) {
+        if (!particlesData.contains(cell.x(), cell.y(), cell.z())) {
+            return;
+        }
         const std::vector<Particle>& particles = particlesData(cell.x(), cell.y(), cell.z());
         if (particles.empty()) {
             return;

@@ -209,61 +209,46 @@ inline void decompose_esirkepov_current(const Stencil3D<ShapeSize>& start, const
     constexpr Axis Y = Axis::Y;
     constexpr Axis Z = Axis::Z;
 
-    Eigen::Matrix<double, ShapeSize, ShapeSize> prevN;
-    Eigen::Matrix<double, ShapeSize, ShapeSize> prevM;
-    Eigen::Matrix<double, ShapeSize, ShapeSize> prevK;
+    // The transverse weight is constant along a current line. Factor it out of
+    // the longitudinal prefix sum of endpoint weight differences.
+    double prefix[3][ShapeSize - 1];
+    const double scale[] = {qx, qy, qz};
+    for (int a = 0; a < 3; ++a) {
+        const Axis axis = static_cast<Axis>(a);
+        double sum = 0.0;
+        for (int i = 0; i < ShapeSize - 1; ++i) {
+            sum -= scale[a] * (end(i, axis) - start(i, axis));
+            prefix[a][i] = sum;
+        }
+    }
 
-    prevN.fill(0.0);
-    prevM.fill(0.0);
-    prevK.fill(0.0);
-
-    Eigen::Matrix<double, ShapeSize, ShapeSize> wx;
-    Eigen::Matrix<double, ShapeSize, ShapeSize> wy;
-    Eigen::Matrix<double, ShapeSize, ShapeSize> wz;
-
-    Eigen::Vector<double, ShapeSize - 1> scaledDsx;
-    Eigen::Vector<double, ShapeSize - 1> scaledDsy;
-    Eigen::Vector<double, ShapeSize - 1> scaledDsz;
-
-    // Предвычисляем веса для каждой компоненты
+    double wx[ShapeSize][ShapeSize];
+    double wy[ShapeSize][ShapeSize];
+    double wz[ShapeSize][ShapeSize];
     for (int i = 0; i < ShapeSize; ++i) {
         for (int j = 0; j < ShapeSize; ++j) {
-            wx(i, j) = end(i, Y) * (2.0 * end(j, Z) + start(j, Z)) + start(i, Y) * (2.0 * start(j, Z) + end(j, Z));
-            wy(i, j) = end(i, X) * (2.0 * end(j, Z) + start(j, Z)) + start(i, X) * (2.0 * start(j, Z) + end(j, Z));
-            wz(i, j) = end(i, Y) * (2.0 * end(j, X) + start(j, X)) + start(i, Y) * (2.0 * start(j, X) + end(j, X));
+            wx[i][j] = end(i, Y) * (2.0 * end(j, Z) + start(j, Z)) +
+                       start(i, Y) * (2.0 * start(j, Z) + end(j, Z));
+            wy[i][j] = end(i, X) * (2.0 * end(j, Z) + start(j, Z)) +
+                       start(i, X) * (2.0 * start(j, Z) + end(j, Z));
+            wz[i][j] = end(i, X) * (2.0 * end(j, Y) + start(j, Y)) +
+                       start(i, X) * (2.0 * start(j, Y) + end(j, Y));
         }
     }
 
-    for (int i = 0; i < ShapeSize - 1; ++i) {
-        scaledDsx(i) = qx * (end(i, X) - start(i, X));
-        scaledDsy(i) = qy * (end(i, Y) - start(i, Y));
-        scaledDsz(i) = qz * (end(i, Z) - start(i, Z));
-    }
-
-    for (int n = 0; n < ShapeSize - 1; ++n) {
-        // use optimized matrix-scalar operation
-        prevN -= scaledDsx(n) * wx;
-        for (int k = 0; k < ShapeSize; ++k) {
-            for (int m = 0; m < ShapeSize; ++m) {
-                curBuf(n, m, k, X) += prevN(m, k);
-            }
-        }
-    }
-
-    for (int m = 0; m < ShapeSize - 1; ++m) {
-        prevM -= scaledDsy(m) * wy;
-        for (int k = 0; k < ShapeSize; ++k) {
-            for (int n = 0; n < ShapeSize; ++n) {
-                curBuf(n, m, k, Y) += prevM(n, k);
-            }
-        }
-    }
-
-    for (int k = 0; k < ShapeSize - 1; ++k) {
-        prevK -= scaledDsz(k) * wz;
-        for (int n = 0; n < ShapeSize; ++n) {
-            for (int m = 0; m < ShapeSize; ++m) {
-                curBuf(n, m, k, Z) += prevK(m, n);
+    for (int n = 0; n < ShapeSize; ++n) {
+        for (int m = 0; m < ShapeSize; ++m) {
+#pragma omp simd
+            for (int k = 0; k < ShapeSize; ++k) {
+                if (n < ShapeSize - 1) {
+                    curBuf(n, m, k, X) += prefix[0][n] * wx[m][k];
+                }
+                if (m < ShapeSize - 1) {
+                    curBuf(n, m, k, Y) += prefix[1][m] * wy[n][k];
+                }
+                if (k < ShapeSize - 1) {
+                    curBuf(n, m, k, Z) += prefix[2][k] * wz[n][m];
+                }
             }
         }
     }
@@ -344,7 +329,7 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
 }
 
 template <ShapeFunction ShapeFn, int ShapeSize>
-inline void move_and_calc_current_impl_reference(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
+inline void move_and_calc_current_impl_reference(Array3DMpi<std::vector<Particle>>& particlesData, const Domain& domain,
                                                  double charge, double mpw, const double dt, Field3d& fieldJ,
                                                  const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -358,6 +343,9 @@ inline void move_and_calc_current_impl_reference(Array3D<std::vector<Particle>>&
 
 #pragma omp parallel for schedule(dynamic, 64)
     for (int pk = 0; pk < particlesData.capacity(); ++pk) {
+        if (!particlesData.contains(pk)) {
+            continue;
+        }
         std::vector<Particle>& particles = particlesData(pk);
         if (particles.empty()) {
             continue;
@@ -392,7 +380,7 @@ inline void move_and_calc_current_impl_reference(Array3D<std::vector<Particle>>&
 }
 
 template <ShapeFunction ShapeFn, int ShapeSize>
-inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
+inline void move_and_calc_current_impl(Array3DMpi<std::vector<Particle>>& particlesData, const Domain& domain,
                                        double charge, double mpw, const double dt, Field3d& fieldJ,
                                        const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -404,20 +392,20 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
     const double qy = charge * domain.cell_size().y() / (6 * dt) * mpw;
     const double qz = charge * domain.cell_size().z() / (6 * dt) * mpw;
 
-    const int sizeX = particlesData.size().x();
-    const int sizeY = particlesData.size().y();
-    const int sizeZ = particlesData.size().z();
+    const Vector3I begin = particlesData.local_begin();
+    const Vector3I extent = particlesData.local_extent();
 
 #pragma omp parallel
     {
         timer::FlatTimer timer("OMP section");
 
-        // Outgoing particles can still occupy halo bins before boundary handling.
-        // Visit every allocated bin, as the reference path does.
 #pragma omp for schedule(dynamic, 64) collapse(3)
-        for (int i = 0; i < sizeX; ++i) {
-            for (int j = 0; j < sizeY; ++j) {
-                for (int k = 0; k < sizeZ; ++k) {
+        for (int li = 0; li < extent.x(); ++li) {
+            for (int lj = 0; lj < extent.y(); ++lj) {
+                for (int lk = 0; lk < extent.z(); ++lk) {
+                    const int i = begin.x() + li;
+                    const int j = begin.y() + lj;
+                    const int k = begin.z() + lk;
                     std::vector<Particle>& particles = particlesData(i, j, k);
                     if (particles.empty()) {
                         continue;
@@ -456,7 +444,7 @@ inline void move_and_calc_current_impl(Array3D<std::vector<Particle>>& particles
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current(Array3D<std::vector<Particle>>& particlesData, const Domain& domain, double charge,
+inline void move_and_calc_current(Array3DMpi<std::vector<Particle>>& particlesData, const Domain& domain, double charge,
                                   double mpw, const double dt, Field3d& fieldJ,
                                   const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -466,7 +454,7 @@ inline void move_and_calc_current(Array3D<std::vector<Particle>>& particlesData,
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current_reference(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
+inline void move_and_calc_current_reference(Array3DMpi<std::vector<Particle>>& particlesData, const Domain& domain,
                                             double charge, double mpw, const double dt, Field3d& fieldJ,
                                             const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;

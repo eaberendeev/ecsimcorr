@@ -85,6 +85,7 @@ void flush_density_buffer(Field3d& density, const Buffer3d<Size>& buffer, const 
 template <ShapeFunction ShapeFn, int ShapeSize>
 void deposit_density_impl_reference(const ParticlesArray& species, Field3d& densityOnGrid) {
     RECORD_TIMER;
+    const Array3DMpi<std::vector<Particle>>& cells = species.cells();
     const double weight = species.is_neutral() ? species.mpw() : species.mpw() * species.charge();
     constexpr int N = 2 * ShapeSize;
     const Domain& domain = species.get_domain();
@@ -95,6 +96,9 @@ void deposit_density_impl_reference(const ParticlesArray& species, Field3d& dens
 
 #pragma omp parallel for schedule(dynamic, 64)
     for (int cell = 0; cell < species.size(); ++cell) {
+        if (!cells.contains(cell)) {
+            continue;
+        }
         for (const Particle& particle : species(cell)) {
             const Vector3R coord = domain.to_cell_coordinates(particle.coord);
             const Stencil3D<N> stencil = make_deposition_stencil<ShapeFn, N>(coord);
@@ -115,6 +119,7 @@ void deposit_density_impl_reference(const ParticlesArray& species, Field3d& dens
             }
         }
     }
+    allreduce_fields(densityOnGrid);
 }
 
 bool selected_cell(const CellLayers* selected, int i, int j, int k) {

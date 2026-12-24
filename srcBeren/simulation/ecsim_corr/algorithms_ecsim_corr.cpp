@@ -44,12 +44,13 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 
     int64_t totalParticles = 0;
     timer::FlatTimer timerWrap("OMP section wrap");
+    auto& allCells = sort.cells();
 #pragma omp parallel reduction(+ : totalParticles)
     {
-        timer::FlatTimer timerOMP("OMP section", sort.size());
-#pragma omp for schedule(dynamic, sort.omp_granularity())
-        for (auto pk = 0; pk < sort.size(); ++pk) {
-            std::vector<Particle>& currVec = sort(pk);
+        timer::FlatTimer timerOMP("OMP section", allCells.local_size());
+#pragma omp for schedule(dynamic, 256)
+        for (int pk = 0; pk < allCells.local_size(); ++pk) {
+            std::vector<Particle>& currVec = allCells.data()[pk];
             totalParticles += currVec.size();
             for (auto& particle : currVec) {
                 particle.velocity = lambda * particle.velocity;

@@ -42,6 +42,7 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
     field_system.zero_response();
     ecsim_response::accumulate_species<SHAPE>(species, fieldBFull, domain, dt, field_system.unknown_index,
                                               field_system.response_layout, field_system.L, &fieldJp);
+    allreduce_fields(fieldJp);
 }
 
 const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
@@ -51,13 +52,13 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
 
     // (I-M+L) Ep = E + dt/2 (curlB B - J) - L E_external.
     timer::commonTimer timerRhs("make rhs");
-    Field3d storage_rhs = E + 0.5 * dt * (maxwell.curlB * B - J);
+    Field3d curlB = maxwell.curlB * B;
+    Field3d storage_rhs = E + 0.5 * dt * (curlB - J);
     // Ep is overwritten by the solution; until then it holds L E_external on storage.
     field_system.prolong(field_system.L * field_system.restrict(E_ex), Ep);
     storage_rhs -= Ep;
     const Field3d rhs = restrict_field_rhs(storage_rhs);
     timerRhs.finish();
-
     const Operator& A = field_system.predictor_matrix();
     Field3d solution = field_system.restrict(E);
     const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
@@ -169,7 +170,6 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     }
 
     initialize_diagnostic_outputs();
-
     prepare_diagnostic_currents();
     diagnostic_values(*diagnostic_ptr_);
     write_diagnostics(

@@ -2,8 +2,6 @@
 
 #include "runtime/profiler.h"
 
-#include "utils/mpi.h"
-
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -34,14 +32,7 @@ void writeFullProfile(const std::string& filename) {
 }
 
 struct JsonAuxPrinter {
-    JsonAuxPrinter(const std::filesystem::path& path) {
-        const int myproc = Mpi::proc_rank();
-        if (myproc == 0) {
-            fout.open(path);
-        } else {
-            fout.open("/dev/null");
-        }
-
+    JsonAuxPrinter(const std::filesystem::path& path) : fout(path) {
         fout << "[\n";
         isBlockEmpty.push_back(true);
     }
@@ -118,129 +109,104 @@ void writeFullProfile(const char* filename) {
 
     JsonAuxPrinter jsonPrinter(tmpOutFile);
 
-    const int nprocs = Mpi::num_procs();
-    const int myproc = Mpi::proc_rank();
+    for (int64_t thrNum = 0; thrNum < maxThreads; ++thrNum) {
+        std::vector<double> prevBandwidths({0.0});
+        std::vector<double> prevEndTimes({std::numeric_limits<double>::max()});
 
-    for (int proc = 0; proc < nprocs; ++proc) {
-        for (int64_t thrNum = 0; thrNum < maxThreads; ++thrNum) {
-            std::vector<double> prevBandwidths({0.0});
-            std::vector<double> prevEndTimes({std::numeric_limits<double>::max()});
+        const std::string nameBandwidthOmp = "bandwidth for thr" + std::to_string(thrNum);
+        const std::string nameBandwidthMaster = "bandwidth for master thr";
+        const int64_t eventsCount = currEvents[thrNum].val;
 
-            const std::string nameBandwidthOmp = "bandwidth for thr" + std::to_string(thrNum);
-            const std::string nameBandwidthMaster = "bandwidth for master thr";
-            int64_t eventsCount = currEvents[thrNum].val;
+        for (int64_t j = 0; j < eventsCount; ++j) {
+            const Event& event = events[thrNum * maxEventsPerThread + j];
 
-            MPI_Bcast(&eventsCount, 1, MPI_INT64_T, proc, MPI_COMM_WORLD);
-
-            std::vector<Event> eventsBuffer;
-            if (proc == myproc && myproc != 0) {
-                MPI_Send(events + thrNum * maxEventsPerThread, eventsCount * sizeof(Event), MPI_BYTE, 0, 0,
-                         MPI_COMM_WORLD);
-            }
-            if (proc != 0 && myproc == 0) {
-                eventsBuffer.resize(eventsCount);
-                MPI_Recv(eventsBuffer.data(), eventsCount * sizeof(Event), MPI_BYTE, proc, MPI_ANY_TAG, MPI_COMM_WORLD,
-                         MPI_STATUS_IGNORE);
-            }
-            if (myproc != 0) {
+            // handle case, when some timers still unfinished before this function
+            if (event.name == nullptr) {
                 continue;
             }
 
-            const Event* eventPtr = proc == 0 ? events + thrNum * maxEventsPerThread : eventsBuffer.data();
+            using DurationNanoSec = std::chrono::duration<double, std::ratio<1L, 1'000'000'000L>>;
+            const int64_t start = DurationNanoSec(event.start - globalStart).count();
+            const int64_t duration = DurationNanoSec(event.end - event.start).count();
+            const int64_t end = DurationNanoSec(event.end - globalStart).count();
 
-            for (int64_t j = 0; j < eventsCount; ++j) {
-                const Event& event = eventPtr[j];
+            if (duration < envOptions::timerThresholdNs()) {
+                continue;
+            }
 
-                // handle case, when some timers still unfinished before this function
-                if (event.name == nullptr) {
-                    continue;
+            const double gb = event.unit == MeasureUnit::byte ? event.m / 1024.0 / 1024.0 / 1024.0 : 0.0;
+            const double bandwidth = gb / (1e-9 * duration);
+
+            jsonPrinter.startBlock();
+            jsonPrinter.putFieldQuoted("name", event.name);
+            jsonPrinter.putFieldQuoted("ph", 'X');
+            jsonPrinter.putTimeNanoSeconds("ts", start);
+            jsonPrinter.putTimeNanoSeconds("dur", duration);
+            jsonPrinter.putField("tid", thrNum);
+            jsonPrinter.putField("pid", 0);
+            jsonPrinter.startBlockNamed("args");
+            if (event.unit == MeasureUnit::byte) {
+                jsonPrinter.putField("size Gb", gb);
+                if (event.m != -1) {
+                    jsonPrinter.putField("bandwidth Gb/s ", bandwidth);
                 }
-
-                using DurationNanoSec = std::chrono::duration<double, std::ratio<1L, 1'000'000'000L>>;
-                const int64_t start = DurationNanoSec(event.start - globalStart).count();
-                const int64_t duration = DurationNanoSec(event.end - event.start).count();
-                const int64_t end = DurationNanoSec(event.end - globalStart).count();
-
-                if (duration < envOptions::timerThresholdNs()) {
-                    continue;
+            } else if (event.unit == MeasureUnit::byte_no_bandwidth) {
+                jsonPrinter.putField("size Gb (no bandwidth)", gb);
+            } else {
+                if (event.m != -1) {
+                    jsonPrinter.putField("m", event.m);
+                    jsonPrinter.putField("perf", static_cast<double>(event.m) / duration);
                 }
+            }
+            jsonPrinter.finishBlock();
+            jsonPrinter.finishBlock();
 
-                const double gb = event.unit == MeasureUnit::byte ? event.m / 1024.0 / 1024.0 / 1024.0 : 0.0;
-                const double bandwidth = gb / (1e-9 * duration);
+            if (thrNum == 0 && event.isOmp) {
+                continue;
+            }
 
-                jsonPrinter.startBlock();
-                jsonPrinter.putFieldQuoted("name", event.name);
-                jsonPrinter.putFieldQuoted("ph", 'X');
-                jsonPrinter.putTimeNanoSeconds("ts", start);
-                jsonPrinter.putTimeNanoSeconds("dur", duration);
-                jsonPrinter.putField("tid", thrNum);
-                jsonPrinter.putField("pid", proc);
-                jsonPrinter.startBlockNamed("args");
-                if (event.unit == MeasureUnit::byte) {
-                    jsonPrinter.putField("size Gb", gb);
-                    if (event.m != -1) {
-                        jsonPrinter.putField("bandwidth Gb/s ", bandwidth);
-                    }
-                } else if (event.unit == MeasureUnit::byte_no_bandwidth) {
-                    jsonPrinter.putField("size Gb (no bandwidth)", gb);
-                } else {
-                    if (event.m != -1) {
-                        jsonPrinter.putField("m", event.m);
-                        jsonPrinter.putField("perf", static_cast<double>(event.m) / duration);
-                    }
-                }
-                jsonPrinter.finishBlock();
-                jsonPrinter.finishBlock();
+            assert(thrNum == 0 || event.isOmp);
+            const std::string& nameBandwidth = event.isOmp ? nameBandwidthOmp : nameBandwidthMaster;
 
-                if (thrNum == 0 && event.isOmp) {
-                    continue;
-                }
+            jsonPrinter.startBlock();
+            jsonPrinter.putFieldQuoted("name", nameBandwidth);
+            jsonPrinter.putFieldQuoted("ph", 'C');
+            jsonPrinter.putTimeNanoSeconds("ts", start);
+            jsonPrinter.putField("tid", thrNum);
+            jsonPrinter.putField("pid", 0);
+            jsonPrinter.startBlockNamed("args");
+            jsonPrinter.putField("value", bandwidth);
+            jsonPrinter.finishBlock();
+            jsonPrinter.finishBlock();
 
-                assert(thrNum == 0 || event.isOmp);
-                const std::string& nameBandwidth = event.isOmp ? nameBandwidthOmp : nameBandwidthMaster;
+            while (end > prevEndTimes.back()) {
+                prevBandwidths.pop_back();
+                prevEndTimes.pop_back();
+            }
 
-                jsonPrinter.startBlock();
-                jsonPrinter.putFieldQuoted("name", nameBandwidth);
-                jsonPrinter.putFieldQuoted("ph", 'C');
-                jsonPrinter.putTimeNanoSeconds("ts", start);
-                jsonPrinter.putField("tid", thrNum);
-                jsonPrinter.putField("pid", proc);
-                jsonPrinter.startBlockNamed("args");
-                jsonPrinter.putField("value", bandwidth);
-                jsonPrinter.finishBlock();
-                jsonPrinter.finishBlock();
+            jsonPrinter.startBlock();
+            jsonPrinter.putFieldQuoted("name", nameBandwidth);
+            jsonPrinter.putFieldQuoted("ph", 'C');
+            jsonPrinter.putTimeNanoSeconds("ts", end);
+            jsonPrinter.putField("tid", thrNum);
+            jsonPrinter.putField("pid", 0);
+            jsonPrinter.startBlockNamed("args");
+            jsonPrinter.putField("value", prevBandwidths.back());
+            jsonPrinter.finishBlock();
+            jsonPrinter.finishBlock();
 
-                while (end > prevEndTimes.back()) {
-                    prevBandwidths.pop_back();
-                    prevEndTimes.pop_back();
-                }
+            prevBandwidths.push_back(bandwidth);
+            prevEndTimes.push_back(end);
 
-                jsonPrinter.startBlock();
-                jsonPrinter.putFieldQuoted("name", nameBandwidth);
-                jsonPrinter.putFieldQuoted("ph", 'C');
-                jsonPrinter.putTimeNanoSeconds("ts", end);
-                jsonPrinter.putField("tid", thrNum);
-                jsonPrinter.putField("pid", proc);
-                jsonPrinter.startBlockNamed("args");
-                jsonPrinter.putField("value", prevBandwidths.back());
-                jsonPrinter.finishBlock();
-                jsonPrinter.finishBlock();
-
-                prevBandwidths.push_back(bandwidth);
-                prevEndTimes.push_back(end);
-
-                if (!jsonPrinter.fout) {
-                    std::cerr << "Unable to write profile data to a temperrray file" << tmpOutFile << ", abort writing"
-                              << std::endl;
-                    return;
-                }
+            if (!jsonPrinter.fout) {
+                std::cerr << "Unable to write profile data to a temperrray file" << tmpOutFile << ", abort writing"
+                          << std::endl;
+                return;
             }
         }
     }
 
-    if (myproc == 0) {
-        std::filesystem::rename(tmpOutFile, outFile);
-    }
+    std::filesystem::rename(tmpOutFile, outFile);
 }
 
 void clearFullProfile() {

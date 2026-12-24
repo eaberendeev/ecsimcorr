@@ -132,9 +132,14 @@ void Simulation::calculate() {
         }
 
         make_diagnostic(timestep);
-        const double wall_seconds =
+        double wall_seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
-        LOG_STEP("Step wall time: " << std::setprecision(17) << wall_seconds << " s");
+        if (Mpi::num_procs() > 1) {
+            MPI_Allreduce(MPI_IN_PLACE, &wall_seconds, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        }
+        if (Mpi::proc_rank() == 0) {
+            LOG_STEP("Step wall time: " << std::setprecision(17) << wall_seconds << " s");
+        }
 
         timerSimLoop.finish();
         const bool groupEnds =
@@ -153,11 +158,13 @@ void Simulation::calculate() {
             timer::clearFullProfile();
         } else if (timeredSimSteps == 0 && !periodicProfile) {
             timer::commonTimer timerWriteProfile("writing profile");
-            timer::writeFullProfile("profile.json");
+            const std::string suffix = Mpi::num_procs() > 1 ? "_proc_" + std::to_string(Mpi::proc_rank()) : "";
+            timer::writeFullProfile("profile" + suffix + ".json");
             timerWriteProfile.finish();
         } else if (groupEnds) {
             timer::commonTimer timerWriteProfile("writing profile");
-            timer::writeFullProfile("profile_it_" + std::to_string(timestep) + ".json");
+            const std::string suffix = Mpi::num_procs() > 1 ? "_proc_" + std::to_string(Mpi::proc_rank()) : "";
+            timer::writeFullProfile("profile_it_" + std::to_string(timestep) + suffix + ".json");
             timerWriteProfile.finish();
             timer::clearFullProfile();
         }
@@ -199,8 +206,10 @@ void Simulation::init_particles(const nlohmann::json& j) {
     for (auto& kv : species) {
         ParticlesArray& sp = *kv.second;
         if (get_checked<double>(system_config, "k_particles_reservation") > 0.) {
-            for (auto k = 0; k < sp.size(); ++k) {
-                sp(k).reserve(get_checked<double>(system_config, "k_particles_reservation") * sp.particles_per_cell());
+            auto& cells = sp.cells();
+            for (int k = 0; k < cells.local_size(); ++k) {
+                cells.data()[k].reserve(get_checked<double>(system_config, "k_particles_reservation") *
+                                        sp.particles_per_cell());
             }
         }
         if (get_checked<double>(system_config, "StartFromTime") > 0) {
@@ -247,10 +256,10 @@ std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config
 
     if (scheme_name == "ecsim") {
         simulation = std::make_unique<SimulationEcsim>(system_config, particles_config, argc, argv);
-        // } else if (scheme_name == "ecsim_corr") {
-        //     simulation = std::make_unique<SimulationEcsimCorr>(system_config, particles_config, argc, argv);
-        // } else if (scheme_name == "symplectic") {
-        //     simulation = std::make_unique<SimulationSymplectic>(system_config, particles_config, argc, argv);
+    } else if (scheme_name == "ecsim_corr") {
+        simulation = std::make_unique<SimulationEcsimCorr>(system_config, particles_config, argc, argv);
+    } else if (scheme_name == "symplectic") {
+        simulation = std::make_unique<SimulationSymplectic>(system_config, particles_config, argc, argv);
     } else {
         std::cout << "Scheme " << scheme_name << " is not supported\n";
         exit(-1);

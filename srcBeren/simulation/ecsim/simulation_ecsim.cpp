@@ -23,6 +23,7 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
 
         sp.update_cells(domain);
         bc_handler.apply_to_particles(sp, species, domain);
+        sp.exchange_pending();
     }
 
     // L and the predicted current J(x_{n+1/2}, v_n) in one pass.
@@ -70,6 +71,10 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
     // Secondaries did not contribute to this step's current/response.
     // Make them visible to endpoint diagnostics and the next step.
     bc_handler.flush_species(species);
+    for (auto& kv : species) {
+        kv.second->exchange_pending();
+        kv.second->reduce_step_state();
+    }
 }
 
 void SimulationEcsim::prepare_diagnostic_currents() {

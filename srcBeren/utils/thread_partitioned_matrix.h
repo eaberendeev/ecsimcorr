@@ -14,6 +14,59 @@
 #include "util.h"
 #include "utils/mpi.h"
 
+namespace mpi_matrix_detail {
+template <typename Vector>
+inline auto* raw_data(Vector& v) {
+    if constexpr (requires { v.data().data(); }) {
+        return v.data().data();
+    } else {
+        return v.data();
+    }
+}
+
+template <typename T>
+inline MPI_Datatype datatype() {
+    if constexpr (std::is_same_v<T, float>) {
+        return MPI_FLOAT;
+    } else {
+        return MPI_DOUBLE;
+    }
+}
+
+template <typename Vector>
+inline void allgather_rows(Vector& res, const std::vector<int>& counts, const std::vector<int>& displs,
+                           int rank) {
+    if (counts.size() <= 1) {
+        return;
+    }
+    using T = std::remove_reference_t<decltype(res[0])>;
+    T* data = raw_data(res);
+    const int nprocs = static_cast<int>(counts.size());
+    const int count = counts[rank];
+    // Exchange each row block directly into the destination vector. This avoids
+    // the extra full-vector reduction/copy of Allreduce/Allgatherv.
+    std::vector<MPI_Request> requests;
+    requests.reserve(2 * (nprocs - 1));
+    for (int r = 0; r < nprocs; ++r) {
+        if (r == rank || counts[r] == 0) {
+            continue;
+        }
+        MPI_Request req;
+        MPI_Irecv(data + displs[r], counts[r], datatype<T>(), r, 101, MPI_COMM_WORLD, &req);
+        requests.push_back(req);
+    }
+    for (int r = 0; r < nprocs; ++r) {
+        if (r == rank || count == 0) {
+            continue;
+        }
+        MPI_Request req;
+        MPI_Isend(data + displs[rank], count, datatype<T>(), r, 101, MPI_COMM_WORLD, &req);
+        requests.push_back(req);
+    }
+    MPI_Waitall(static_cast<int>(requests.size()), requests.data(), MPI_STATUSES_IGNORE);
+}
+}   // namespace mpi_matrix_detail
+
 namespace thread_partitioned_mat_impl {
 /* Used to find best partitions of thread-partitioned matrix
  */
@@ -148,36 +201,57 @@ struct ThreadPartitionedSparseMatrix {
 
     ThreadPartitionedSparseMatrix(const ThreadPartitionedSparseMatrix& other) = delete;
 
-    ThreadPartitionedSparseMatrix(ThreadPartitionedSparseMatrix&& other) {
-        nthr = other.nthr;
-        nnz = other.nnz;
+    ThreadPartitionedSparseMatrix(ThreadPartitionedSparseMatrix&& other) noexcept
+        : nprocs(other.nprocs),
+          rank(other.rank),
+          nthr(other.nthr),
+          nnz(other.nnz),
+          counts(std::move(other.counts)),
+          displs(std::move(other.displs)),
+          matrices(std::move(other.matrices)) {
         other.nthr = -1;
         other.nnz = -1;
-        matrices = std::move(other.matrices);
     }
 
     template <typename other_t>
     ThreadPartitionedSparseMatrix(const Eigen::SparseMatrix<other_t, MAJOR>& A)
-        : nthr(omp_get_max_threads()), nnz(A.nonZeros()), matrices(nthr) {
+        : nprocs(Mpi::num_procs()), rank(Mpi::proc_rank()), nthr(omp_get_max_threads()),
+          nnz(A.nonZeros()), matrices(nthr) {
         constexpr int64_t sizeofElem =
             (std::max(sizeof(T), sizeof(other_t)) + std::max(sizeof(int), sizeof(A.innerIndexPtr()[0])));
         (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nonZeros() * sizeofElem, timer::MeasureUnit::byte);
+        counts.resize(nprocs);
+        displs.resize(nprocs);
+        for (int r = 0; r < nprocs; ++r) {
+            const int begin = thread_partitioned_mat_impl::findBestPos(A, nthr * r, nthr * nprocs);
+            const int end = thread_partitioned_mat_impl::findBestPos(A, nthr * (r + 1), nthr * nprocs);
+            displs[r] = begin;
+            counts[r] = end - begin;
+        }
 #pragma omp parallel num_threads(nthr)
         {
             checkNumThreads(nthr);
-            matrices[omp_get_thread_num()].init(A);
+            const int tid = omp_get_thread_num();
+            matrices[tid].init(A, tid, nthr, rank, nprocs);
         }
     }
 
     ThreadPartitionedSparseMatrix& operator=(const ThreadPartitionedSparseMatrix& other) = delete;
 
-    ThreadPartitionedSparseMatrix& operator=(ThreadPartitionedSparseMatrix&& other) {
+    ThreadPartitionedSparseMatrix& operator=(ThreadPartitionedSparseMatrix&& other) noexcept {
+        if (this == &other) {
+            return *this;
+        }
+        nprocs = other.nprocs;
+        rank = other.rank;
         nthr = other.nthr;
         nnz = other.nnz;
+        counts = std::move(other.counts);
+        displs = std::move(other.displs);
+        matrices = std::move(other.matrices);
         other.nthr = -1;
         other.nnz = -1;
-        matrices = std::move(other.matrices);
         return *this;
     }
 
@@ -185,11 +259,6 @@ struct ThreadPartitionedSparseMatrix {
     friend void spmv(const ThreadPartitionedSparseMatrix& A, const VectorType& v, VectorType& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.matrices[0].innerIndexes[0]));
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-
-        using TV = const std::remove_reference_t<decltype(v[0])>;
-        using TRes = const std::remove_reference_t<decltype(res[0])>;
-
-        static_assert(std::is_same_v<TV, TRes>);
 
 #pragma omp parallel num_threads(A.nthr)
         {
@@ -213,22 +282,25 @@ struct ThreadPartitionedSparseMatrix {
                 for (int j = start; j < end; ++j) {
                     sum += static_cast<double>(localMat.data[j]) * static_cast<double>(v[localMat.innerIndexes[j]]);
                 }
-                res[i] = static_cast<TRes>(sum);
+                res[i] = static_cast<T>(sum);
             }
         }
+        mpi_matrix_detail::allgather_rows(res, A.counts, A.displs, A.rank);
     }
 
+    int nprocs = 1;
+    int rank = 0;
     int nthr;
     int nnz;   // for timings only
+    std::vector<int> counts;
+    std::vector<int> displs;
     std::vector<SparseSubMatrix> matrices;
 
    private:
     struct SparseSubMatrix {
         template <typename other_t>
-        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A) {
+        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A, int tid, int numThreads, int rank, int nprocs) {
             RECORD_TIMER;
-            const int numThreads = omp_get_num_threads();
-            const int tid = omp_get_thread_num();
 
             threadOwner = tid;
             rowsGlobal = A.rows();
@@ -237,8 +309,8 @@ struct ThreadPartitionedSparseMatrix {
             const int* inner = A.innerIndexPtr();
             const int* outer = A.outerIndexPtr();
 
-            rowStart = thread_partitioned_mat_impl::findBestPos(A, tid, numThreads);
-            rowEnd = thread_partitioned_mat_impl::findBestPos(A, tid + 1, numThreads);
+            rowStart = thread_partitioned_mat_impl::findBestPos(A, numThreads * rank + tid, numThreads * nprocs);
+            rowEnd = thread_partitioned_mat_impl::findBestPos(A, numThreads * rank + tid + 1, numThreads * nprocs);
 
 #pragma omp critical
             {
@@ -399,26 +471,24 @@ struct ThreadPartitionedSparseMatrixView {
     ThreadPartitionedSparseMatrixView(const VectorView<int>& rowStartsIn, const VectorView<int>& rowEndsIn,
                                       const std::vector<VectorView<int>>& innerIndexesGlobIn,
                                       const std::vector<VectorView<int>>& outerIndexesGlobIn,
-                                      const std::vector<VectorView<T>>& dataGlobIn, int nnzIn, int nthrIn)
+                                      const std::vector<VectorView<T>>& dataGlobIn, int nnzIn, int nthrIn,
+                                      const std::vector<int>& countsIn, const std::vector<int>& displsIn, int rankIn)
         : rowStarts(rowStartsIn),
           rowEnds(rowEndsIn),
           innerIndexesGlob(innerIndexesGlobIn),
           outerIndexesGlob(outerIndexesGlobIn),
           dataGlob(dataGlobIn),
           nnz(nnzIn),
-          nthr(nthrIn) {
+          nthr(nthrIn),
+          counts(countsIn),
+          displs(displsIn),
+          rank(rankIn) {
     }
 
-    template <typename VectorTypeV, typename TRes>
-    friend void spmv(const ThreadPartitionedSparseMatrixView& A, const VectorTypeV& v, Mpi::SmartPtrMpi<TRes>& res) {
+    template <typename VectorTypeV, typename VectorTypeR>
+    friend void spmv(const ThreadPartitionedSparseMatrixView& A, const VectorTypeV& v, VectorTypeR& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.innerIndexesGlob[0][0]));
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-
-        using TV = std::remove_const_t<std::remove_reference_t<decltype(v[0])>>;
-        // using TRes = std::remove_const_t<std::remove_reference_t<decltype(res[0])>>;
-
-        static_assert(std::is_same_v<TV, TRes>);
-        MPI_Barrier(MPI_COMM_WORLD);
 #pragma omp parallel num_threads(A.nthr)
         {
             checkNumThreads(A.nthr);
@@ -443,11 +513,10 @@ struct ThreadPartitionedSparseMatrixView {
                 for (int j = start; j < end; ++j) {
                     sum += static_cast<double>(data[j]) * static_cast<double>(v[innerIndexes[j]]);
                 }
-                res[i] = static_cast<TRes>(sum);
+                res[i] = static_cast<T>(sum);
             }
         }
-
-        MPI_Barrier(MPI_COMM_WORLD);
+        mpi_matrix_detail::allgather_rows(res, A.counts, A.displs, A.rank);
     }
 
     const VectorView<int>& rowStarts;
@@ -457,6 +526,9 @@ struct ThreadPartitionedSparseMatrixView {
     const std::vector<VectorView<T>>& dataGlob;
     int nnz;
     int nthr;
+    const std::vector<int>& counts;
+    const std::vector<int>& displs;
+    int rank;
 };
 
 template <typename T1, typename T2>
@@ -473,12 +545,18 @@ struct ThreadPartitionedSparseMatrixArray {
         RECORD_TIMER_PARAMS(A.nonZeros() * sizeofElem, timer::MeasureUnit::byte);
         nnz = A.nonZeros();
 
-        std::cout << "Norm of the input operator: " << A.norm() << std::endl;
-
         const int nprocs = Mpi::num_procs();
-        const int myproc = Mpi::proc_rank();
+        myproc = Mpi::proc_rank();
 
         nthr = omp_get_max_threads();
+        counts.resize(nprocs);
+        displs.resize(nprocs);
+        for (int r = 0; r < nprocs; ++r) {
+            const int begin = thread_partitioned_mat_impl::findBestPos(A, nthr * r, nthr * nprocs);
+            const int end = thread_partitioned_mat_impl::findBestPos(A, nthr * (r + 1), nthr * nprocs);
+            displs[r] = begin;
+            counts[r] = end - begin;
+        }
         innerIndexesGlob.resize(nthr);
         outerIndexesGlob.resize(nthr);
         dataGlob1.resize(nthr);
@@ -556,10 +634,10 @@ struct ThreadPartitionedSparseMatrixArray {
         static_assert(std::is_same_v<T, T1> || std::is_same_v<T, T2>);
         if constexpr (std::is_same_v<T, T1>) {
             return ThreadPartitionedSparseMatrixView<T>(rowStarts, rowEnds, innerIndexesGlob, outerIndexesGlob,
-                                                        dataGlob1, nnz, nthr);
+                                                        dataGlob1, nnz, nthr, counts, displs, myproc);
         } else if constexpr (std::is_same_v<T, T2>) {
             return ThreadPartitionedSparseMatrixView<T>(rowStarts, rowEnds, innerIndexesGlob, outerIndexesGlob,
-                                                        dataGlob2, nnz, nthr);
+                                                        dataGlob2, nnz, nthr, counts, displs, myproc);
         }
     }
 
@@ -577,6 +655,9 @@ struct ThreadPartitionedSparseMatrixArray {
     std::vector<VectorView<int>> outerIndexesGlob;
     std::vector<VectorView<T1>> dataGlob1;
     std::vector<VectorView<T2>> dataGlob2;
+    std::vector<int> counts;
+    std::vector<int> displs;
+    int myproc = 0;
     int nnz;
     int nthr;
 };

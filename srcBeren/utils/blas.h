@@ -164,8 +164,8 @@ static inline void fill(x_t& x, T value) {
 }
 
 // a *= coeff
-template <typename T>
-static inline void scale(Eigen::VectorX<T>& a, T coeff) {
+template <typename T, typename x_t>
+static inline void scale(x_t& a, T coeff) {
     const int size = a.rows();
     RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
 #pragma omp parallel for if (useOmp(size))
@@ -202,9 +202,8 @@ static inline void axpby(T alpha, const x_t& x, T beta, y_t& y) {
 }
 
 // z = alpha * x + beta * y
-template <typename T, typename inner_t = double>
-static inline void sum(const T alpha, const Eigen::VectorX<T>& x, const T beta, const Eigen::VectorX<T>& y,
-                       Eigen::VectorX<T>& z) {
+template <typename T, typename x_t, typename y_t, typename z_t, typename inner_t = double>
+static inline void sum(const T alpha, const x_t& x, const T beta, const y_t& y, z_t& z) {
     assert(x.rows() == y.rows() && x.rows() == z.rows());
     const int size = x.rows();
     RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
