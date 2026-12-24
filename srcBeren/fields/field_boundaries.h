@@ -98,6 +98,10 @@ class FieldBoundaryCondition {
 
     // Грань, для которой задано условие (у OpenBoundaryConditionArray — UNAVAILABLE,
     // т.к. оно может покрывать сразу несколько граней).
+    virtual bool is_periodic_condition() const {
+        return false;
+    }
+
     virtual Face face() const {
         return face_;
     }
@@ -120,6 +124,17 @@ class FieldBoundaryConditions {
         RECORD_TIMER;
         for (const std::unique_ptr<FieldBoundaryCondition>& cond : conditions_) {
             cond->apply_to_fields(fields, field_t, domain);
+        }
+    }
+
+    // Apply all non-periodic field conditions (open/er0/reflect), e.g. when periodic
+    // current folding has already been performed by Mpi::FieldHalo.
+    void apply_nonperiodic_to_fields(Field3d& fields, FieldType field_t, const Domain& domain) const {
+        RECORD_TIMER;
+        for (const std::unique_ptr<FieldBoundaryCondition>& cond : conditions_) {
+            if (!cond->is_periodic_condition()) {
+                cond->apply_to_fields(fields, field_t, domain);
+            }
         }
     }
 

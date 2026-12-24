@@ -142,6 +142,51 @@ void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domai
 
     domain_ = domain;
     periodic_ = {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)};
+    halo_.init(domain.size(), periodic_, GHOST_CELLS);
+
+    // Extract owned-box storage DOF rows of curlB, curlE, and M so hot RHS and
+    // Faraday loops scale linearly with rank count and avoid global allgather_rows.
+    const Vector3I lo = halo_.lo();
+    const Vector3I hi = halo_.hi();
+    local_storage_rows_.clear();
+    local_storage_rows_.reserve(static_cast<size_t>((hi.x() - lo.x()) * (hi.y() - lo.y()) * (hi.z() - lo.z())) * 3);
+    for (int i = lo.x(); i < hi.x(); ++i) {
+        for (int j = lo.y(); j < hi.y(); ++j) {
+            for (int k = lo.z(); k < hi.z(); ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    local_storage_rows_.push_back(domain.vind(i, j, k, d));
+                }
+            }
+        }
+    }
+    const auto slice_local_rows = [this, n](const Operator& global_op) {
+        const int lr_n = static_cast<int>(local_storage_rows_.size());
+        Operator loc(lr_n, n);
+        int* out_outer = loc.outerIndexPtr();
+        out_outer[0] = 0;
+        const int* g_outer = global_op.outerIndexPtr();
+        const int* g_inner = global_op.innerIndexPtr();
+        const double* g_vals = global_op.valuePtr();
+        for (int lr = 0; lr < lr_n; ++lr) {
+            const int s = local_storage_rows_[lr];
+            out_outer[lr + 1] = out_outer[lr] + (g_outer[s + 1] - g_outer[s]);
+        }
+        loc.resizeNonZeros(out_outer[lr_n]);
+        int* out_inner = loc.innerIndexPtr();
+        double* out_vals = loc.valuePtr();
+#pragma omp parallel for schedule(static)
+        for (int lr = 0; lr < lr_n; ++lr) {
+            const int s = local_storage_rows_[lr];
+            const int len = g_outer[s + 1] - g_outer[s];
+            std::copy_n(g_inner + g_outer[s], len, out_inner + out_outer[lr]);
+            std::copy_n(g_vals + g_outer[s], len, out_vals + out_outer[lr]);
+        }
+        return loc;
+    };
+    curlB_local_ = slice_local_rows(stencils.curlB);
+    curlE_local_ = slice_local_rows(stencils.curlE);
+    M_local_ = slice_local_rows(M);
+
     covered_cells_.resize(domain.size());
     node_cells_.resize(domain.size());
     widen_buffer_.resize(domain.size());
@@ -511,29 +556,179 @@ Field3d EcsimFieldSystem::apply_M(const Field3d& field) const {
     return result;
 }
 
-Field3d EcsimFieldSystem::fused_endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J,
-                                             double dt) const {
+void EcsimFieldSystem::fused_predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt,
+                                           Field3d& curlB_out, Field3d& rhs_out) const {
     RECORD_TIMER;
-    const int rows = M.rows();
-    Field3d result(E.sizes(), E.nd());
-    const int* __restrict__ outer = M.outerIndexPtr();
-    const int* __restrict__ inner = M.innerIndexPtr();
-    const double* __restrict__ vals = M.valuePtr();
+    const int lr_n = static_cast<int>(local_storage_rows_.size());
+    const int* __restrict__ srows = local_storage_rows_.data();
+    const int* __restrict__ outer = curlB_local_.outerIndexPtr();
+    const int* __restrict__ inner = curlB_local_.innerIndexPtr();
+    const double* __restrict__ vals = curlB_local_.valuePtr();
+    const double* __restrict__ e_ptr = E.data().data();
+    const double* __restrict__ b_ptr = B.data().data();
+    const double* __restrict__ j_ptr = J.data().data();
+    double* __restrict__ cb_out = curlB_out.data().data();
+    double* __restrict__ y = rhs_out.data().data();
+    const double half_dt = 0.5 * dt;
+#pragma omp parallel for schedule(static)
+    for (int lr = 0; lr < lr_n; ++lr) {
+        const int s = srows[lr];
+        double cb = 0.0;
+        const int b = outer[lr];
+        const int e = outer[lr + 1];
+        for (int k = b; k < e; ++k) {
+            cb += vals[k] * b_ptr[inner[k]];
+        }
+        cb_out[s] = cb;
+        y[s] = e_ptr[s] + half_dt * (cb - j_ptr[s]);
+    }
+}
+
+void EcsimFieldSystem::fused_endpoint_rhs_into(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt,
+                                               Field3d& rhs_out) const {
+    RECORD_TIMER;
+    const int lr_n = static_cast<int>(local_storage_rows_.size());
+    const int* __restrict__ srows = local_storage_rows_.data();
+    const int* __restrict__ outer = M_local_.outerIndexPtr();
+    const int* __restrict__ inner = M_local_.innerIndexPtr();
+    const double* __restrict__ vals = M_local_.valuePtr();
     const double* __restrict__ e_ptr = E.data().data();
     const double* __restrict__ cb_ptr = curlB.data().data();
     const double* __restrict__ j_ptr = J.data().data();
-    double* __restrict__ y = result.data().data();
+    double* __restrict__ y = rhs_out.data().data();
 #pragma omp parallel for schedule(static)
-    for (int row = 0; row < rows; ++row) {
+    for (int lr = 0; lr < lr_n; ++lr) {
+        const int s = srows[lr];
         double me = 0.0;
-        const int b = outer[row];
-        const int e = outer[row + 1];
+        const int b = outer[lr];
+        const int e = outer[lr + 1];
         for (int k = b; k < e; ++k) {
             me += vals[k] * e_ptr[inner[k]];
         }
-        y[row] = e_ptr[row] + dt * (cb_ptr[row] - j_ptr[row]) + me;
+        y[s] = e_ptr[s] + dt * (cb_ptr[s] - j_ptr[s]) + me;
     }
+}
+
+Field3d EcsimFieldSystem::fused_endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J,
+                                             double dt) const {
+    Field3d result(E.sizes(), E.nd());
+    fused_endpoint_rhs_into(E, curlB, J, dt, result);
     return result;
+}
+
+void EcsimFieldSystem::advance_magnetic_field_local(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En,
+                                                    double dt) const {
+    RECORD_TIMER;
+    const int lr_n = static_cast<int>(local_storage_rows_.size());
+    const int* __restrict__ srows = local_storage_rows_.data();
+    const int* __restrict__ outer = curlE_local_.outerIndexPtr();
+    const int* __restrict__ inner = curlE_local_.innerIndexPtr();
+    const double* __restrict__ vals = curlE_local_.valuePtr();
+    const double* __restrict__ b_ptr = B.data().data();
+    const double* __restrict__ e0_ptr = E.data().data();
+    const double* __restrict__ e1_ptr = En.data().data();
+    double* __restrict__ bn_ptr = Bn.data().data();
+    const double half_dt = 0.5 * dt;
+#pragma omp parallel for schedule(static)
+    for (int lr = 0; lr < lr_n; ++lr) {
+        const int s = srows[lr];
+        double ce = 0.0;
+        const int b = outer[lr];
+        const int e = outer[lr + 1];
+        for (int k = b; k < e; ++k) {
+            const int col = inner[k];
+            ce += vals[k] * (e0_ptr[col] + e1_ptr[col]);
+        }
+        bn_ptr[s] = b_ptr[s] - half_dt * ce;
+    }
+    halo_.exchange_halo(Bn.data().data(), 3);
+}
+
+void EcsimFieldSystem::zero_padded(Field3d& field) const {
+    const Vector3I b = halo_.pad_lo();
+    const Vector3I e = halo_.pad_hi();
+    const int ny = field.sizes().y(), nz = field.sizes().z();
+    const int zlen = 3 * (e.z() - b.z());
+    double* __restrict__ dst = field.data().data();
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            std::fill_n(dst + 3 * ((i * ny + j) * nz + b.z()), zlen, 0.0);
+        }
+    }
+}
+
+void EcsimFieldSystem::copy_padded(const Field3d& src, Field3d& dst) const {
+    const Vector3I b = halo_.pad_lo();
+    const Vector3I e = halo_.pad_hi();
+    const int ny = src.sizes().y(), nz = src.sizes().z();
+    const int zlen = 3 * (e.z() - b.z());
+    const double* __restrict__ sp = src.data().data();
+    double* __restrict__ dp = dst.data().data();
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            const int base = 3 * ((i * ny + j) * nz + b.z());
+            std::copy_n(sp + base, zlen, dp + base);
+        }
+    }
+}
+
+void EcsimFieldSystem::sum_padded(const Field3d& a, const Field3d& b_field, Field3d& dst) const {
+    const Vector3I b = halo_.pad_lo();
+    const Vector3I e = halo_.pad_hi();
+    const int ny = a.sizes().y(), nz = a.sizes().z();
+    const int zlen = 3 * (e.z() - b.z());
+    const double* __restrict__ ap = a.data().data();
+    const double* __restrict__ bp = b_field.data().data();
+    double* __restrict__ dp = dst.data().data();
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            const int base = 3 * ((i * ny + j) * nz + b.z());
+#pragma omp simd
+            for (int k = 0; k < zlen; ++k) {
+                dp[base + k] = ap[base + k] + bp[base + k];
+            }
+        }
+    }
+}
+
+void EcsimFieldSystem::scale_owned(Field3d& field, double alpha) const {
+    const Vector3I b = halo_.lo();
+    const Vector3I e = halo_.hi();
+    const int ny = field.sizes().y(), nz = field.sizes().z();
+    const int zlen = 3 * (e.z() - b.z());
+    double* __restrict__ dp = field.data().data();
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            const int base = 3 * ((i * ny + j) * nz + b.z());
+#pragma omp simd
+            for (int k = 0; k < zlen; ++k) {
+                dp[base + k] *= alpha;
+            }
+        }
+    }
+}
+
+void EcsimFieldSystem::add_owned(const Field3d& src, Field3d& dst) const {
+    const Vector3I b = halo_.lo();
+    const Vector3I e = halo_.hi();
+    const int ny = src.sizes().y(), nz = src.sizes().z();
+    const int zlen = 3 * (e.z() - b.z());
+    const double* __restrict__ sp = src.data().data();
+    double* __restrict__ dp = dst.data().data();
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            const int base = 3 * ((i * ny + j) * nz + b.z());
+#pragma omp simd
+            for (int k = 0; k < zlen; ++k) {
+                dp[base + k] += sp[base + k];
+            }
+        }
+    }
 }
 
 double EcsimFieldSystem::solve_maxwell(const Field3d& rhs, Field3d& solution) {
@@ -680,6 +875,85 @@ Field3d EcsimFieldSystem::restrict_rhs(const Field3d& rhs) const {
         }
     }
     return result;
+}
+
+Field3d EcsimFieldSystem::restrict_local(const Field3d& field) const {
+    RECORD_TIMER;
+    Field3d result(local_n_);
+    const int* __restrict__ sidx = storage_index.data() + local_begin_;
+    const double* __restrict__ fp = field.data().data();
+    double* __restrict__ rp = result.data().data();
+#pragma omp parallel for schedule(static)
+    for (int lr = 0; lr < local_n_; ++lr) {
+        rp[lr] = fp[sidx[lr]];
+    }
+    return result;
+}
+
+Field3d EcsimFieldSystem::restrict_rhs_local(const Field3d& rhs) const {
+    RECORD_TIMER;
+    Field3d result = restrict_local(rhs);
+    if (fixed_columns_.nonZeros() != 0) {
+        const int* outer = fixed_columns_.outerIndexPtr();
+        const int* inner = fixed_columns_.innerIndexPtr();
+        const double* vals = fixed_columns_.valuePtr();
+        const double* rptr = rhs.data().data();
+        double* dst = result.data().data();
+#pragma omp parallel for schedule(static)
+        for (int lr = 0; lr < local_n_; ++lr) {
+            double sub = 0.0;
+            for (int j = outer[lr]; j < outer[lr + 1]; ++j) {
+                sub += vals[j] * rptr[inner[j]];
+            }
+            dst[lr] -= sub;
+        }
+    }
+    return result;
+}
+
+void EcsimFieldSystem::prolong_local(const Field3d& local_values, const Field3d& fixed, Field3d& field) const {
+    RECORD_TIMER;
+    const int lr_n = static_cast<int>(local_storage_rows_.size());
+    const int* __restrict__ srows = local_storage_rows_.data();
+    const int* __restrict__ uidx = unknown_index.data();
+    const double* __restrict__ lvals = local_values.data().data();
+    const double* __restrict__ fvals = fixed.data().data();
+    double* __restrict__ dst = field.data().data();
+    const int lb = local_begin_;
+    const int le = local_begin_ + local_n_;
+#pragma omp parallel for schedule(static)
+    for (int lr = 0; lr < lr_n; ++lr) {
+        const int s = srows[lr];
+        const int row = uidx[s];
+        if (row < 0) {
+            dst[s] = fvals[s];
+        } else if (row >= lb && row < le) {
+            dst[s] = lvals[row - lb];
+        }
+    }
+    halo_.exchange_halo(field.data().data(), 3);
+}
+
+void EcsimFieldSystem::prolong_local(const Field3d& local_values, Field3d& field) const {
+    RECORD_TIMER;
+    const int lr_n = static_cast<int>(local_storage_rows_.size());
+    const int* __restrict__ srows = local_storage_rows_.data();
+    const int* __restrict__ uidx = unknown_index.data();
+    const double* __restrict__ lvals = local_values.data().data();
+    double* __restrict__ dst = field.data().data();
+    const int lb = local_begin_;
+    const int le = local_begin_ + local_n_;
+#pragma omp parallel for schedule(static)
+    for (int lr = 0; lr < lr_n; ++lr) {
+        const int s = srows[lr];
+        const int row = uidx[s];
+        if (row < 0) {
+            dst[s] = 0.0;
+        } else if (row >= lb && row < le) {
+            dst[s] = lvals[row - lb];
+        }
+    }
+    halo_.exchange_halo(field.data().data(), 3);
 }
 
 void EcsimFieldSystem::prolong(const Field3d& values, const Field3d& fixed, Field3d& field) const {

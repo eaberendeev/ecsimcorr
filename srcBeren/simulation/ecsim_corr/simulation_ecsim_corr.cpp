@@ -42,27 +42,31 @@ void SimulationEcsimCorr::init_fields() {
 
 void SimulationEcsimCorr::prepare_step(int timestep) {
     SimulationEcsimBase::prepare_step(timestep);
-    fieldJe.setZero();
+    field_system.zero_padded(fieldJe);
 }
 
 SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velocities_and_deposit_second_half_current() {
     RECORD_TIMER;
     const double dt = dt_;
 
-    fieldBFull = fieldB + fieldBInit;
-    Field3d fieldE_full = fieldEp + fieldE_external;
+    // fieldBFull is already computed on [pad_lo, pad_hi) in drift_half_step_and_assemble_response.
+    const Field3d* fieldE_full = &fieldEp;
+    if (has_external_E_) {
+        field_system.sum_padded(fieldEp, fieldE_external, fieldE_full_scratch_);
+        fieldE_full = &fieldE_full_scratch_;
+    }
 
     SecondHalfStepResults second_half_step;
     for (auto& kv : charged_species) {
         auto& sp = kv.second.get();
         auto& result = second_half_step[sp.name()];
-        fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
+        fused_push_and_deposit<SHAPE_CH>(sp, *fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
                                          bc_handler.path_policy(sp, domain, &result.boundary_events), &result.kinetic);
-        Mpi::allreduce_sparse_sum(sp.currentOnGrid.data().data(), static_cast<int>(sp.currentOnGrid.size()));
+        field_system.halo().exchange_add_current(sp.currentOnGrid.data().data(), 3);
         Mpi::allreduce_sum(result.predictor_power);
         Mpi::allreduce_sum(result.kinetic);
-        sp.currentOnGrid *= 0.5;
-        bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
+        field_system.scale_owned(sp.currentOnGrid, 0.5);
+        bc_handler.apply_nonperiodic_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
 
     return second_half_step;
@@ -136,7 +140,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     RECORD_TIMER;
     const double dt = dt_;
 
-    fieldBFull = fieldB + fieldBInit;
+    field_system.sum_padded(fieldB, fieldBInit, fieldBFull);
 
     for (auto& kv : charged_species) {
         auto& sp = kv.second.get();
@@ -156,7 +160,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
 
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
-    bc_handler.apply_to_fields(fieldJp, FieldType::CURRENT, domain);
+    bc_handler.apply_nonperiodic_to_fields(fieldJp, FieldType::CURRENT, domain);
 
     field_system.apply_boundaries_to_L(bc_handler);
 }
@@ -227,17 +231,24 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     // Keep outgoing particles in the same storage until correction and
     // application of these saved decisions. Field solves do not move particles.
     SecondHalfStepResults second_half_step = advance_velocities_and_deposit_second_half_current();
-    collect_current(fieldJe);
+    {
+        timer::commonTimer timerCollect("collect_current_local");
+        field_system.zero_padded(fieldJe);
+        for (const auto& kv : charged_species) {
+            field_system.add_owned(kv.second.get().currentOnGrid, fieldJe);
+        }
+    }
     solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
 
     correct_particle_energy_and_apply_boundaries(second_half_step);
 
-    // calculate fieldB
-    maxwell.advance_magnetic_field(fieldBn, fieldB, fieldE, fieldEn, dt_);
+    // calculate fieldB locally on [lo, hi) + halo sync
+    field_system.advance_magnetic_field_local(fieldBn, fieldB, fieldE, fieldEn, dt_);
     bc_handler.apply_to_fields(fieldBn, FieldType::MAGNETIC, domain);
 
     if (check_continuity) {
+        field_system.halo().gather_all(fieldJe.data().data(), 3);
         const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
         // The secondaries are not in charge_after yet; their birth current is not in fieldJe.
         continuity_ = measure_charge_continuity(*charge_before, charge_after, fieldJe, maxwell.divE, dt);
@@ -272,6 +283,7 @@ void SimulationEcsimCorr::add_wall_birth_field() {
     const double energy_before = 0.5 * dot_product_sum(fieldEn, fieldEn, irange);
     fieldEn -= dt_ * current;
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
+    field_system.halo().exchange_halo(fieldEn.data().data(), 3);
     birth_field_energy_ = 0.5 * dot_product_sum(fieldEn, fieldEn, irange) - energy_before;
 }
 

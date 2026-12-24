@@ -74,6 +74,10 @@ class PeriodicBoundaryCondition : public FieldBoundaryCondition {
     PeriodicBoundaryCondition(Face face) : FieldBoundaryCondition(face) {
     }
 
+    bool is_periodic_condition() const override {
+        return true;
+    }
+
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override;
 };
 

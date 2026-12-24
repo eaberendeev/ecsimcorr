@@ -23,6 +23,11 @@ class IDiagnosticOutput {
         return false;
     }
 
+    // True when this output reads global field arrays (slices, 3D dumps, probes, recovery).
+    virtual bool needs_global_fields(int) const {
+        return true;
+    }
+
     virtual void output(int timestep, const Diagnostics& values, const DiagnosticMeasurements& measured) = 0;
 
     // Called once after the simulation loop: flushes residual averaged windows

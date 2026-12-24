@@ -253,6 +253,514 @@ struct DomainDecomp {
         const int oz = axis_owner(k, global_size.z(), pz);
         return (oz * py + oy) * px + ox;
     }
+
+    Vector3I coords_of(int r) const noexcept {
+        const int iz = r / (px * py);
+        const int rem = r % (px * py);
+        return {rem % px, rem / px, iz};
+    }
+
+    int rank_of(int cx, int cy, int cz) const noexcept {
+        return (cz * py + cy) * px + cx;
+    }
+};
+
+// 3D Cartesian face-halo exchanger for Field3d buffers aligned with DomainDecomp.
+// Replaces global field Allgather/Allreduce with O(surface) 3-sweep neighbor p2p
+// exchanges (halo width H=3 covers Linear, Quadratic Esirkepov, curl, and M).
+// Automatically falls back to global exchange on tiny grids narrower than H.
+class FieldHalo {
+   public:
+    static constexpr int kDefaultHalo = 3;
+
+    FieldHalo() = default;
+
+    void init(const Vector3I& size, const std::array<bool, 3>& periodic, int ghost_cells, int halo = kDefaultHalo) {
+        decomp_.init(size);
+        periodic_ = periodic;
+        ghost_ = ghost_cells;
+        halo_ = halo;
+        p_ = {decomp_.px, decomp_.py, decomp_.pz};
+        coords_ = decomp_.coords_of(decomp_.rank);
+        lo_ = decomp_.local_begin;
+        hi_ = decomp_.local_end;
+        for (int a = 0; a < 3; ++a) {
+            pad_lo_[a] = std::max(0, lo_[a] - halo_);
+            pad_hi_[a] = std::min(size[a], hi_[a] + halo_);
+        }
+        const int overlap = 2 * ghost_ + 1;
+        can_halo_ = true;
+        for (int a = 0; a < 3; ++a) {
+            if (p_[a] > 1) {
+                const int min_width = size[a] / p_[a];
+                if (min_width < halo_) {
+                    can_halo_ = false;
+                }
+                if (periodic_[a] && (size[a] - overlap < overlap || min_width < overlap)) {
+                    can_halo_ = false;
+                }
+            }
+        }
+    }
+
+    const DomainDecomp& decomp() const noexcept {
+        return decomp_;
+    }
+    Vector3I lo() const noexcept {
+        return lo_;
+    }
+    Vector3I hi() const noexcept {
+        return hi_;
+    }
+    Vector3I pad_lo() const noexcept {
+        return pad_lo_;
+    }
+    Vector3I pad_hi() const noexcept {
+        return pad_hi_;
+    }
+    bool can_halo() const noexcept {
+        return can_halo_;
+    }
+
+    // Synchronize the H-cell halo around [lo, hi) and periodic ghost bands.
+    void exchange_halo(double* data, int nd = 3) const {
+        if (decomp_.nprocs <= 1) {
+            return;
+        }
+        if (!can_halo_) {
+            gather_all(data, nd);
+            return;
+        }
+        const Vector3I size = decomp_.global_size;
+        for (int a = 0; a < 3; ++a) {
+            if (p_[a] <= 1) {
+                continue;
+            }
+            Vector3I t_lo = lo_;
+            Vector3I t_hi = hi_;
+            for (int prev = 0; prev < a; ++prev) {
+                t_lo[prev] = pad_lo_[prev];
+                t_hi[prev] = pad_hi_[prev];
+            }
+
+            // 1) Synchronize periodic ghost bands across opposite ends of axis `a`.
+            if (periodic_[a]) {
+                const int period = size[a] - 2 * ghost_ - 1;
+                if (coords_[a] == 0) {
+                    Vector3I peer = coords_;
+                    peer[a] = p_[a] - 1;
+                    const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                    const size_t send_n = slab_size(t_lo, t_hi, a, ghost_ + 1, nd);
+                    const size_t recv_n = slab_size(t_lo, t_hi, a, ghost_, nd);
+                    send_lo_.resize(send_n);
+                    recv_lo_.resize(recv_n);
+                    pack_slab(data, size, nd, t_lo, t_hi, a, ghost_, 2 * ghost_ + 1, send_lo_.data());
+                    MPI_Request reqs[2];
+                    MPI_Irecv(recv_lo_.data(), static_cast<int>(recv_n), MPI_DOUBLE, peer_rank, 410 + a,
+                              MPI_COMM_WORLD, &reqs[0]);
+                    MPI_Isend(send_lo_.data(), static_cast<int>(send_n), MPI_DOUBLE, peer_rank, 420 + a,
+                              MPI_COMM_WORLD, &reqs[1]);
+                    MPI_Waitall(2, reqs, MPI_STATUSES_IGNORE);
+                    unpack_slab(data, size, nd, t_lo, t_hi, a, 0, ghost_, recv_lo_.data());
+                } else if (coords_[a] == p_[a] - 1) {
+                    Vector3I peer = coords_;
+                    peer[a] = 0;
+                    const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                    const size_t send_n = slab_size(t_lo, t_hi, a, ghost_, nd);
+                    const size_t recv_n = slab_size(t_lo, t_hi, a, ghost_ + 1, nd);
+                    send_hi_.resize(send_n);
+                    recv_hi_.resize(recv_n);
+                    pack_slab(data, size, nd, t_lo, t_hi, a, period, period + ghost_, send_hi_.data());
+                    MPI_Request reqs[2];
+                    MPI_Irecv(recv_hi_.data(), static_cast<int>(recv_n), MPI_DOUBLE, peer_rank, 420 + a,
+                              MPI_COMM_WORLD, &reqs[0]);
+                    MPI_Isend(send_hi_.data(), static_cast<int>(send_n), MPI_DOUBLE, peer_rank, 410 + a,
+                              MPI_COMM_WORLD, &reqs[1]);
+                    MPI_Waitall(2, reqs, MPI_STATUSES_IGNORE);
+                    unpack_slab(data, size, nd, t_lo, t_hi, a, period + ghost_, size[a], recv_hi_.data());
+                }
+            }
+
+            // 2) Exchange internal H-cell halos with adjacent ranks along axis `a`.
+            const bool has_prev = coords_[a] > 0;
+            const bool has_next = coords_[a] + 1 < p_[a];
+            const size_t slab_n = slab_size(t_lo, t_hi, a, halo_, nd);
+            MPI_Request reqs[4];
+            int nreq = 0;
+            if (has_prev) {
+                Vector3I peer = coords_;
+                peer[a] = coords_[a] - 1;
+                const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                send_lo_.resize(slab_n);
+                recv_lo_.resize(slab_n);
+                pack_slab(data, size, nd, t_lo, t_hi, a, lo_[a], lo_[a] + halo_, send_lo_.data());
+                MPI_Irecv(recv_lo_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 430 + a, MPI_COMM_WORLD,
+                          &reqs[nreq++]);
+                MPI_Isend(send_lo_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 440 + a, MPI_COMM_WORLD,
+                          &reqs[nreq++]);
+            }
+            if (has_next) {
+                Vector3I peer = coords_;
+                peer[a] = coords_[a] + 1;
+                const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                send_hi_.resize(slab_n);
+                recv_hi_.resize(slab_n);
+                pack_slab(data, size, nd, t_lo, t_hi, a, hi_[a] - halo_, hi_[a], send_hi_.data());
+                MPI_Irecv(recv_hi_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 440 + a, MPI_COMM_WORLD,
+                          &reqs[nreq++]);
+                MPI_Isend(send_hi_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 430 + a, MPI_COMM_WORLD,
+                          &reqs[nreq++]);
+            }
+            if (nreq > 0) {
+                MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
+            }
+            if (has_prev) {
+                unpack_slab(data, size, nd, t_lo, t_hi, a, lo_[a] - halo_, lo_[a], recv_lo_.data());
+            }
+            if (has_next) {
+                unpack_slab(data, size, nd, t_lo, t_hi, a, hi_[a], hi_[a] + halo_, recv_hi_.data());
+            }
+        }
+    }
+
+    // Sum deposited halo currents from neighbors into [lo, hi) and fold periodic
+    // overlap bands so [lo, hi) holds exact global currents.
+    void exchange_add_current(double* data, int nd = 3) const {
+        const Vector3I size = decomp_.global_size;
+        const int overlap = 2 * ghost_ + 1;
+
+        if (decomp_.nprocs > 1 && !can_halo_) {
+            allreduce_sparse_sum(data, size.prod() * nd);
+            for (int a = 0; a < 3; ++a) {
+                if (periodic_[a]) {
+                    fold_local_periodic(data, size, nd, Vector3I(0, 0, 0), size, a, overlap);
+                }
+            }
+            return;
+        }
+
+        // 1) Reverse 3-sweep (Z -> Y -> X) adds halo deposits into owners and clears sent halos.
+        if (decomp_.nprocs > 1) {
+            for (int a = 2; a >= 0; --a) {
+                if (p_[a] <= 1) {
+                    continue;
+                }
+                Vector3I t_lo = lo_;
+                Vector3I t_hi = hi_;
+                for (int prev = 0; prev < a; ++prev) {
+                    t_lo[prev] = pad_lo_[prev];
+                    t_hi[prev] = pad_hi_[prev];
+                }
+                const bool has_prev = coords_[a] > 0;
+                const bool has_next = coords_[a] + 1 < p_[a];
+                const size_t slab_n = slab_size(t_lo, t_hi, a, halo_, nd);
+                MPI_Request reqs[4];
+                int nreq = 0;
+                if (has_prev) {
+                    Vector3I peer = coords_;
+                    peer[a] = coords_[a] - 1;
+                    const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                    send_lo_.resize(slab_n);
+                    recv_lo_.resize(slab_n);
+                    pack_and_zero_slab(data, size, nd, t_lo, t_hi, a, lo_[a] - halo_, lo_[a], send_lo_.data());
+                    MPI_Irecv(recv_lo_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 450 + a,
+                              MPI_COMM_WORLD, &reqs[nreq++]);
+                    MPI_Isend(send_lo_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 460 + a,
+                              MPI_COMM_WORLD, &reqs[nreq++]);
+                }
+                if (has_next) {
+                    Vector3I peer = coords_;
+                    peer[a] = coords_[a] + 1;
+                    const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                    send_hi_.resize(slab_n);
+                    recv_hi_.resize(slab_n);
+                    pack_and_zero_slab(data, size, nd, t_lo, t_hi, a, hi_[a], hi_[a] + halo_, send_hi_.data());
+                    MPI_Irecv(recv_hi_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 460 + a,
+                              MPI_COMM_WORLD, &reqs[nreq++]);
+                    MPI_Isend(send_hi_.data(), static_cast<int>(slab_n), MPI_DOUBLE, peer_rank, 450 + a,
+                              MPI_COMM_WORLD, &reqs[nreq++]);
+                }
+                if (nreq > 0) {
+                    MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
+                }
+                if (has_prev) {
+                    unpack_add_slab(data, size, nd, t_lo, t_hi, a, lo_[a], lo_[a] + halo_, recv_lo_.data());
+                }
+                if (has_next) {
+                    unpack_add_slab(data, size, nd, t_lo, t_hi, a, hi_[a] - halo_, hi_[a], recv_hi_.data());
+                }
+            }
+        }
+
+        // 2) Fold periodic overlap bands along each periodic axis (X -> Y -> Z).
+        for (int a = 0; a < 3; ++a) {
+            if (!periodic_[a]) {
+                continue;
+            }
+            if (p_[a] == 1) {
+                fold_local_periodic(data, size, nd, lo_, hi_, a, overlap);
+            } else {
+                const int period = size[a] - overlap;
+                if (coords_[a] == 0) {
+                    Vector3I peer = coords_;
+                    peer[a] = p_[a] - 1;
+                    const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                    const size_t n = slab_size(lo_, hi_, a, overlap, nd);
+                    send_lo_.resize(n);
+                    recv_lo_.resize(n);
+                    pack_slab(data, size, nd, lo_, hi_, a, 0, overlap, send_lo_.data());
+                    MPI_Request reqs[2];
+                    MPI_Irecv(recv_lo_.data(), static_cast<int>(n), MPI_DOUBLE, peer_rank, 470 + a, MPI_COMM_WORLD,
+                              &reqs[0]);
+                    MPI_Isend(send_lo_.data(), static_cast<int>(n), MPI_DOUBLE, peer_rank, 480 + a, MPI_COMM_WORLD,
+                              &reqs[1]);
+                    MPI_Waitall(2, reqs, MPI_STATUSES_IGNORE);
+                    unpack_add_slab(data, size, nd, lo_, hi_, a, 0, overlap, recv_lo_.data());
+                } else if (coords_[a] == p_[a] - 1) {
+                    Vector3I peer = coords_;
+                    peer[a] = 0;
+                    const int peer_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
+                    const size_t n = slab_size(lo_, hi_, a, overlap, nd);
+                    send_hi_.resize(n);
+                    recv_hi_.resize(n);
+                    pack_slab(data, size, nd, lo_, hi_, a, period, size[a], send_hi_.data());
+                    MPI_Request reqs[2];
+                    MPI_Irecv(recv_hi_.data(), static_cast<int>(n), MPI_DOUBLE, peer_rank, 480 + a, MPI_COMM_WORLD,
+                              &reqs[0]);
+                    MPI_Isend(send_hi_.data(), static_cast<int>(n), MPI_DOUBLE, peer_rank, 470 + a, MPI_COMM_WORLD,
+                              &reqs[1]);
+                    MPI_Waitall(2, reqs, MPI_STATUSES_IGNORE);
+                    unpack_add_slab(data, size, nd, lo_, hi_, a, period, size[a], recv_hi_.data());
+                }
+            }
+        }
+    }
+
+    // Assemble a globally complete field from every rank's owned box [lo, hi).
+    // Used only for infrequent global diagnostics, recovery I/O, or tiny-grid fallback.
+    void gather_all(double* data, int nd = 3) const {
+        if (decomp_.nprocs <= 1) {
+            return;
+        }
+        const Vector3I size = decomp_.global_size;
+        const int nprocs = decomp_.nprocs;
+        std::vector<int> counts(nprocs), displs(nprocs);
+        int total = 0;
+        for (int r = 0; r < nprocs; ++r) {
+            const auto [b, e] = decomp_.box_of(r);
+            counts[r] = (e.x() - b.x()) * (e.y() - b.y()) * (e.z() - b.z()) * nd;
+            displs[r] = total;
+            total += counts[r];
+        }
+        std::vector<double> send_buf(static_cast<size_t>(counts[decomp_.rank]));
+        pack_box(data, size, nd, lo_, hi_, send_buf.data());
+        std::vector<double> recv_buf(static_cast<size_t>(total));
+        MPI_Allgatherv(send_buf.data(), counts[decomp_.rank], MPI_DOUBLE, recv_buf.data(), counts.data(), displs.data(),
+                       MPI_DOUBLE, MPI_COMM_WORLD);
+        for (int r = 0; r < nprocs; ++r) {
+            if (r == decomp_.rank) {
+                continue;
+            }
+            const auto [b, e] = decomp_.box_of(r);
+            unpack_box(data, size, nd, b, e, recv_buf.data() + displs[r]);
+        }
+    }
+
+   private:
+    static size_t slab_size(const Vector3I& t_lo, const Vector3I& t_hi, int axis, int width, int nd) noexcept {
+        Vector3I ext = t_hi - t_lo;
+        ext[axis] = width;
+        return static_cast<size_t>(ext.x()) * ext.y() * ext.z() * nd;
+    }
+
+    static void box_bounds(const Vector3I& t_lo, const Vector3I& t_hi, int axis, int a0, int a1, Vector3I& b,
+                           Vector3I& e) noexcept {
+        b = t_lo;
+        e = t_hi;
+        b[axis] = a0;
+        e[axis] = a1;
+    }
+
+    static void pack_box(const double* data, const Vector3I& size, int nd, const Vector3I& b, const Vector3I& e,
+                         double* out) noexcept {
+        const int ny = size.y(), nz = size.z();
+        const int zlen = (e.z() - b.z()) * nd;
+        const int dy = e.y() - b.y();
+#pragma omp parallel for collapse(2) schedule(static) if ((e.x() - b.x()) * dy * zlen >= 16384)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                const double* src = data + nd * ((i * ny + j) * nz + b.z());
+                double* dst = out + static_cast<size_t>((i - b.x()) * dy + (j - b.y())) * zlen;
+                std::copy_n(src, zlen, dst);
+            }
+        }
+    }
+
+    static void unpack_box(double* data, const Vector3I& size, int nd, const Vector3I& b, const Vector3I& e,
+                           const double* in) noexcept {
+        const int ny = size.y(), nz = size.z();
+        const int zlen = (e.z() - b.z()) * nd;
+        const int dy = e.y() - b.y();
+#pragma omp parallel for collapse(2) schedule(static) if ((e.x() - b.x()) * dy * zlen >= 16384)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                double* dst = data + nd * ((i * ny + j) * nz + b.z());
+                const double* src = in + static_cast<size_t>((i - b.x()) * dy + (j - b.y())) * zlen;
+                std::copy_n(src, zlen, dst);
+            }
+        }
+    }
+
+    static void pack_slab(const double* data, const Vector3I& size, int nd, const Vector3I& t_lo, const Vector3I& t_hi,
+                          int axis, int a0, int a1, double* out) noexcept {
+        Vector3I b, e;
+        box_bounds(t_lo, t_hi, axis, a0, a1, b, e);
+        pack_box(data, size, nd, b, e, out);
+    }
+
+    static void unpack_slab(double* data, const Vector3I& size, int nd, const Vector3I& t_lo, const Vector3I& t_hi,
+                            int axis, int a0, int a1, const double* in) noexcept {
+        Vector3I b, e;
+        box_bounds(t_lo, t_hi, axis, a0, a1, b, e);
+        unpack_box(data, size, nd, b, e, in);
+    }
+
+    static void pack_and_zero_slab(double* data, const Vector3I& size, int nd, const Vector3I& t_lo,
+                                   const Vector3I& t_hi, int axis, int a0, int a1, double* out) noexcept {
+        Vector3I b, e;
+        box_bounds(t_lo, t_hi, axis, a0, a1, b, e);
+        const int ny = size.y(), nz = size.z();
+        const int zlen = (e.z() - b.z()) * nd;
+        const int dy = e.y() - b.y();
+#pragma omp parallel for collapse(2) schedule(static) if ((e.x() - b.x()) * dy * zlen >= 16384)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                double* src = data + nd * ((i * ny + j) * nz + b.z());
+                double* dst = out + static_cast<size_t>((i - b.x()) * dy + (j - b.y())) * zlen;
+                std::copy_n(src, zlen, dst);
+                std::fill_n(src, zlen, 0.0);
+            }
+        }
+    }
+
+    static void unpack_add_slab(double* data, const Vector3I& size, int nd, const Vector3I& t_lo, const Vector3I& t_hi,
+                                int axis, int a0, int a1, const double* in) noexcept {
+        Vector3I b, e;
+        box_bounds(t_lo, t_hi, axis, a0, a1, b, e);
+        const int ny = size.y(), nz = size.z();
+        const int zlen = (e.z() - b.z()) * nd;
+        const int dy = e.y() - b.y();
+#pragma omp parallel for collapse(2) schedule(static) if ((e.x() - b.x()) * dy * zlen >= 16384)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                double* __restrict__ dst = data + nd * ((i * ny + j) * nz + b.z());
+                const double* __restrict__ src = in + static_cast<size_t>((i - b.x()) * dy + (j - b.y())) * zlen;
+#pragma omp simd
+                for (int k = 0; k < zlen; ++k) {
+                    dst[k] += src[k];
+                }
+            }
+        }
+    }
+
+    static void fold_local_periodic(double* data, const Vector3I& size, int nd, const Vector3I& lo, const Vector3I& hi,
+                                    int axis, int overlap) {
+        const int period = size[axis] - overlap;
+        const int ny = size.y(), nz = size.z();
+        const auto idx = [ny, nz, nd](int i, int j, int k, int d) noexcept {
+            return d + nd * ((i * ny + j) * nz + k);
+        };
+        if (period < overlap) {
+            const int ghost = (overlap - 1) / 2;
+            const int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+            std::vector<double> sums(static_cast<size_t>(period));
+            for (int u = lo[a1]; u < hi[a1]; ++u) {
+                for (int v = lo[a2]; v < hi[a2]; ++v) {
+                    Vector3I node;
+                    node[a1] = u;
+                    node[a2] = v;
+                    for (int d = 0; d < nd; ++d) {
+                        std::fill(sums.begin(), sums.end(), 0.0);
+                        for (int k = 0; k < size[axis]; ++k) {
+                            node[axis] = k;
+                            int mod = (k - ghost) % period;
+                            if (mod < 0) mod += period;
+                            sums[mod] += data[idx(node.x(), node.y(), node.z(), d)];
+                        }
+                        for (int k = 0; k < size[axis]; ++k) {
+                            node[axis] = k;
+                            int mod = (k - ghost) % period;
+                            if (mod < 0) mod += period;
+                            data[idx(node.x(), node.y(), node.z(), d)] = sums[mod];
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if (axis == 0) {
+#pragma omp parallel for collapse(2) schedule(static) if (overlap * (hi.y() - lo.y()) * (hi.z() - lo.z()) >= 4096)
+            for (int i = 0; i < overlap; ++i) {
+                for (int j = lo.y(); j < hi.y(); ++j) {
+                    double* a_ptr = data + idx(i, j, lo.z(), 0);
+                    double* b_ptr = data + idx(i + period, j, lo.z(), 0);
+                    const int len = (hi.z() - lo.z()) * nd;
+#pragma omp simd
+                    for (int k = 0; k < len; ++k) {
+                        const double s = a_ptr[k] + b_ptr[k];
+                        a_ptr[k] = s;
+                        b_ptr[k] = s;
+                    }
+                }
+            }
+        } else if (axis == 1) {
+#pragma omp parallel for collapse(2) schedule(static) if ((hi.x() - lo.x()) * overlap * (hi.z() - lo.z()) >= 4096)
+            for (int i = lo.x(); i < hi.x(); ++i) {
+                for (int j = 0; j < overlap; ++j) {
+                    double* a_ptr = data + idx(i, j, lo.z(), 0);
+                    double* b_ptr = data + idx(i, j + period, lo.z(), 0);
+                    const int len = (hi.z() - lo.z()) * nd;
+#pragma omp simd
+                    for (int k = 0; k < len; ++k) {
+                        const double s = a_ptr[k] + b_ptr[k];
+                        a_ptr[k] = s;
+                        b_ptr[k] = s;
+                    }
+                }
+            }
+        } else {
+#pragma omp parallel for collapse(2) schedule(static) if ((hi.x() - lo.x()) * (hi.y() - lo.y()) * overlap >= 4096)
+            for (int i = lo.x(); i < hi.x(); ++i) {
+                for (int j = lo.y(); j < hi.y(); ++j) {
+                    for (int k = 0; k < overlap; ++k) {
+                        for (int d = 0; d < nd; ++d) {
+                            const int p1 = idx(i, j, k, d);
+                            const int p2 = idx(i, j, k + period, d);
+                            const double s = data[p1] + data[p2];
+                            data[p1] = s;
+                            data[p2] = s;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DomainDecomp decomp_;
+    std::array<bool, 3> periodic_{false, false, false};
+    int ghost_ = 2;
+    int halo_ = kDefaultHalo;
+    Vector3I p_{1, 1, 1};
+    Vector3I coords_{0, 0, 0};
+    Vector3I lo_{0, 0, 0};
+    Vector3I hi_{0, 0, 0};
+    Vector3I pad_lo_{0, 0, 0};
+    Vector3I pad_hi_{0, 0, 0};
+    bool can_halo_ = false;
+    mutable std::vector<double> send_lo_;
+    mutable std::vector<double> recv_lo_;
+    mutable std::vector<double> send_hi_;
+    mutable std::vector<double> recv_hi_;
 };
 
 }   // namespace Mpi

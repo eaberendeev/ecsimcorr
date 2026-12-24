@@ -44,7 +44,7 @@ void SimulationEcsimBase::assembleLmat2(double dt) {
                                               field_system.response_layout, field_system.L, &fieldJp,
                                               &field_system.local_row_of_unknown());
     field_system.reduce_response();
-    Mpi::allreduce_sparse_sum(fieldJp.data().data(), static_cast<int>(fieldJp.size()));
+    field_system.halo().exchange_add_current(fieldJp.data().data(), 3);
 }
 
 const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
@@ -54,26 +54,72 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
 
     // (I-M+L) Ep = E + dt/2 (curlB B - J) - L E_external.
     timer::commonTimer timerRhs("make rhs");
-    curlB_cached_ = maxwell.curlB * B;
+    if (curlB_cached_.capacity() != B.capacity()) {
+        curlB_cached_.resize(B.sizes(), B.nd());
+    }
+    if (rhs_scratch_.capacity() != E.capacity()) {
+        rhs_scratch_.resize(E.sizes(), E.nd());
+    }
+    field_system.fused_predictor_rhs(E, B, J, dt, curlB_cached_, rhs_scratch_);
     curlB_cached_valid_ = (&B == &fieldB);
-    Field3d storage_rhs = E + 0.5 * dt * (curlB_cached_ - J);
-    // Avoid a sparse product and an Allgatherv for an exactly zero external field.
+    // Avoid a sparse product and an Allgatherv when external field is zero.
     int nonzero = 0;
-#pragma omp parallel for schedule(static) reduction(| : nonzero)
-    for (int i = 0; i < E_ex.capacity(); ++i) {
-        nonzero |= E_ex[i] != 0.0;
+    {
+        const Vector3I lo = field_system.halo().lo();
+        const Vector3I hi = field_system.halo().hi();
+        const int ny = E_ex.sizes().y(), nz = E_ex.sizes().z();
+        const int zlen = 3 * (hi.z() - lo.z());
+        const double* __restrict__ ex_ptr = E_ex.data().data();
+#pragma omp parallel for collapse(2) schedule(static) reduction(| : nonzero)
+        for (int i = lo.x(); i < hi.x(); ++i) {
+            for (int j = lo.y(); j < hi.y(); ++j) {
+                const int base = 3 * ((i * ny + j) * nz + lo.z());
+                int loc = 0;
+#pragma omp simd reduction(| : loc)
+                for (int k = 0; k < zlen; ++k) {
+                    loc |= ex_ptr[base + k] != 0.0;
+                }
+                nonzero |= loc;
+            }
+        }
     }
     Mpi::allreduce_max(nonzero);
-    if (nonzero) {
-        field_system.prolong(field_system.apply_response(E_ex), Ep);
-        storage_rhs -= Ep;
+    const bool apply_ext = (nonzero != 0);
+    if (&E_ex == &fieldE_external) {
+        has_external_E_ = apply_ext;
+        if (apply_ext && fieldE_full_scratch_.capacity() != E.capacity()) {
+            fieldE_full_scratch_.resize(E.sizes(), E.nd());
+        }
     }
-    const Field3d rhs = restrict_field_rhs(storage_rhs);
+    if (apply_ext) {
+        field_system.prolong(field_system.apply_response(E_ex), Ep);
+        const Vector3I lo = field_system.halo().lo();
+        const Vector3I hi = field_system.halo().hi();
+        const int ny = E.sizes().y(), nz = E.sizes().z();
+        const int zlen = 3 * (hi.z() - lo.z());
+        double* __restrict__ rptr = rhs_scratch_.data().data();
+        const double* __restrict__ ep_ptr = Ep.data().data();
+#pragma omp parallel for collapse(2) schedule(static)
+        for (int i = lo.x(); i < hi.x(); ++i) {
+            for (int j = lo.y(); j < hi.y(); ++j) {
+                const int base = 3 * ((i * ny + j) * nz + lo.z());
+#pragma omp simd
+                for (int k = 0; k < zlen; ++k) {
+                    rptr[base + k] -= ep_ptr[base + k];
+                }
+            }
+        }
+    }
+    impose_dirichlet_rhs(rhs_scratch_, bc_handler.electric_dirichlet(domain), domain);
+    if (field_system.has_fixed_columns()) {
+        field_system.halo().exchange_halo(rhs_scratch_.data().data(), 3);
+    }
+    const Field3d rhs = field_system.restrict_rhs_local(rhs_scratch_);
     timerRhs.finish();
     const Operator& A = field_system.predictor_matrix();
-    Field3d solution = field_system.restrict(E);
+    Field3d solution = field_system.restrict_local(E);
     const double err = field_system.solve_predictor(A, rhs, solution);
-    field_system.prolong(solution, storage_rhs, Ep);
+    field_system.prolong_local(solution, rhs_scratch_, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return A;
 }
@@ -137,9 +183,20 @@ void SimulationEcsimBase::init_fields() {
     bc_handler.init_electric_field(fieldE0, domain);
 
     fieldE_external.setZero();
+    has_external_E_ = false;
     if (auto e_cfg = create_electric_field_config(system_config, "ExternalFieldE")) {
         e_cfg->apply(fieldE_external, domain);
-        std::cout << "Electric field config: " << fieldE_external.norm() << std::endl;
+        const double norm = fieldE_external.norm();
+        has_external_E_ = (norm != 0.0);
+        std::cout << "Electric field config: " << norm << std::endl;
+    }
+    curlB_cached_.resize(domain.size(), 3);
+    curlB_cached_.setZero();
+    rhs_scratch_.resize(domain.size(), 3);
+    rhs_scratch_.setZero();
+    if (has_external_E_) {
+        fieldE_full_scratch_.resize(domain.size(), 3);
+        fieldE_full_scratch_.setZero();
     }
 
     fieldBInit.setZero();
@@ -160,9 +217,13 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
     }
 
     dampingEnergy_ = damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
-    fieldE = fieldEn;
-    fieldB = fieldBn;
-    fieldJp.setZero();
+    if (damping_parameters_.type != DampingType::None) {
+        field_system.halo().exchange_halo(fieldEn.data().data(), 3);
+        field_system.halo().exchange_halo(fieldBn.data().data(), 3);
+    }
+    field_system.copy_padded(fieldEn, fieldE);
+    field_system.copy_padded(fieldBn, fieldB);
+    field_system.zero_padded(fieldJp);
     curlB_cached_valid_ = false;
 }
 
@@ -184,6 +245,23 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     initialize_diagnostic_outputs();
     prepare_diagnostic_currents();
     diagnostic_values(*diagnostic_ptr_);
+    if (Mpi::num_procs() > 1) {
+        bool need_global = false;
+        for (const auto& out : outputs_) {
+            if (out->needs_global_fields(timestep)) {
+                need_global = true;
+                break;
+            }
+        }
+        if (need_global) {
+            field_system.halo().gather_all(fieldEn.data().data(), 3);
+            field_system.halo().gather_all(fieldBn.data().data(), 3);
+            field_system.halo().gather_all(fieldEp.data().data(), 3);
+            field_system.halo().gather_all(fieldE.data().data(), 3);
+            field_system.halo().gather_all(fieldB.data().data(), 3);
+            field_system.halo().gather_all(fieldJp.data().data(), 3);
+        }
+    }
     write_diagnostics(
         timestep, *diagnostic_ptr_,
         {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},

@@ -843,47 +843,42 @@ using Field3dFp32 = Field3dBase<float>;
 static inline double dot_product_sum(const Field3d& f, const Field3d& g, const IndexRange& range) {
     RECORD_TIMER_PARAMS(range.size() * sizeof(double));
 
-    double res = 0.0;
-
-    if (blas::useOmp(range.size())) {
-        const int nthr = omp_get_max_threads();
-        double partialRes[nthr];
-        int usedThreads = std::numeric_limits<int>::max();
-#pragma omp parallel num_threads(nthr)
-        {
-#pragma omp master
-            usedThreads = omp_get_num_threads();
-            double threadLocalRes = 0.0;
-
-#pragma omp for collapse(3)
-            for (auto i = range.start.x(); i < range.end.x(); ++i) {
-                for (auto j = range.start.y(); j < range.end.y(); ++j) {
-                    for (auto k = range.start.z(); k < range.end.z(); ++k) {
-                        Vector3R v1 = Vector3R(f(i, j, k, 0), f(i, j, k, 1), f(i, j, k, 2));
-                        Vector3R v2 = Vector3R(g(i, j, k, 0), g(i, j, k, 1), g(i, j, k, 2));
-                        threadLocalRes += v1.dot(v2);
-                    }
-                }
-            }
-
-            partialRes[omp_get_thread_num()] = threadLocalRes;
-        }
-
-        for (int i = 0; i < usedThreads; ++i) {
-            res += partialRes[i];
-        }
-    } else {
-        for (auto i = range.start.x(); i < range.end.x(); ++i) {
-            for (auto j = range.start.y(); j < range.end.y(); ++j) {
-                for (auto k = range.start.z(); k < range.end.z(); ++k) {
-                    Vector3R v1 = Vector3R(f(i, j, k, 0), f(i, j, k, 1), f(i, j, k, 2));
-                    Vector3R v2 = Vector3R(g(i, j, k, 0), g(i, j, k, 1), g(i, j, k, 2));
-                    res += v1.dot(v2);
-                }
-            }
+    Vector3I b = range.start;
+    Vector3I e = range.end;
+    const bool distributed = Mpi::num_procs() > 1;
+    if (distributed) {
+        const Mpi::DomainDecomp decomp(f.sizes());
+        for (int a = 0; a < 3; ++a) {
+            b[a] = std::max(b[a], decomp.local_begin[a]);
+            e[a] = std::min(e[a], decomp.local_end[a]);
         }
     }
 
+    double res = 0.0;
+    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
+        const int ny = f.sizes().y();
+        const int nz = f.sizes().z();
+        const int nd = f.nd();
+        const int zlen = (e.z() - b.z()) * nd;
+        const double* __restrict__ fp = f.data().data();
+        const double* __restrict__ gp = g.data().data();
+        const size_t local_count = static_cast<size_t>(e.x() - b.x()) * (e.y() - b.y()) * (e.z() - b.z());
+#pragma omp parallel for collapse(2) reduction(+ : res) schedule(static) if (blas::useOmp(static_cast<int>(local_count)))
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                const int base = nd * ((i * ny + j) * nz + b.z());
+                double s = 0.0;
+#pragma omp simd reduction(+ : s)
+                for (int k = 0; k < zlen; ++k) {
+                    s += fp[base + k] * gp[base + k];
+                }
+                res += s;
+            }
+        }
+    }
+    if (distributed) {
+        Mpi::allreduce_sum(res);
+    }
     return res;
 }
 

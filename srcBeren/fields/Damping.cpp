@@ -33,8 +33,10 @@ double damping_fields_circleXY(Field3d& fieldE, Field3d& fieldB, const Domain& d
                                const DampingParameters& parameters) {
     RECORD_TIMER;
     const auto sizes = fieldE.sizes();
-    int i, j, k;
-    double energyDamp;
+    const Mpi::DomainDecomp decomp(sizes);
+    const Vector3I lo = decomp.local_begin;
+    const Vector3I hi = decomp.local_end;
+    double energyDamp = 0.0;
     const double dx = domain.cell_size().x();
     const double coeff = parameters.coefficient;
     const int dampLeft = parameters.x_cells[0];
@@ -43,12 +45,10 @@ double damping_fields_circleXY(Field3d& fieldE, Field3d& fieldB, const Domain& d
     double dampRadius = 0.5 * dx * (sizes.x() - 1);
     int dampRadiusInd = (sizes.x() - 1) / 2;
 
-    energyDamp = 0.;
-
 #pragma omp parallel for collapse(3) reduction(+ : energyDamp) schedule(static)
-    for (i = 0; i < sizes.x(); i++) {
-        for (j = 0; j < sizes.y(); j++) {
-            for (k = 0; k < sizes.z(); k++) {
+    for (int i = lo.x(); i < hi.x(); i++) {
+        for (int j = lo.y(); j < hi.y(); j++) {
+            for (int k = lo.z(); k < hi.z(); k++) {
                 double r = sqrt(
                     dx * dx * ((i - dampRadiusInd) * (i - dampRadiusInd) + (j - dampRadiusInd) * (j - dampRadiusInd)));
                 if (r <= dampRadius - dampSize) {
@@ -70,18 +70,22 @@ double damping_fields_circleXY(Field3d& fieldE, Field3d& fieldB, const Domain& d
             }
         }
     }
+    Mpi::allreduce_sum(energyDamp);
     return energyDamp;
 }
 
 double damping_fields_rectangle(Field3d& fieldE, Field3d& fieldB, const DampingParameters& parameters) {
     RECORD_TIMER;
     const double coeff = parameters.coefficient;
-    double energyDamp;
+    double energyDamp = 0.0;
     const auto sizes = fieldE.sizes();
+    const Mpi::DomainDecomp decomp(sizes);
+    const Vector3I lo = decomp.local_begin;
+    const Vector3I hi = decomp.local_end;
 
-    int max_indx = sizes.x();
-    int max_indy = sizes.y();
-    int max_indz = sizes.z();
+    const int max_indx = sizes.x();
+    const int max_indy = sizes.y();
+    const int max_indz = sizes.z();
 
     const int dampSizeXLeft = parameters.x_cells[0];
     const int dampSizeYLeft = parameters.y_cells[0];
@@ -90,18 +94,20 @@ double damping_fields_rectangle(Field3d& fieldE, Field3d& fieldB, const DampingP
     const int dampSizeYRight = parameters.y_cells[1];
     const int dampSizeZRight = parameters.z_cells[1];
 
-    energyDamp = 0.;
-
     if (dampSizeXLeft > 0) {
         const int dampSize = dampSizeXLeft;
+        const int i0 = lo.x();
+        const int i1 = std::min(hi.x(), dampSize);
+        if (i0 < i1) {
 #pragma omp parallel for collapse(3) reduction(+ : energyDamp) schedule(static)
-        for (int i = 0; i < dampSize; i++) {
-            for (int j = 0; j < max_indy; j++) {
-                for (int k = 0; k < max_indz; k++) {
-                    const int currentIndex = i;
-                    for (int dim = 0; dim < 3; dim++) {
-                        Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
-                        Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+            for (int i = i0; i < i1; i++) {
+                for (int j = lo.y(); j < hi.y(); j++) {
+                    for (int k = lo.z(); k < hi.z(); k++) {
+                        const int currentIndex = i;
+                        for (int dim = 0; dim < 3; dim++) {
+                            Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                            Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                        }
                     }
                 }
             }
@@ -109,16 +115,18 @@ double damping_fields_rectangle(Field3d& fieldE, Field3d& fieldB, const DampingP
     }
     if (dampSizeXRight > 0) {
         const int dampSize = dampSizeXRight;
-
-        // currentIndex — расстояние от правой кромки слоя в ячейках
+        const int i0 = std::max(lo.x(), max_indx - dampSize);
+        const int i1 = hi.x();
+        if (i0 < i1) {
 #pragma omp parallel for collapse(3) reduction(+ : energyDamp) schedule(static)
-        for (int i = max_indx - dampSize; i < max_indx; i++) {
-            for (int j = 0; j < max_indy; j++) {
-                for (int k = 0; k < max_indz; k++) {
-                    const int currentIndex = max_indx - 1 - i;
-                    for (int dim = 0; dim < 3; dim++) {
-                        Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
-                        Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+            for (int i = i0; i < i1; i++) {
+                for (int j = lo.y(); j < hi.y(); j++) {
+                    for (int k = lo.z(); k < hi.z(); k++) {
+                        const int currentIndex = max_indx - 1 - i;
+                        for (int dim = 0; dim < 3; dim++) {
+                            Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                            Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                        }
                     }
                 }
             }
@@ -127,14 +135,18 @@ double damping_fields_rectangle(Field3d& fieldE, Field3d& fieldB, const DampingP
 
     if (dampSizeYLeft > 0) {
         const int dampSize = dampSizeYLeft;
+        const int j0 = lo.y();
+        const int j1 = std::min(hi.y(), dampSize);
+        if (j0 < j1) {
 #pragma omp parallel for collapse(3) reduction(+ : energyDamp) schedule(static)
-        for (int i = 0; i < max_indx; ++i) {
-            for (int j = 0; j < dampSize; ++j) {
-                for (int k = 0; k < max_indz; ++k) {
-                    const int currentIndex = j;
-                    for (int dim = 0; dim < 3; dim++) {
-                        Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
-                        Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+            for (int i = lo.x(); i < hi.x(); ++i) {
+                for (int j = j0; j < j1; ++j) {
+                    for (int k = lo.z(); k < hi.z(); ++k) {
+                        const int currentIndex = j;
+                        for (int dim = 0; dim < 3; dim++) {
+                            Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                            Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                        }
                     }
                 }
             }
@@ -142,15 +154,18 @@ double damping_fields_rectangle(Field3d& fieldE, Field3d& fieldB, const DampingP
     }
     if (dampSizeYRight > 0) {
         const int dampSize = dampSizeYRight;
+        const int j0 = std::max(lo.y(), max_indy - dampSize);
+        const int j1 = hi.y();
+        if (j0 < j1) {
 #pragma omp parallel for collapse(3) reduction(+ : energyDamp) schedule(static)
-        for (int i = 0; i < max_indx; ++i) {
-            // currentIndex — расстояние от правой кромки слоя в ячейках
-            for (int j = max_indy - dampSize; j < max_indy; ++j) {
-                for (int k = 0; k < max_indz; ++k) {
-                    const int currentIndex = max_indy - 1 - j;
-                    for (int dim = 0; dim < 3; dim++) {
-                        Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
-                        Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+            for (int i = lo.x(); i < hi.x(); ++i) {
+                for (int j = j0; j < j1; ++j) {
+                    for (int k = lo.z(); k < hi.z(); ++k) {
+                        const int currentIndex = max_indy - 1 - j;
+                        for (int dim = 0; dim < 3; dim++) {
+                            Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                            Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                        }
                     }
                 }
             }
@@ -158,15 +173,18 @@ double damping_fields_rectangle(Field3d& fieldE, Field3d& fieldB, const DampingP
     }
     if (dampSizeZLeft > 0) {
         const int dampSize = dampSizeZLeft;
-
+        const int k0 = lo.z();
+        const int k1 = std::min(hi.z(), dampSize);
+        if (k0 < k1) {
 #pragma omp parallel for collapse(3) reduction(+ : energyDamp) schedule(static)
-        for (int i = 0; i < max_indx; ++i) {
-            for (int j = 0; j < max_indy; ++j) {
-                for (int k = 0; k < dampSize; ++k) {
-                    const int currentIndex = k;
-                    for (int dim = 0; dim < 3; dim++) {
-                        Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
-                        Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+            for (int i = lo.x(); i < hi.x(); ++i) {
+                for (int j = lo.y(); j < hi.y(); ++j) {
+                    for (int k = k0; k < k1; ++k) {
+                        const int currentIndex = k;
+                        for (int dim = 0; dim < 3; dim++) {
+                            Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                            Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                        }
                     }
                 }
             }
@@ -174,21 +192,24 @@ double damping_fields_rectangle(Field3d& fieldE, Field3d& fieldB, const DampingP
     }
     if (dampSizeZRight > 0) {
         const int dampSize = dampSizeZRight;
-
+        const int k0 = std::max(lo.z(), max_indz - dampSize);
+        const int k1 = hi.z();
+        if (k0 < k1) {
 #pragma omp parallel for collapse(3) reduction(+ : energyDamp) schedule(static)
-        for (int i = 0; i < max_indx; ++i) {
-            for (int j = 0; j < max_indy; ++j) {
-                // currentIndex — расстояние от правой кромки слоя в ячейках
-                for (int k = max_indz - dampSize; k < max_indz; ++k) {
-                    const int currentIndex = max_indz - 1 - k;
-                    for (int dim = 0; dim < 3; dim++) {
-                        Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
-                        Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+            for (int i = lo.x(); i < hi.x(); ++i) {
+                for (int j = lo.y(); j < hi.y(); ++j) {
+                    for (int k = k0; k < k1; ++k) {
+                        const int currentIndex = max_indz - 1 - k;
+                        for (int dim = 0; dim < 3; dim++) {
+                            Damping_Func(fieldE(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                            Damping_Func(fieldB(i, j, k, dim), currentIndex, dampSize, energyDamp, coeff);
+                        }
                     }
                 }
             }
         }
     }
 
+    Mpi::allreduce_sum(energyDamp);
     return energyDamp;
 }

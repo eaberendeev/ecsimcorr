@@ -43,12 +43,33 @@ struct EcsimFieldSystem {
         return periodic_;
     }
 
+    const Mpi::FieldHalo& halo() const {
+        return halo_;
+    }
+
+    bool has_fixed_columns() const {
+        return fixed_columns_.nonZeros() != 0;
+    }
+
     Field3d restrict(const Field3d& field) const;
     // Right-hand side on the unknowns: owner rows less the I-M columns of fixed components.
     Field3d restrict_rhs(const Field3d& rhs) const;
+    // Local-rank versions operating ONLY on this rank's owned unknowns [0..local_n_).
+    Field3d restrict_local(const Field3d& field) const;
+    Field3d restrict_rhs_local(const Field3d& rhs) const;
     // Fixed components take their value from `fixed` (the storage right-hand side), or zero.
     void prolong(const Field3d& unknowns, const Field3d& fixed, Field3d& field) const;
     void prolong(const Field3d& unknowns, Field3d& field) const;
+    // Write owned box [lo, hi) from local_unknowns and synchronize 3-cell halo + periodic ghosts.
+    void prolong_local(const Field3d& local_unknowns, const Field3d& fixed, Field3d& field) const;
+    void prolong_local(const Field3d& local_unknowns, Field3d& field) const;
+
+    // Local-box padded field helpers (operate on [pad_lo, pad_hi) or [lo, hi) only).
+    void zero_padded(Field3d& field) const;
+    void copy_padded(const Field3d& src, Field3d& dst) const;
+    void sum_padded(const Field3d& a, const Field3d& b, Field3d& dst) const;
+    void scale_owned(Field3d& field, double alpha) const;
+    void add_owned(const Field3d& src, Field3d& dst) const;
 
     // Parallel M * field product on storage.
     Field3d apply_M(const Field3d& field) const;
@@ -56,8 +77,16 @@ struct EcsimFieldSystem {
     Field3d apply_IM(const Field3d& x) const;
     // Apply field boundary zeroing to owned rows of L.
     void apply_boundaries_to_L(const FieldBoundaryConditions& boundaries);
-    // Fused endpoint RHS: E + dt * (curlB - J) + M * E in one pass (zero temporaries).
+    // Fused local-box predictor RHS on [lo, hi): curlB_out = curlB * B, rhs_out = E + 0.5*dt*(curlB - J).
+    void fused_predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt, Field3d& curlB_out,
+                             Field3d& rhs_out) const;
+    // Fused local-box endpoint RHS on [lo, hi): E + dt*(curlB - J) + M*E (zero temporaries).
     Field3d fused_endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt) const;
+    void fused_endpoint_rhs_into(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt,
+                                 Field3d& rhs_out) const;
+    // Fused local-box Faraday advance on [lo, hi): Bn = B - 0.5*dt*curlE*(E + En) + halo sync.
+    void advance_magnetic_field_local(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En,
+                                      double dt) const;
 
     // Solve (I-M) * solution = rhs using cached immutable local-row I-M layout.
     double solve_maxwell(const Field3d& rhs, Field3d& solution);
@@ -122,6 +151,11 @@ struct EcsimFieldSystem {
 
     Domain domain_;
     std::array<bool, 3> periodic_;
+    Mpi::FieldHalo halo_;
+    std::vector<int> local_storage_rows_;   // storage DOF indices in owned 3D box [lo, hi)
+    Operator curlB_local_;                  // owned rows of curlB (local_storage_rows_.size() x 3*total)
+    Operator curlE_local_;                  // owned rows of curlE (local_storage_rows_.size() x 3*total)
+    Operator M_local_;                      // owned rows of M     (local_storage_rows_.size() x 3*total)
     Array3D<int8_t> covered_cells_;
     Array3D<int8_t> node_cells_;
     Array3D<int8_t> widen_buffer_;

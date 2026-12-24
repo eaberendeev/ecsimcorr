@@ -65,6 +65,10 @@ class SimulationEcsimBase : public Simulation {
     // Cached curl(B) from predict_electric_field, reused in endpoint_rhs within the same step.
     Field3d curlB_cached_;
     bool curlB_cached_valid_ = false;
+    // Reusable storage-sized scratch for predictor/endpoint RHS and E_full (zero per-step allocs).
+    Field3d rhs_scratch_;
+    Field3d fieldE_full_scratch_;
+    bool has_external_E_ = false;
 
    protected:
     bool charge_continuity_requested(int timestep);
