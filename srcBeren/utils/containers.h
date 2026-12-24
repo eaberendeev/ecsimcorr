@@ -538,6 +538,10 @@ class Field3dBase {
         return nd_ * size_.prod();
     }
 
+    int rows() const {
+        return nd_ * size_.prod();
+    }
+
     size_t size() const {
         return static_cast<size_t>(nd_) * size_.prod();
     }
@@ -761,10 +765,10 @@ void copy(const Field3dBase<T1>& x, Field3dBase<T2>& y) {
 }
 
 // y = alpha * x + beta * y
-template <typename T, typename inner_t = double>
-void axpby(T alpha, const Field3dBase<T>& x, T beta, Field3dBase<T>& y) {
-    axpby<T, inner_t>(alpha, x.data(), beta, y.data());
-}
+// template <typename T, typename inner_t = double>
+// void axpby(T alpha, const Field3dBase<T>& x, T beta, Field3dBase<T>& y) {
+//     axpby<T, inner_t>(alpha, x.data(), beta, y.data());
+// }
 
 }   // namespace blas
 

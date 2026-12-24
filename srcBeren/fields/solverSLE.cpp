@@ -1,6 +1,7 @@
 #include "solverSLE.h"
 
 #include "utils/containers.h"
+#include "utils/mpi.h"
 #include "utils/sparse.h"
 #include "utils/thread_partitioned_matrix.h"
 
@@ -8,6 +9,10 @@ template <typename OperatorType, typename VectorType>
 bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, VectorType& x, const VectorType& diagonal,
                              size_t& iters, double& tol_error, double& divergenceNorm) {
     RECORD_TIMER;
+
+    if (Mpi::proc_rank() != 0) {
+        return true;
+    }
 
     using std::abs;
     using std::sqrt;
@@ -18,7 +23,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     using base_t = std::remove_reference_t<decltype(x[0])>;
 
     // r = A*x;
-    VectorType r(n);
+    Mpi::SmartPtrMpi<base_t> r(n);
     spmv(A, x, r);
     // r = rhs - r;
     blas::axpby(base_t{1}, rhs, base_t{-1}, r);
@@ -42,7 +47,8 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     blas::fill(v, base_t{0});
     blas::fill(p, base_t{0});
     VectorType y(n), z(n);
-    VectorType s(n), t(n);
+    VectorType s(n);
+    Mpi::SmartPtrMpi<base_t> t(n);
     const double tol2 = tol * tol * rhs_sqnorm;
     const double eps2 = Eigen::NumTraits<double>::epsilon() * Eigen::NumTraits<double>::epsilon();
     int i = 0;
@@ -57,8 +63,11 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             // Restart: rebuild the true residual and start BiCGSTAB over with
             // the first-iteration state (rho_old=1, alpha=1, w=1, p=0, v=0).
             spmv(A, x, r);
-            r = rhs - r;
-            r0 = r;
+#pragma omp parallel for
+            for (int i = 0; i < n; ++i) {
+                r = rhs[i] - r[i];
+            }
+            blas::copy(r, r0);
             rho = r0_sqnorm = blas::squaredNorm(r);
             rho_old = 1.0;
             alpha = 1.0;
@@ -132,7 +141,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 #pragma omp parallel for simd
         for (int i = 0; i < n; i++) {
             x(i) += alpha * y(i) + w * z(i);
-            r(i) = s(i) - w * t(i);
+            r(i) = s(i) - w * t[i];
         }
         timerOmp3.finish();
         rSquared = blas::squaredNorm(r);
@@ -141,7 +150,10 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
     // A recurrence can underestimate residuals; success is decided from A*x-b.
     spmv(A, x, r);
-    r = rhs - r;
+#pragma omp parallel for
+    for (int i = 0; i < n; ++i) {
+        r[i] = rhs[i] - r[i];
+    }
     rSquared = blas::squaredNorm(r);
     tol_error = sqrt(rSquared / rhs_sqnorm);
     divergenceNorm = sqrt(rSquared);
@@ -176,7 +188,7 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
     const Field3dFp32 diagonal_lower = diagonal;
     const double target = tol_error * rhs_norm;
     const int n = x.size();
-    Field3d residual(n);
+    Mpi::SmartPtrMpi<double> residual(n);
     Field3dFp32 correction_rhs(n);
     Field3dFp32 correction(n);
     const size_t float_budget = iters / 2;
@@ -199,7 +211,10 @@ bool refine_in_float(const Operator& A, const Field3d& rhs, Field3d& x, const Fi
         }
         previous = norm;
         // A unit right-hand side keeps the float dot products in range as the residual shrinks.
-        residual *= 1.0 / norm;
+        #pragma omp parallel for
+        for (int i = 0; i < n; ++i) {
+            residual[i] /= norm;
+        }
         blas::copy(residual, correction_rhs);
         correction.setZero();
         size_t correction_iters = float_budget - used;
@@ -231,9 +246,10 @@ bool bicgstab_iteration_mixed_precision(const Operator& A, const Field3d& rhs, F
 bool bicgstab_iteration_mixed_precision_greedy(const Operator& A, const Field3d& rhs, Field3d& x,
                                                const Field3d& diagonal, size_t& iters, double& tol_error,
                                                double& divergenceNorm) {
-    return refine_in_float<GreedyThreadPartitionedSparseMatrix<double>,
-                           GreedyThreadPartitionedSparseMatrixArray<double, float>>(A, rhs, x, diagonal, iters,
-                                                                                    tol_error, divergenceNorm);
+    return bicgstab_iteration_mixed_precision(A, rhs, x, diagonal, iters, tol_error, divergenceNorm);
+    // return refine_in_float<GreedyThreadPartitionedSparseMatrix<double>,
+    //                        GreedyThreadPartitionedSparseMatrixArray<double, float>>(A, rhs, x, diagonal, iters,
+    //                                                                                 tol_error, divergenceNorm);
 }
 
 template <typename VectorType>

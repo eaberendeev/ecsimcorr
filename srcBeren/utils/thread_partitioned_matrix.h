@@ -6,11 +6,13 @@
 #include <cassert>
 #include <memory>
 #include <sstream>
+#include <type_traits>
 
 #include "include/types.h"
 #include "memory.h"
 #include "runtime/profiler.h"
 #include "util.h"
+#include "utils/mpi.h"
 
 namespace thread_partitioned_mat_impl {
 /* Used to find best partitions of thread-partitioned matrix
@@ -179,10 +181,16 @@ struct ThreadPartitionedSparseMatrix {
         return *this;
     }
 
-    template <typename VectorType>
-    friend void spmv(const ThreadPartitionedSparseMatrix& A, const VectorType& v, VectorType& res) {
+    template <typename VectorTypeV, typename VectorTypeRes>
+    friend void spmv(const ThreadPartitionedSparseMatrix& A, const VectorTypeV& v, VectorTypeRes& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.matrices[0].innerIndexes[0]));
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
+
+        using TV = const std::remove_reference_t<decltype(v[0])>;
+        using TRes = const std::remove_reference_t<decltype(res[0])>;
+
+        static_assert(std::is_same_v<TV, TRes>);
+
 #pragma omp parallel num_threads(A.nthr)
         {
             checkNumThreads(A.nthr);
@@ -205,7 +213,7 @@ struct ThreadPartitionedSparseMatrix {
                 for (int j = start; j < end; ++j) {
                     sum += static_cast<double>(localMat.data[j]) * static_cast<double>(v[localMat.innerIndexes[j]]);
                 }
-                res[i] = static_cast<T>(sum);
+                res[i] = static_cast<TRes>(sum);
             }
         }
     }
@@ -401,10 +409,16 @@ struct ThreadPartitionedSparseMatrixView {
           nthr(nthrIn) {
     }
 
-    template <typename VectorType>
-    friend void spmv(const ThreadPartitionedSparseMatrixView& A, const VectorType& v, VectorType& res) {
+    template <typename VectorTypeV, typename VectorTypeRes>
+    friend void spmv(const ThreadPartitionedSparseMatrixView& A, const VectorTypeV& v, VectorTypeRes& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.innerIndexesGlob[0][0]));
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
+
+        using TV = const std::remove_reference_t<decltype(v[0])>;
+        using TRes = const std::remove_reference_t<decltype(res[0])>;
+
+        static_assert(std::is_same_v<TV, TRes>);
+
 #pragma omp parallel num_threads(A.nthr)
         {
             checkNumThreads(A.nthr);
@@ -429,7 +443,7 @@ struct ThreadPartitionedSparseMatrixView {
                 for (int j = start; j < end; ++j) {
                     sum += static_cast<double>(data[j]) * static_cast<double>(v[innerIndexes[j]]);
                 }
-                res[i] = static_cast<T>(sum);
+                res[i] = static_cast<TRes>(sum);
             }
         }
     }
