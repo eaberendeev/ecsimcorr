@@ -2,11 +2,10 @@
 // Email: evgeny.berendeev@gmail.com
 // Copyright: (C) 2023, for licensing details see the LICENSE file
 
-#include <mpi.h>
-
 #include <fstream>
 
 #include "simulation/simulation.h"
+#include "utils/mpi_comm.h"
 
 // Main function simply hands off control to the Simulation class
 int main(int argc, char** argv) {

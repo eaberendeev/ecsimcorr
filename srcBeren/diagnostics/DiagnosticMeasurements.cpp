@@ -47,7 +47,7 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
                                       std::array<FieldSlices, 6>& result) {
     RECORD_TIMER;
     const Domain& domain = species.get_domain();
-    const Array3DMpi<std::vector<Particle>>& cells = species.cells();
+    const Array3DMpi<ParticleBin>& cells = species.cells();
     const Vector3I layers = cells.size();
     const double weight = species.mass() * species.mpw();
     const Vector3R center = domain.cylindrical_axis();

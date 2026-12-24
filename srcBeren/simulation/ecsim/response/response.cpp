@@ -265,8 +265,7 @@ void mark_occupied_cells(const ParticlesArray& species, Array3D<int8_t>& occupie
         }
     }
 
-    MPI_Allreduce(MPI_IN_PLACE, occupied.data().data(), std::ssize(occupied.data()), MPI_INT8_T, MPI_MAX,
-                  MPI_COMM_WORLD);
+    Mpi::allreduce_max(occupied.data().data(), static_cast<int>(std::ssize(occupied.data())));
 }
 
 namespace {
@@ -340,7 +339,7 @@ void add_regular_row(int row, int rowIdx, const Block_t& block, const ResponseLa
 template <typename RowIdx, int baseDir, typename Block_t>
 void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, const Domain& domain,
                     const std::vector<int>& unknown_index, const ResponseLayout& layout, double tolerance,
-                    Operator& response, unsigned char* touched) {
+                    Operator& response) {
     for (int x1 = 0; x1 < RowIdx::size_x; ++x1) {
         for (int y1 = 0; y1 < RowIdx::size_y; ++y1) {
             for (int z1 = 0; z1 < RowIdx::size_z; ++z1) {
@@ -352,10 +351,6 @@ void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, co
                     continue;
                 }
 
-                // Tile coloring already guarantees exclusive access to this row.
-                if (touched) {
-                    touched[row] = 1;
-                }
                 const int rowIdx = RowIdx::calculate(x1, y1, z1);
                 if (layout.regular[row]) {
                     add_regular_row<baseDir>(row, rowIdx, block, layout, tolerance, response);
@@ -384,72 +379,11 @@ void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, co
 }
 
 // Response of the particles of one species in one cell, added to `tmpBlock`.
-void accumulate_cell_particles(const std::vector<Particle>& currVec, const ParticlesArray& species,
-                               const Field3d& fieldB, const Domain& domain, const double dt,
-                               [[maybe_unused]] const Vector3I& storage_cell, Block& tmpBlock,
+void accumulate_cell_particles(const ParticleBin& currBin, const ParticlesArray& species, const Field3d& fieldB,
+                               const Domain& domain, const double dt, const Vector3I& storage_cell, Block& tmpBlock,
                                PredictedCurrent* current) {
-    const Vector3R first_coord = domain.to_cell_coordinates(currVec.front().coord);
-    const Vector3I cell_origin = checked_floor_index(first_coord);
-
-    if (currVec.size() >= 64) {
-        constexpr int buffSize = 16;
-        std::array<std::array<Particle, buffSize>, 8> particleBuffers;
-        std::array<int, 8> accumulatedCount{};
-
-        for (const Particle& particle : currVec) {
-            const Vector3R& coord = particle.coord;
-            const Vector3R coordLoc = domain.to_cell_coordinates(coord);
-            const Vector3I shifted_origin = linear_half_shifted_origin(coordLoc, cell_origin);
-            const int kindX = cell_origin.x() - shifted_origin.x();
-            const int kindY = cell_origin.y() - shifted_origin.y();
-            const int kindZ = cell_origin.z() - shifted_origin.z();
-
-            const int currKind = (kindX * 2 + kindY) * 2 + kindZ;
-            assert(currKind >= 0 && currKind < 8);
-
-            particleBuffers[currKind][accumulatedCount[currKind]] = particle;
-            accumulatedCount[currKind] += 1;
-
-            if (accumulatedCount[currKind] == buffSize) {
-                update_Lmat2<buffSize>(VectorView<const Particle>(particleBuffers[currKind].data(), buffSize), domain,
-                                       species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                accumulatedCount[currKind] = 0;
-            }
-        }
-
-        for (int kind = 0; kind < 8; ++kind) {
-            const int accumulated = accumulatedCount[kind];
-            int offset = 0;
-            if (accumulated >= 8) {
-                update_Lmat2<8>(VectorView<const Particle>(&particleBuffers[kind][offset], 8), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                offset += 8;
-            }
-            if (accumulated - offset >= 4) {
-                update_Lmat2<4>(VectorView<const Particle>(&particleBuffers[kind][offset], 4), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                offset += 4;
-            }
-            if (accumulated - offset >= 2) {
-                update_Lmat2<2>(VectorView<const Particle>(&particleBuffers[kind][offset], 2), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                offset += 2;
-            }
-            if (accumulated - offset >= 1) {
-                update_Lmat2(particleBuffers[kind][offset], domain, species.charge(), species.mass(), species.mpw(),
-                             fieldB, dt, tmpBlock, current);
-                offset += 1;
-            }
-            assert(accumulated == offset);
-        }
-    } else {
-        for (const Particle& particle : currVec) {
-            update_Lmat2(particle, domain, species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock,
-                         current);
-        }
-    }
-
-    assert(to_storage_index(cell_origin) == storage_cell && "particles are grouped by their storage cell");
+    accumulate_bin_response(currBin, domain, storage_cell, species.charge(), species.mass(), species.mpw(), fieldB, dt,
+                            tmpBlock, current);
 }
 
 // Add the predicted current of a cell to `field`, the buffer starting one node
@@ -480,7 +414,7 @@ void add_predicted_current(const PredictedCurrent& buffer, const Vector3I& stora
 // `current`, the predicted current of the cell is added to it.
 void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Field3d& fieldB, const Domain& domain,
                      const double dt, const std::vector<int>& unknown_index, const ResponseLayout& layout,
-                     const Vector3I& storage_cell, Block& tmpBlock, Operator& response, Field3d* current, unsigned char* touched) {
+                     const Vector3I& storage_cell, Block& tmpBlock, Operator& response, Field3d* current) {
     const auto [i, j, k] = storage_cell.split();
     PredictedCurrent cellCurrent;
     bool isEmpty = true;
@@ -488,8 +422,8 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
         if (!species->contains(i, j, k)) {
             continue;
         }
-        const std::vector<Particle>& currVec = (*species)(i, j, k);
-        if (currVec.empty()) {
+        const ParticleBin& currBin = (*species)(i, j, k);
+        if (currBin.empty()) {
             continue;
         }
 
@@ -498,16 +432,16 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
             cellCurrent.zero();
         }
         isEmpty = false;
-        accumulate_cell_particles(currVec, *species, fieldB, domain, dt, storage_cell, tmpBlock,
+        accumulate_cell_particles(currBin, *species, fieldB, domain, dt, storage_cell, tmpBlock,
                                   current ? &cellCurrent : nullptr);
     }
     if (isEmpty) {
         return;
     }
 
-    add_block_rows<XIndexer, 0>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response, touched);
-    add_block_rows<YIndexer, 3>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response, touched);
-    add_block_rows<ZIndexer, 6>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response, touched);
+    add_block_rows<XIndexer, 0>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
+    add_block_rows<YIndexer, 3>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
+    add_block_rows<ZIndexer, 6>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
     if (current) {
         add_predicted_current(cellCurrent, storage_cell, *current);
     }
@@ -524,7 +458,7 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
 template <ShapeType ST>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, const double dt,
                         const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
-                        Field3d* current, unsigned char* touched) {
+                        Field3d* current) {
     static_assert(ST == ShapeType::Linear, "ECSIM response supports Linear shape only");
     RECORD_TIMER;
     std::vector<const ParticlesArray*> charged;
@@ -553,18 +487,14 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
             for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
                 tiles.for_each_cell(tiles_of_color[t], [&](const Vector3I& cell) {
                     accumulate_cell(charged, fieldB, domain, dt, unknown_index, layout, cell, tmpBlock, response,
-                                    current, touched);
+                                    current);
                 });
             }
         }
-    }
-
-    if (!touched && Mpi::num_procs() > 1) {
-        MPI_Allreduce(MPI_IN_PLACE, response.valuePtr(), response.nonZeros(), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
     }
 }
 
 template void accumulate_species<ShapeType::Linear>(const Species&, const Field3d&, const Domain&, double,
                                                     const std::vector<int>&, const ResponseLayout&, Operator&,
-                                                    Field3d*, unsigned char*);
+                                                    Field3d*);
 }   // namespace ecsim_response

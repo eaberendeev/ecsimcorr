@@ -120,12 +120,12 @@ void moving_a_species_preserves_ownership_and_step_state() {
     species.step_state.add_loss(Face::ZMIN, 0.125);
     const Vector3I index = domain.storage_cell_index(position);
     const int cell = domain.sind(index.x(), index.y(), index.z());
-    const Particle* addresses = species(cell).data();
+    const double* addresses = species(cell).raw_data();
     const double energy = species.step_state.kinetic_energy_before_step;
 
     ParticlesArray moved(std::move(species));
     check::require(&moved.get_domain() == &domain, "moving species keeps the borrowed domain");
-    check::require(moved(cell).data() == addresses, "moving species transfers existing cell allocations");
+    check::require(moved(cell).raw_data() == addresses, "moving species transfers existing cell allocations");
     check::require(moved.name() == "beam", "moving species preserves its name");
     check::near(moved.mpw(), 0.2, 0, "moving species preserves weight");
     check::near(moved.step_state.kinetic_energy_before_step, energy, 0,
@@ -170,8 +170,9 @@ void redistribution_preserves_particles_and_cell_membership() {
     }
     const double energy_before = species.get_kinetic_energy();
     for (int cell = 0; cell < species.size(); ++cell) {
-        for (Particle& particle : species(cell)) {
-            particle.coord = expected.at(static_cast<int>(particle.velocity.x())).coord;
+        ParticleBin& bin = species(cell);
+        for (int i = 0; i < static_cast<int>(bin.size()); ++i) {
+            bin.set_coord(i, expected.at(static_cast<int>(bin.vx()[i])).coord);
         }
     }
     species.update_cells(domain);
@@ -194,7 +195,7 @@ void redistribution_preserves_particles_and_cell_membership() {
     }
     check::near(species.get_kinetic_energy(), energy_before, 1e-6, "redistribution conserves kinetic energy");
     // A second pass must leave the order within every cell unchanged.
-    const Array3D<std::vector<Particle>> settled = species.cells();
+    const auto settled = species.cells();
     species.update_cells(domain);
     for (int cell = 0; cell < species.size(); ++cell) {
         check::equal(species(cell).size(), settled(cell).size(), "settled cell size");

@@ -19,9 +19,6 @@ endif()
 
 find_package(OpenMP REQUIRED)
 find_package(MPI REQUIRED)
-# add_definitions(-DOMPI_SKIP_MPICXX)
-
-link_libraries(MPI::MPI_CXX)
 
 
 # These settings apply to every project target, including new tests and tools.
@@ -61,7 +58,7 @@ add_executable(beren3d app/main.cpp)
 # OBJECT dependencies supply usage requirements transitively, but their object
 # files must be named directly by each executable. Preserve the existing archives.
 target_link_libraries(beren3d PRIVATE simulation diagnostics fields particles coupling utils
-    simulation_boundaries collisions beren_io beren_runtime configuration)
+    simulation_boundaries collisions beren_io beren_runtime configuration MPI::MPI_CXX)
 install(TARGETS beren3d DESTINATION ${BIN_PATH})
 
 if(BUILD_TESTS)

@@ -20,7 +20,7 @@
 #include "core/vector3.h"
 #include "include/types.h"
 #include "runtime/profiler.h"
-#include "utils/mpi.h"
+#include "utils/mpi_comm.h"
 #include "vector2.h"
 
 // #define NDEBUG 0
@@ -211,50 +211,17 @@ class Array3DMpi {
 
     void resize(int n1, int n2, int n3) {
         size_ = Vector3I(n1, n2, n3);
-        const int nprocs = Mpi::num_procs();
-        const int rank = Mpi::proc_rank();
-        int best_px = 1, best_py = 1, best_pz = 1;
-        int best_score = std::numeric_limits<int>::max();
-        long long best_sq_score = std::numeric_limits<long long>::max();
-        for (int px = 1; px <= nprocs; ++px) {
-            if (nprocs % px != 0) {
-                continue;
-            }
-            for (int py = 1; py <= nprocs / px; ++py) {
-                if ((nprocs / px) % py != 0) {
-                    continue;
-                }
-                const int pz = nprocs / (px * py);
-                const long long dx = (n1 + px - 1) / px;
-                const long long dy = (n2 + py - 1) / py;
-                const long long dz = (n3 + pz - 1) / pz;
-                const int score = static_cast<int>(std::max({dx, dy, dz}));
-                const long long sq_score = dx * dx + dy * dy + dz * dz;
-                if (score < best_score || (score == best_score && sq_score < best_sq_score)) {
-                    best_score = score;
-                    best_sq_score = sq_score;
-                    best_px = px;
-                    best_py = py;
-                    best_pz = pz;
-                }
-            }
-        }
-        px_ = best_px;
-        py_ = best_py;
-        pz_ = best_pz;
-        const int iz = rank / (px_ * py_);
-        const int rem = rank % (px_ * py_);
-        const int iy = rem / px_;
-        const int ix = rem % px_;
-        x0_ = n1 * ix / px_;
-        const int x1 = n1 * (ix + 1) / px_;
-        y0_ = n2 * iy / py_;
-        const int y1 = n2 * (iy + 1) / py_;
-        z0_ = n3 * iz / pz_;
-        const int z1 = n3 * (iz + 1) / pz_;
-        lx_ = x1 - x0_;
-        ly_ = y1 - y0_;
-        lz_ = z1 - z0_;
+        const Mpi::DomainDecomp decomp(size_);
+        px_ = decomp.px;
+        py_ = decomp.py;
+        pz_ = decomp.pz;
+        x0_ = decomp.local_begin.x();
+        y0_ = decomp.local_begin.y();
+        z0_ = decomp.local_begin.z();
+        const Vector3I ext = decomp.local_extent();
+        lx_ = ext.x();
+        ly_ = ext.y();
+        lz_ = ext.z();
         data_.resize(static_cast<size_t>(lx_) * ly_ * lz_);
     }
 

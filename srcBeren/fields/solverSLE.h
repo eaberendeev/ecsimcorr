@@ -153,8 +153,18 @@ double solve_linear_system(const Operator& A, const VectorType& rhs, VectorType&
 namespace mpi_solver {
 struct MpiMatrixLayout;
 }
-// Supply cuts for a row-distributed predictor. A cache may only be supplied
-// for an immutable matrix and must be cleared on field-system reinitialization.
+// Solve A * solution = rhs using distributed row-partitioned BiCGSTAB (with optional
+// mixed-precision refinement). Supply `cuts` for a row-distributed matrix.
+// - If `cache` is provided with `is_subpattern == false`, the matrix and its values are
+//   assumed immutable (e.g. I-M) and the entire layout is reused without rebuilding.
+// - If `cache` is provided with `is_subpattern == true`, the cached halo communication
+//   graph (built from a superset pattern such as L) is reused and only local column
+//   indices and float values are refreshed in one parallel pass.
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution,
                           const std::vector<int>& cuts = {},
-                          std::shared_ptr<mpi_solver::MpiMatrixLayout>* cache = nullptr);
+                          std::shared_ptr<mpi_solver::MpiMatrixLayout>* cache = nullptr,
+                          bool is_subpattern = false);
+
+// Build a reusable halo communication layout from a superset sparsity pattern (e.g. L).
+std::shared_ptr<mpi_solver::MpiMatrixLayout> make_matrix_layout(const Operator& pattern,
+                                                                const std::vector<int>& cuts);

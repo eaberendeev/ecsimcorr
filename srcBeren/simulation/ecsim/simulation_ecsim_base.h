@@ -42,8 +42,7 @@ class SimulationEcsimBase : public Simulation {
                                            Field3d& J);
 
     // Response L of the charged species and their predicted current, added to fieldJp.
-    void assembleLmat2(double dt, bool distribute = false);
-    void sum_current(Field3d& current);
+    void assembleLmat2(double dt);
 
     EcsimFieldSystem field_system;
 
@@ -63,10 +62,9 @@ class SimulationEcsimBase : public Simulation {
     // энергия полей, поглощённая damping-слоями на текущем шаге
     double dampingEnergy_ = 0;
 
-   private:
-    std::vector<unsigned char> current_blocks_;
-    std::vector<int> current_offsets_;
-    std::vector<double> current_values_;
+    // Cached curl(B) from predict_electric_field, reused in endpoint_rhs within the same step.
+    Field3d curlB_cached_;
+    bool curlB_cached_valid_ = false;
 
    protected:
     bool charge_continuity_requested(int timestep);

@@ -9,7 +9,7 @@
 
 // For understand algorithm. Slow version
 template <ShapeFunction ShapeFn, int ShapeSize>
-inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
+inline void move_and_calc_current_impl_original(Array3DMpi<ParticleBin>& particlesData, const Domain& domain,
                                                 double charge, double mpw, const double dt, Field3d& fieldJ,
                                                 const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -28,10 +28,13 @@ inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& 
         alignas(64) double jy[SMAX][SMAX][SMAX];
         alignas(64) double jz[SMAX][SMAX][SMAX];
 
-        for (auto& particle : particlesData(pk)) {
+        ParticleBin& bin = particlesData(pk);
+        for (int idx = 0; idx < static_cast<int>(bin.size()); ++idx) {
+            Particle particle = bin.get(idx);
             Vector3R start = particle.coord;
 
             particle.move(dt);
+            bin.set_coord(idx, particle.coord);
 
             Vector3R end = particle.coord;
             Vector3R end_for_J = end;
@@ -131,7 +134,7 @@ inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& 
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current_original(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
+inline void move_and_calc_current_original(Array3DMpi<ParticleBin>& particlesData, const Domain& domain,
                                            double charge, double mpw, const double dt, Field3d& fieldJ,
                                            const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;

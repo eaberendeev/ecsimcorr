@@ -148,8 +148,8 @@ void Simulation::calculate() {
              (periodicProfile ? !in_profiling_window(timestep + 1)
                               : timestep == timerEndStep || (timeredSimSteps > 0 && timestep % timeredSimSteps == 0)));
         if (groupEnds) {
-            const int myproc = Mpi::proc_rank();
-            std::ofstream tree("profile_tree_" + std::to_string(timestep) + "_proc_" + std::to_string(myproc) + ".txt");
+            const std::string suffix = Mpi::num_procs() > 1 ? "_proc_" + std::to_string(Mpi::proc_rank()) : "";
+            std::ofstream tree("profile_tree_" + std::to_string(timestep) + suffix + ".txt");
             timer::printTreeProfile(tree);
             treeCollecting = false;
         }

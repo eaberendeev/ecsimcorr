@@ -12,7 +12,7 @@
 #include "memory.h"
 #include "runtime/profiler.h"
 #include "util.h"
-#include "utils/mpi.h"
+#include "utils/mpi_comm.h"
 
 namespace mpi_matrix_detail {
 template <typename Vector>

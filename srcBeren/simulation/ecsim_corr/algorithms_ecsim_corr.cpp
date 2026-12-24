@@ -49,35 +49,15 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
                                                                 double predictor_power, std::optional<double> kinetic) {
     RECORD_TIMER;
     const double lambda = velocity_scale(sort, dt, predictor_power, kinetic);
-    if (lambda == 1.0) {
-        return;
-    }
-    int64_t totalParticles = 0;
-    timer::FlatTimer timerWrap("OMP section wrap");
-    auto& allCells = sort.cells();
-#pragma omp parallel reduction(+ : totalParticles)
-    {
-        timer::FlatTimer timerOMP("OMP section", allCells.local_size());
-#pragma omp for schedule(dynamic, 256)
-        for (int pk = 0; pk < allCells.local_size(); ++pk) {
-            std::vector<Particle>& currVec = allCells.data()[pk];
-            totalParticles += currVec.size();
-            for (auto& particle : currVec) {
-                particle.velocity = lambda * particle.velocity;
-            }
-        }
-
-        timerOMP.m = sizeof(double) * 3 * totalParticles;
-        timerOMP.unit = timer::MeasureUnit::byte;
-    }
-    timerWrap.m = sizeof(double) * 3 * totalParticles;
-    timerWrap.unit = timer::MeasureUnit::byte;
-    timerWrap.finish();
+    sort.scale_velocities(lambda);
 }
 
-Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt) {
+Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt,
+                                          const Field3d* precomputed_curlB) {
     RECORD_TIMER;
-    Field3d rhs = E + dt * (maxwell.curlB * B - J) + field_system.M * E;
+    const Field3d curlB_owned = precomputed_curlB ? Field3d() : (maxwell.curlB * B);
+    const Field3d& curlB = precomputed_curlB ? *precomputed_curlB : curlB_owned;
+    Field3d rhs = E + dt * (curlB - J) + field_system.apply_M(E);
     // Единая Дирихле-маска er0 (mode "solv") в правой части
     impose_dirichlet_rhs(rhs, bc_handler.electric_dirichlet(domain), domain);
     return rhs;
@@ -87,10 +67,11 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
                                                                       const Field3d& J, const double dt) {
     RECORD_TIMER;
 
-    const Field3d rhs = endpoint_rhs(E, B, J, dt);
+    const Field3d* cached = (curlB_cached_valid_ && &B == &fieldB) ? &curlB_cached_ : nullptr;
+    curlB_cached_valid_ = false;
+    const Field3d rhs = endpoint_rhs(E, B, J, dt, cached);
     Field3d solution = field_system.restrict(E);
-    const double err = solve_field_system(field_system.IM, field_system.restrict_rhs(rhs), solution, {},
-                                          &endpoint_layout_);
+    const double err = field_system.solve_maxwell(field_system.restrict_rhs(rhs), solution);
     field_system.prolong(solution, rhs, En);
     LOG_STEP("  corr solver error=" << err << "\n");
 }

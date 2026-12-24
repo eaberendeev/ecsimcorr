@@ -27,7 +27,6 @@
 #include "utils/containers.h"
 
 void SimulationEcsimCorr::init_fields() {
-    endpoint_layout_.reset();
     SimulationEcsimBase::init_fields();
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
     if (corrector_passes_ < 0) {
@@ -59,7 +58,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         auto& result = second_half_step[sp.name()];
         fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
                                          bc_handler.path_policy(sp, domain, &result.boundary_events), &result.kinetic);
-        sum_current(sp.currentOnGrid);
+        Mpi::allreduce_sparse_sum(sp.currentOnGrid.data().data(), static_cast<int>(sp.currentOnGrid.size()));
         Mpi::allreduce_sum(result.predictor_power);
         Mpi::allreduce_sum(result.kinetic);
         sp.currentOnGrid *= 0.5;
@@ -124,7 +123,7 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     }
     Field3d solution(field_system.unknowns());
     solution.setZero();
-    const double err = solve_field_system(A, rhs, solution, field_system.cuts);
+    const double err = field_system.solve_predictor(A, rhs, solution);
     LOG_STEP("  corrector pass: |(I-M)(E_mid-E')|=" << rhs.norm() << " solver error=" << err << "\n");
     Field3d correction(domain.size(), 3);
     field_system.prolong(solution, correction);
@@ -153,7 +152,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     }
 
     // L and the predicted current J(x_{n+1/2}, v_n) in one pass.
-    assembleLmat2(dt, true);
+    assembleLmat2(dt);
 
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));
@@ -171,18 +170,14 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
     for (auto& kv : charged_species) {
         auto& sp = kv.second.get();
         auto& result = second_half_step.at(sp.name());
-        // Only velocities may change here. Apply the decisions made at the
-        // crossing velocity before discarding the address snapshots.
-        double scale = 1.0;
+        // Rescale velocities first so wall losses and emission see the corrected velocities,
+        // then apply saved boundary decisions before redistributing particles across cells.
+        rescale_velocities_for_energy_balance(sp, dt, result.predictor_power, result.kinetic);
         if (result.boundary_events.has_outside()) {
-            // Wall losses and emission must see the corrected velocities.
-            rescale_velocities_for_energy_balance(sp, dt, result.predictor_power, result.kinetic);
             bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
-        } else {
-            scale = velocity_scale(sp, dt, result.predictor_power, result.kinetic);
         }
         second_half_step.erase(sp.name());
-        sp.update_cells(domain, scale);
+        sp.update_cells(domain);
     }
 }
 
@@ -215,7 +210,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
             const Field3d residual = quadratic_point_residual();
             Field3d update(field_system.unknowns());
             update.setZero();
-            const double error = solve_field_system(A, residual, update, field_system.cuts);
+            const double error = field_system.solve_predictor(A, residual, update);
             Field3d correction(domain.size(), 3);
             field_system.prolong(update, correction);
             fieldEp += correction;

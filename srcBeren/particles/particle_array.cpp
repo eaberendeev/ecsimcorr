@@ -1,5 +1,7 @@
 #include "particle_array.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -10,7 +12,7 @@
 #include "grid/domain.h"
 #include "runtime/profiler.h"
 #include "utils/containers.h"
-#include "utils/mpi.h"
+#include "utils/mpi_comm.h"
 #include "utils/util.h"
 
 ParticlesArray::ParticlesArray(const nlohmann::json& config, const Domain& domain)
@@ -41,13 +43,51 @@ void ParticlesArray::move(double dt) {
     int64_t totalParticles = 0;
 #pragma omp parallel for schedule(dynamic, 32) reduction(+ : totalParticles)
     for (int k = 0; k < cells_.local_size(); ++k) {
-        auto& cell = cells_.data()[k];
-        totalParticles += std::ssize(cell);
-        for (Particle& particle : cell) {
-            particle.move(dt);
+        ParticleBin& cell = cells_.data()[k];
+        const int n = static_cast<int>(cell.size());
+        if (n == 0) {
+            continue;
+        }
+        totalParticles += n;
+        double* __restrict__ px = cell.x();
+        double* __restrict__ py = cell.y();
+        double* __restrict__ pz = cell.z();
+        const double* __restrict__ pvx = cell.vx();
+        const double* __restrict__ pvy = cell.vy();
+        const double* __restrict__ pvz = cell.vz();
+#pragma omp simd
+        for (int i = 0; i < n; ++i) {
+            px[i] += pvx[i] * dt;
+            py[i] += pvy[i] * dt;
+            pz[i] += pvz[i] * dt;
         }
     }
     timer.flat.m = sizeof(Particle) * totalParticles;
+}
+
+void ParticlesArray::scale_velocities(double scale) {
+    RECORD_TIMER;
+    if (scale == 1.0) {
+        return;
+    }
+    const int ncells = cells_.local_size();
+#pragma omp parallel for schedule(dynamic, 64)
+    for (int k = 0; k < ncells; ++k) {
+        ParticleBin& cell = cells_.data()[k];
+        const int n = static_cast<int>(cell.size());
+        if (n == 0) {
+            continue;
+        }
+        double* __restrict__ pvx = cell.vx();
+        double* __restrict__ pvy = cell.vy();
+        double* __restrict__ pvz = cell.vz();
+#pragma omp simd
+        for (int i = 0; i < n; ++i) {
+            pvx[i] *= scale;
+            pvy[i] *= scale;
+            pvz[i] *= scale;
+        }
+    }
 }
 
 void ParticlesArray::add_particle(const Particle& particle) {
@@ -70,19 +110,18 @@ void ParticlesArray::add_particles(const std::vector<Particle>& particles) {
 }
 
 namespace {
-void exchange_buffers(Array3DMpi<std::vector<Particle>>& cells, const Domain& domain,
+void exchange_buffers(Array3DMpi<ParticleBin>& cells, const Domain& domain,
                       std::vector<std::vector<Particle>>& send_buffers) {
     const int nprocs = Mpi::num_procs();
-    const int rank = Mpi::proc_rank();
+    if (nprocs == 1) {
+        return;
+    }
     int local_send = 0;
     for (const auto& buffer : send_buffers) {
         local_send += static_cast<int>(buffer.size());
     }
-    if (nprocs == 1) {
-        return;
-    }
     int any_send = local_send;
-    MPI_Allreduce(MPI_IN_PLACE, &any_send, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    Mpi::allreduce_max(any_send);
     if (any_send == 0) {
         return;
     }
@@ -126,7 +165,6 @@ void exchange_buffers(Array3DMpi<std::vector<Particle>>& cells, const Domain& do
         assert(cells.contains(cell_id.x(), cell_id.y(), cell_id.z()));
         cells(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
     }
-    (void) rank;
 }
 }   // namespace
 
@@ -169,76 +207,111 @@ void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& 
     distribute_external_particles(all);
 }
 
-void ParticlesArray::update_cells(const Domain& domain, double velocity_scale) {
+void ParticlesArray::update_cells(const Domain& domain) {
     RECORD_TIMER;
 
     const int nprocs = Mpi::num_procs();
-    std::vector<std::vector<Particle>> remote_by_rank(nprocs);
-    const Vector3I begin = cells_.local_begin();
-    const Vector3I extent = cells_.local_extent();
-    constexpr int maxCellOffset = 1;
-    // Same-color sources differ by at least colorStep on some axis, so their
-    // destination neighborhoods are disjoint. The omp for barrier separates colors.
-    constexpr int colorStep = 2 * maxCellOffset + 1;
-    // Earlier colors may append already scaled migrants. Only the original
-    // prefix of a source bin is scaled, before any swap-and-pop operations.
-    std::vector<size_t> original;
-    if (velocity_scale != 1.0) {
-        original.resize(cells_.local_size());
-#pragma omp parallel for schedule(static)
-        for (int i = 0; i < cells_.local_size(); ++i) {
-            original[i] = cells_.data()[i].size();
+    const int local_cells = cells_.local_size();
+    const int nthr = omp_get_max_threads();
+    const Vector3R h = domain.cell_size();
+
+    struct LocalMigrant {
+        int dst_local;
+        Particle particle;
+    };
+    // Two-phase lock-free redistribution:
+    //   Phase 1: threads scan x/y/z planes only, extract migrants into destination stripes.
+    //   Phase 2: each thread owns one stripe of destination cells and appends its incoming migrants.
+    // Only 2 OpenMP barriers total (no 27-color passes, no locks, no velocity reads).
+    std::vector<std::vector<std::vector<LocalMigrant>>> local_out(nthr);
+    std::vector<std::vector<std::vector<Particle>>> remote_out(nprocs > 1 ? nthr : 0);
+    for (int t = 0; t < nthr; ++t) {
+        local_out[t].resize(nthr);
+        if (nprocs > 1) {
+            remote_out[t].resize(nprocs);
         }
     }
 
-#pragma omp parallel
+#pragma omp parallel num_threads(nthr)
     {
-        for (int colorX = 0; colorX < colorStep; ++colorX) {
-            for (int colorY = 0; colorY < colorStep; ++colorY) {
-                for (int colorZ = 0; colorZ < colorStep; ++colorZ) {
-#pragma omp for schedule(dynamic, 12) collapse(3)
-                    for (int lix = colorX; lix < extent.x(); lix += colorStep) {
-                        for (int liy = colorY; liy < extent.y(); liy += colorStep) {
-                            for (int lik = colorZ; lik < extent.z(); lik += colorStep) {
-                                const int ix = begin.x() + lix;
-                                const int iy = begin.y() + liy;
-                                const int iz = begin.z() + lik;
-                                std::vector<Particle>& cell_particles = cells_(ix, iy, iz);
-                                if (!original.empty()) {
-                                    const size_t count = original[cells_.local_index(ix, iy, iz)];
-                                    assert(count <= cell_particles.size());
-                                    for (size_t i = 0; i < count; ++i) {
-                                        cell_particles[i].velocity = velocity_scale * cell_particles[i].velocity;
-                                    }
-                                }
-                                int ip = 0;
-                                while (ip < std::ssize(cell_particles)) {
-                                    Particle particle = cell_particles[ip];
-                                    const Vector3I cell_id = domain.storage_cell_index(particle.coord);
-                                    const int dx = std::abs(cell_id.x() - ix);
-                                    const int dy = std::abs(cell_id.y() - iy);
-                                    const int dz = std::abs(cell_id.z() - iz);
-                                    if (dx == 0 && dy == 0 && dz == 0) {
-                                        ++ip;
-                                    } else if (dx > 1 || dy > 1 || dz > 1) [[unlikely]] {
-                                        std::cerr << "particle move error " << particle << std::endl;
-                                        exit(1);
-                                    } else {
-                                        assert(domain.grid.contains_cell_index(cell_id));
-                                        std::swap(cell_particles[ip], cell_particles.back());
-                                        cell_particles.pop_back();
-                                        if (cells_.contains(cell_id.x(), cell_id.y(), cell_id.z())) {
-                                            cells_(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
-                                        } else {
-                                            const int owner = cells_.owner_rank(domain.sind(cell_id.x(), cell_id.y(), cell_id.z()));
-#pragma omp critical
-                                            remote_by_rank[owner].push_back(particle);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+        const int tid = omp_get_thread_num();
+        auto& my_local = local_out[tid];
+
+#pragma omp for schedule(dynamic, 64)
+        for (int lc = 0; lc < local_cells; ++lc) {
+            ParticleBin& bin = cells_.data()[lc];
+            if (bin.empty()) {
+                continue;
+            }
+            int ix, iy, iz;
+            cells_.global_coords(lc, ix, iy, iz);
+            const double x0 = (ix - GHOST_CELLS) * h.x();
+            const double x1 = (ix - GHOST_CELLS + 1) * h.x();
+            const double y0 = (iy - GHOST_CELLS) * h.y();
+            const double y1 = (iy - GHOST_CELLS + 1) * h.y();
+            const double z0 = (iz - GHOST_CELLS) * h.z();
+            const double z1 = (iz - GHOST_CELLS + 1) * h.z();
+            // Conservative interior margin guarantees exact match with floor(coord / h).
+            const double ex = 1e-12 * std::max(1.0, std::max(std::abs(x0), std::abs(x1)));
+            const double ey = 1e-12 * std::max(1.0, std::max(std::abs(y0), std::abs(y1)));
+            const double ez = 1e-12 * std::max(1.0, std::max(std::abs(z0), std::abs(z1)));
+            const double x_lo = x0 + ex, x_hi = x1 - ex;
+            const double y_lo = y0 + ey, y_hi = y1 - ey;
+            const double z_lo = z0 + ez, z_hi = z1 - ez;
+
+            const double* px = bin.x();
+            const double* py = bin.y();
+            const double* pz = bin.z();
+
+            int ip = 0;
+            while (ip < static_cast<int>(bin.size())) {
+                const double cx = px[ip];
+                const double cy = py[ip];
+                const double cz = pz[ip];
+                if (cx > x_lo && cx < x_hi && cy > y_lo && cy < y_hi && cz > z_lo && cz < z_hi) [[likely]] {
+                    ++ip;
+                    continue;
+                }
+                const Vector3I cell_id = domain.storage_cell_index(Vector3R(cx, cy, cz));
+                const int dx = std::abs(cell_id.x() - ix);
+                const int dy = std::abs(cell_id.y() - iy);
+                const int dz = std::abs(cell_id.z() - iz);
+                if (dx == 0 && dy == 0 && dz == 0) {
+                    ++ip;
+                } else if (dx > 1 || dy > 1 || dz > 1) [[unlikely]] {
+                    std::cerr << "particle move error " << bin.get(ip) << std::endl;
+                    exit(1);
+                } else {
+                    assert(domain.grid.contains_cell_index(cell_id));
+                    const Particle particle = bin.get(ip);
+                    bin.swap_and_pop(ip);
+                    if (cells_.contains(cell_id.x(), cell_id.y(), cell_id.z())) {
+                        const int dst_lc = cells_.local_index(cell_id.x(), cell_id.y(), cell_id.z());
+                        const int stripe = static_cast<int>(int64_t(dst_lc) * nthr / local_cells);
+                        my_local[stripe].push_back({dst_lc, particle});
+                    } else {
+                        const int owner = cells_.owner_rank(domain.sind(cell_id.x(), cell_id.y(), cell_id.z()));
+                        remote_out[tid][owner].push_back(particle);
                     }
+                }
+            }
+        }
+
+        // Phase 2: append migrants belonging to this thread's stripe of destination cells.
+        for (int src = 0; src < nthr; ++src) {
+            for (const LocalMigrant& m : local_out[src][tid]) {
+                cells_.data()[m.dst_local].push_back(m.particle);
+            }
+        }
+    }
+
+    std::vector<std::vector<Particle>> remote_by_rank(nprocs);
+    if (nprocs > 1) {
+        for (int t = 0; t < nthr; ++t) {
+            for (int r = 0; r < nprocs; ++r) {
+                auto& src = remote_out[t][r];
+                if (!src.empty()) {
+                    remote_by_rank[r].insert(remote_by_rank[r].end(), src.begin(), src.end());
                 }
             }
         }
@@ -261,41 +334,47 @@ void ParticlesArray::update_cells(const Domain& domain, double velocity_scale) {
 }
 
 void ParticlesArray::reduce_step_state() {
+    if (Mpi::num_procs() <= 1) {
+        return;
+    }
     // Reduce boundary events and injection counters so diagnostics see the global
     // step state on every rank.
     static const Face faces[] = {Face::XMIN, Face::XMAX, Face::YMIN, Face::YMAX,
                                  Face::ZMIN, Face::ZMAX, Face::CYLINDER};
-    double injection_energy = step_state.injection_energy;
-    int injection_count = step_state.injection_count;
-    Mpi::allreduce_sum(injection_energy);
-    Mpi::allreduce_sum(injection_count);
-    step_state.injection_energy = injection_energy;
-    step_state.injection_count = injection_count;
-
-    for (Face face : faces) {
-        BoundaryStepEvents events;
-        auto it = step_state.boundary.find(face);
+    // Pack all scalars into two compact reductions instead of 37 separate Allreduce calls!
+    constexpr int num_faces = static_cast<int>(std::size(faces));
+    double doubles[1 + 2 * num_faces]{};
+    int ints[1 + 3 * num_faces]{};
+    doubles[0] = step_state.injection_energy;
+    ints[0] = step_state.injection_count;
+    for (int f = 0; f < num_faces; ++f) {
+        auto it = step_state.boundary.find(faces[f]);
         if (it != step_state.boundary.end()) {
-            events = it->second;
+            doubles[1 + 2 * f] = it->second.lost_energy;
+            doubles[1 + 2 * f + 1] = it->second.emitted_energy;
+            ints[1 + 3 * f] = it->second.lost_count;
+            ints[1 + 3 * f + 1] = it->second.reflected_count;
+            ints[1 + 3 * f + 2] = it->second.emitted_count;
         }
-        double lost_energy = events.lost_energy;
-        double emitted_energy = events.emitted_energy;
-        int lost_count = events.lost_count;
-        int reflected_count = events.reflected_count;
-        int emitted_count = events.emitted_count;
-        Mpi::allreduce_sum(lost_energy);
-        Mpi::allreduce_sum(emitted_energy);
-        Mpi::allreduce_sum(lost_count);
-        Mpi::allreduce_sum(reflected_count);
-        Mpi::allreduce_sum(emitted_count);
-        events.lost_energy = lost_energy;
-        events.emitted_energy = emitted_energy;
-        events.lost_count = lost_count;
-        events.reflected_count = reflected_count;
-        events.emitted_count = emitted_count;
-        if (it != step_state.boundary.end() || lost_energy != 0.0 || emitted_energy != 0.0 || lost_count != 0 ||
-            reflected_count != 0 || emitted_count != 0) {
-            step_state.boundary[face] = events;
+    }
+    Mpi::allreduce_sum(doubles, 1 + 2 * num_faces);
+    Mpi::allreduce_sum(ints, 1 + 3 * num_faces);
+    step_state.injection_energy = doubles[0];
+    step_state.injection_count = ints[0];
+    for (int f = 0; f < num_faces; ++f) {
+        const double lost_e = doubles[1 + 2 * f];
+        const double emit_e = doubles[1 + 2 * f + 1];
+        const int lost_c = ints[1 + 3 * f];
+        const int refl_c = ints[1 + 3 * f + 1];
+        const int emit_c = ints[1 + 3 * f + 2];
+        if (step_state.boundary.contains(faces[f]) || lost_e != 0.0 || emit_e != 0.0 || lost_c != 0 || refl_c != 0 ||
+            emit_c != 0) {
+            BoundaryStepEvents& ev = step_state.boundary[faces[f]];
+            ev.lost_energy = lost_e;
+            ev.emitted_energy = emit_e;
+            ev.lost_count = lost_c;
+            ev.reflected_count = refl_c;
+            ev.emitted_count = emit_c;
         }
     }
 }

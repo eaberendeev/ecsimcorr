@@ -45,10 +45,18 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
 
     file << header;
     file.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    std::vector<Particle> buffer;
     for (int cell = 0; cell < particles.size(); ++cell) {
-        const std::vector<Particle>& bucket = particles(cell);
+        if (!particles.contains(cell)) {
+            continue;
+        }
+        const ParticleBin& bucket = particles(cell);
         if (!bucket.empty()) {
-            file.write(reinterpret_cast<const char*>(bucket.data()), bucket.size() * sizeof(Particle));
+            buffer.resize(bucket.size());
+            for (size_t i = 0; i < bucket.size(); ++i) {
+                buffer[i] = bucket.get(static_cast<int>(i));
+            }
+            file.write(reinterpret_cast<const char*>(buffer.data()), buffer.size() * sizeof(Particle));
         }
     }
     close_output(file, filename);

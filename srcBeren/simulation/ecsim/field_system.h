@@ -1,28 +1,34 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include "fields/maxwell_operators.h"
+#include "fields/solverSLE.h"
 #include "simulation/ecsim/response/response.h"
 #include "utils/containers.h"
 #include "utils/memory.h"
 
 // Shared Maxwell part of the ECSIM predictor and Corr endpoint equation.
 // Owned by the scheme; rebuild when dt, grid or field boundaries change.
-// The equations are solved for one unknown per physical E component: the
-// periodic images of a node share the unknown of its owner in [g, g+N).
-// Components whose I-M row is the identity and which are not prescribed (nodes
-// outside the field domain) are fixed: they keep their right-hand side value
-// and carry no plasma response, so they are not unknowns.
-// Fields keep the full storage: restrict() takes the unknowns of a field,
-// prolong() copies them to every image.
+// Unknowns are enumerated by 3D rank box (matching Array3DMpi) so every rank
+// owns one contiguous row range [cuts[r], cuts[r+1]) aligned with its particles.
+// Only the thin 1-cell boundary skin of L crosses between ranks.
 struct EcsimFieldSystem {
     void init(const MaxwellStencils& stencils, const Domain& domain, double dt,
               const FieldBoundaryConditions& boundaries);
 
     int unknowns() const {
         return std::ssize(storage_index);
+    }
+
+    const Domain& domain() const {
+        return domain_;
+    }
+
+    const std::array<bool, 3>& periodic() const {
+        return periodic_;
     }
 
     Field3d restrict(const Field3d& field) const;
@@ -32,59 +38,75 @@ struct EcsimFieldSystem {
     void prolong(const Field3d& unknowns, const Field3d& fixed, Field3d& field) const;
     void prolong(const Field3d& unknowns, Field3d& field) const;
 
+    // Parallel M * field product on storage.
+    Field3d apply_M(const Field3d& field) const;
+
+    // Solve (I-M) * solution = rhs using cached immutable I-M layout.
+    double solve_maxwell(const Field3d& rhs, Field3d& solution);
+
+    // Solve predictor A * solution = rhs using cached L halo layout.
+    double solve_predictor(const Operator& A, const Field3d& rhs, Field3d& solution);
+
     std::vector<int> unknown_index;   // stored E component -> unknown, -1 if fixed
     std::vector<int> storage_index;   // unknown -> stored E component of the owner
 
     Operator M;    // -dt^2/4 curlB curlE on storage, for right-hand sides
     Operator IM;   // I-M on the unknowns, prescribed electric rows pinned to identity
-    // Sum of species responses on the unknowns, zeroed before each predictor
-    // assembly. Its pattern is that of I-M, united with the couplings of one particle
-    // in the rows near the covered cells (cover_cells()). All matrices are
-    // reconstructed on restart, never checkpointed.
-    Operator L;
-    // Positions of the cell-block couplings in the rows of L.
+    Operator L;    // Plasma response on the unknowns
     ecsim_response::ResponseLayout response_layout;
 
-    // Give response rows to the cells holding particles (storage cell order). The
-    // pattern of L is rebuilt only when an occupied cell is not covered yet; it then
-    // covers the occupied cells and a margin around them, so a plasma that keeps its
-    // region is never rebuilt. A rebuild soon after the previous one doubles the
-    // margin (a growing plasma), a later one halves it back. Above
-    // full_cover_fraction of the cells the whole box is covered and L keeps the
-    // full pattern. Returns true on a rebuild.
+    // 3D-aligned row ownership ranges: rank r owns [cuts[r], cuts[r+1]).
+    std::vector<int> cuts;
+
     static constexpr int min_cover_margin = 2;
     static constexpr int max_cover_margin = 16;
     static constexpr int frequent_rebuild_covers = 8;
     static constexpr double full_cover_fraction = 0.7;
-    // `occupied` has one flag per storage cell (ParticlesArray cell order).
+
     bool cover_cells(const Array3D<int8_t>& occupied);
-    unsigned char* zero_response(bool distribute = false);
-    // Corr only. After reduction each rank owns [cuts[r], cuts[r+1]) of L and A.
+    void zero_response();
+    // Exchange only the precomputed 1-cell boundary skin of L between neighboring ranks.
     void reduce_response();
-    std::vector<int> cuts;
     Field3d apply_response(const Field3d& external) const;
-    // I-M+L without the response entries no particle reached; rows without a plasma
-    // response reduce to the compact I-M row. Assembled into a member matrix on
-    // each call: the reference stays valid until the next call.
     const Operator& predictor_matrix();
 
    private:
     void build_response(const std::vector<int8_t>& active_rows);
+    void build_skin_exchange_plan(const std::vector<int8_t>& active_rows);
 
-    std::vector<unsigned char> touched_;
-    std::vector<double> packed_, received_;
+    // Precomputed 1-cell skin exchange plan for L (rebuilt only when L's pattern changes).
+    struct ResponseSkinPlan {
+        std::vector<int> send_rows;
+        std::vector<int> send_row_pos;
+        std::vector<int> send_counts;
+        std::vector<int> send_displs;
+        std::vector<int> recv_rows;
+        std::vector<int> recv_start;
+        std::vector<int> recv_row_pos;
+        std::vector<int> recv_counts;
+        std::vector<int> recv_displs;
+        std::vector<double> send_buf;
+        std::vector<double> recv_buf;
+    };
+
+    ResponseSkinPlan skin_;
+    std::shared_ptr<mpi_solver::MpiMatrixLayout> im_layout_;
+    std::shared_ptr<mpi_solver::MpiMatrixLayout> predictor_layout_;
+    const Operator* bound_predictor_ = nullptr;
+    uint64_t predictor_version_ = 0;
+    uint64_t bound_predictor_version_ = 0;
+
     Domain domain_;
     std::array<bool, 3> periodic_;
     Array3D<int8_t> covered_cells_;
-    Array3D<int8_t> node_cells_;     // in cover_cells(): cells whose nodes get response rows
-    Array3D<int8_t> widen_buffer_;   // in widen_flags(): the flags between its passes along y and z
+    Array3D<int8_t> node_cells_;
+    Array3D<int8_t> widen_buffer_;
     int cover_margin_ = min_cover_margin;
-    int covers_since_rebuild_ = 0;   // cover_cells() calls since the last rebuild
-    Operator fixed_columns_;         // I-M of unknown rows in fixed stored components
-    // Nonzero I-M entries: positions in L and values, rows start at im_start_.
+    int covers_since_rebuild_ = 0;
+    Operator fixed_columns_;
     SmartPtr<int> im_start_;
     SmartPtr<int> im_position_;
     SmartPtr<double> im_value_;
-    SmartPtr<int> chunk_offsets_;   // scratch of predictor_matrix()
-    Operator predictor_;            // scratch of predictor_matrix()
+    SmartPtr<int> chunk_offsets_;
+    Operator predictor_;
 };

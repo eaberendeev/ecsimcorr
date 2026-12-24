@@ -256,8 +256,8 @@ void velocity_correction_adds_current_work_and_rejects_invalid_energy() {
     const double initialEnergy = beam.get_kinetic_energy();
     for (double predictor_power : {0.0, 0.25, -0.25}) {
         for (int cell = 0; cell < beam.size(); ++cell) {
-            for (Particle& particle : beam(cell)) {
-                particle.velocity = velocity;
+            for (size_t i = 0; i < beam(cell).size(); ++i) {
+                beam(cell).set_velocity(static_cast<int>(i), velocity);
             }
         }
         corr.rescale_velocities_for_energy_balance(beam, 0.5, predictor_power);
@@ -265,8 +265,8 @@ void velocity_correction_adds_current_work_and_rejects_invalid_energy() {
                     "velocity correction must add deposited work minus the supplied Boris work");
     }
     for (int cell = 0; cell < beam.size(); ++cell) {
-        for (Particle& particle : beam(cell)) {
-            particle.velocity = velocity;
+        for (size_t i = 0; i < beam(cell).size(); ++i) {
+            beam(cell).set_velocity(static_cast<int>(i), velocity);
         }
     }
     // Zero/negative radicands and non-finite work must fail before any velocity changes.

@@ -896,7 +896,7 @@ void parallel_deposits() {
         check::near((sa.currentOnGrid - sb.currentOnGrid).norm(), 0, 2e-13, "thread-count current agreement");
         for (int cell = 0; cell < sa.size(); ++cell) {
             // The order inside a bucket depends on the thread schedule.
-            std::vector<Particle> a = sa(cell), b = sb(cell);
+            std::vector<Particle> a(sa(cell).begin(), sa(cell).end()), b(sb(cell).begin(), sb(cell).end());
             check::require(a.size() == b.size(), "thread-count bucket population");
             std::sort(a.begin(), a.end(), lexicographic);
             std::sort(b.begin(), b.end(), lexicographic);

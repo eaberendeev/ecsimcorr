@@ -11,6 +11,7 @@
 #include "grid/domain.h"
 #include "include/config.h"
 #include "nlohmann/json.hpp"
+#include "particle_bin.h"
 #include "species_state.h"
 #include "utils/containers.h"
 
@@ -19,7 +20,7 @@ class ParticlesArray {
     const SpeciesParameters parameters_;
     // One shared simulation domain; its address and grid layout outlive this species.
     const Domain& domain_;
-    Array3DMpi<std::vector<Particle>> cells_;
+    Array3DMpi<ParticleBin> cells_;
     std::vector<Particle> pending_;
 
    public:
@@ -40,9 +41,11 @@ class ParticlesArray {
     void exchange_pending();
     void distribute_external_particles(std::vector<Particle>& particles);
     void reduce_step_state();
+    // Scale all particle velocities in-place (SoA SIMD over velocity planes only).
+    void scale_velocities(double scale);
     // Drift and boundary handling must already have placed particles in their
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
-    void update_cells(const Domain& domain, double velocity_scale = 1.0);
+    void update_cells(const Domain& domain);
 
     // Several threads may append to the same destination cell.
     void insert_particles(const std::vector<std::vector<Particle>>& particles);
@@ -79,11 +82,11 @@ class ParticlesArray {
         return parameters_.particles_per_cell;
     }
 
-    Array3DMpi<std::vector<Particle>>& cells() {
+    Array3DMpi<ParticleBin>& cells() {
         return cells_;
     }
 
-    const Array3DMpi<std::vector<Particle>>& cells() const {
+    const Array3DMpi<ParticleBin>& cells() const {
         return cells_;
     }
 
@@ -92,9 +95,7 @@ class ParticlesArray {
     }
 
     void swap_and_pop_particle(int cell, int index) {
-        std::vector<Particle>& particles = cells_(cell);
-        std::swap(particles[index], particles.back());
-        particles.pop_back();
+        cells_(cell).swap_and_pop(index);
     }
 
     virtual ~ParticlesArray() = default;
@@ -107,19 +108,19 @@ class ParticlesArray {
         return parameters_.macro_weight;
     }
 
-    std::vector<Particle>& operator()(int i) {
+    ParticleBin& operator()(int i) {
         return cells_(i);
     }
 
-    const std::vector<Particle>& operator()(int i) const {
+    const ParticleBin& operator()(int i) const {
         return cells_(i);
     }
 
-    std::vector<Particle>& operator()(int i, int j, int k) {
+    ParticleBin& operator()(int i, int j, int k) {
         return cells_(i, j, k);
     }
 
-    const std::vector<Particle>& operator()(int i, int j, int k) const {
+    const ParticleBin& operator()(int i, int j, int k) const {
         return cells_(i, j, k);
     }
 

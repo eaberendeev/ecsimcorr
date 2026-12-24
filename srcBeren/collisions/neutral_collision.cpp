@@ -52,8 +52,13 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
 
 #pragma omp for schedule(static)
         for (int pk = 0; pk < charged->size(); pk++) {
-            int pInCell = (*charged)(pk).size();
-            int nInCell = (*neutrals)(pk).size();
+            if (!charged->contains(pk)) {
+                continue;
+            }
+            ParticleBin& charged_cell = (*charged)(pk);
+            ParticleBin& neutrals_data = (*neutrals)(pk);
+            const int pInCell = static_cast<int>(charged_cell.size());
+            const int nInCell = static_cast<int>(neutrals_data.size());
             if (pInCell == 0 || nInCell == 0) {
                 continue;
             }
@@ -62,38 +67,33 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
             rndEng.discard(static_cast<int64_t>(pk) * collisionStreamStride);
 
             double n_neutrals = nInCell / (double) neutrals->particles_per_cell();
-            std::vector<Particle>& neutrals_data = (*neutrals)(pk);
             int current_neutral_count = nInCell;
 
             for (int i = 0; i < pInCell && current_neutral_count > 0; i++) {
                 std::uniform_int_distribution<> dis(0, current_neutral_count - 1);
                 int randomIndex = dis(rndEng);
 
-                Vector3R v1 = (*charged)(pk)[i].velocity;
-                Vector3R v2 = neutrals_data[randomIndex].velocity;
+                Vector3R v1 = charged_cell.velocity(i);
+                Vector3R v2 = neutrals_data.velocity(randomIndex);
 
                 const auto [is_collided, ve, vi] =
                     collider.collision_with_neutral(v1, v2, m1, m2, n_neutrals, dt, 1.0 / dt);
 
                 if (is_collided) {
-                    Vector3R coord = neutrals_data[randomIndex].coord;
+                    Vector3R coord = neutrals_data.coord(randomIndex);
                     Particle pe(coord, ve);
                     Particle pi(coord, vi);
 
                     electrons->add_particle(pe);
                     ions->add_particle(pi);
 
-                    (*charged)(pk)[i].velocity = v1;
-                    std::swap(neutrals_data[randomIndex], neutrals_data[current_neutral_count - 1]);
+                    charged_cell.set_velocity(i, v1);
+                    neutrals_data.swap_and_pop(randomIndex);
                     current_neutral_count--;
                 } else {
-                    (*charged)(pk)[i].velocity = v1;
-                    neutrals_data[randomIndex].velocity = v2;
+                    charged_cell.set_velocity(i, v1);
+                    neutrals_data.set_velocity(randomIndex, v2);
                 }
-            }
-
-            if (current_neutral_count < static_cast<int>(neutrals_data.size())) {
-                neutrals_data.resize(current_neutral_count);
             }
         }
     }
