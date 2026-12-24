@@ -414,8 +414,6 @@ struct ThreadPartitionedSparseMatrixView {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.innerIndexesGlob[0][0]));
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
 
-        const int myproc = Mpi::proc_rank();
-
         using TV = std::remove_const_t<std::remove_reference_t<decltype(v[0])>>;
         // using TRes = std::remove_const_t<std::remove_reference_t<decltype(res[0])>>;
 
@@ -425,7 +423,7 @@ struct ThreadPartitionedSparseMatrixView {
         {
             checkNumThreads(A.nthr);
 
-            const int tid = omp_get_thread_num() + A.nthr * myproc;
+            const int tid = omp_get_thread_num();
             const VectorView<int>& innerIndexes = A.innerIndexesGlob[tid];
             const VectorView<int>& outerIndexes = A.outerIndexesGlob[tid];
             const VectorView<T>& data = A.dataGlob[tid];
@@ -475,30 +473,32 @@ struct ThreadPartitionedSparseMatrixArray {
         RECORD_TIMER_PARAMS(A.nonZeros() * sizeofElem, timer::MeasureUnit::byte);
         nnz = A.nonZeros();
 
+        std::cout << "Norm of the input operator: " << A.norm() << std::endl;
+
         const int nprocs = Mpi::num_procs();
         const int myproc = Mpi::proc_rank();
 
         nthr = omp_get_max_threads();
-        innerIndexesGlob.resize(nthr * nprocs);
-        outerIndexesGlob.resize(nthr * nprocs);
-        dataGlob1.resize(nthr * nprocs);
-        dataGlob2.resize(nthr * nprocs);
+        innerIndexesGlob.resize(nthr);
+        outerIndexesGlob.resize(nthr);
+        dataGlob1.resize(nthr);
+        dataGlob2.resize(nthr);
 
-        rowStartsPtr = SmartPtr<int>(nthr * nprocs);
-        rowEndsPtr = SmartPtr<int>(nthr * nprocs);
-        innerIndexesGlobPtr.resize(nthr * nprocs);
-        outerIndexesGlobPtr.resize(nthr * nprocs);
-        dataGlob1Ptr.resize(nthr * nprocs);
-        dataGlob2Ptr.resize(nthr * nprocs);
+        rowStartsPtr = SmartPtr<int>(nthr);
+        rowEndsPtr = SmartPtr<int>(nthr);
+        innerIndexesGlobPtr.resize(nthr);
+        outerIndexesGlobPtr.resize(nthr);
+        dataGlob1Ptr.resize(nthr);
+        dataGlob2Ptr.resize(nthr);
 
-        rowStarts = VectorView<int>(rowStartsPtr.get(), nthr * nprocs);
-        rowEnds = VectorView<int>(rowEndsPtr.get(), nthr * nprocs);
+        rowStarts = VectorView<int>(rowStartsPtr.get(), nthr);
+        rowEnds = VectorView<int>(rowEndsPtr.get(), nthr);
 
 #pragma omp parallel num_threads(nthr)
         {
             checkNumThreads(nthr);
 
-            int tid = omp_get_thread_num() + nthr * myproc;
+            int tid = omp_get_thread_num();
             VectorView<int>& innerIndexes = innerIndexesGlob[tid];
             VectorView<int>& outerIndexes = outerIndexesGlob[tid];
             VectorView<T1>& data1 = dataGlob1[tid];
@@ -508,8 +508,8 @@ struct ThreadPartitionedSparseMatrixArray {
             const int* inner = A.innerIndexPtr();
             const int* outer = A.outerIndexPtr();
 
-            const int rowStart = thread_partitioned_mat_impl::findBestPos(A, tid, nthr * nprocs);
-            const int rowEnd = thread_partitioned_mat_impl::findBestPos(A, tid + 1, nthr * nprocs);
+            const int rowStart = thread_partitioned_mat_impl::findBestPos(A, nthr * myproc + tid, nthr * nprocs);
+            const int rowEnd = thread_partitioned_mat_impl::findBestPos(A, nthr * myproc + tid + 1, nthr * nprocs);
             rowStarts[tid] = rowStart;
             rowEnds[tid] = rowEnd;
 

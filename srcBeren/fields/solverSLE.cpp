@@ -71,8 +71,6 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
         timer::FlatTimer loopTimer("single iteration", i);
 
-        std::cin.get();
-
         double rho_old = rho;
         rho = blas::dot(r0, r);
         if (abs(rho) < eps2 * r0_sqnorm) {
@@ -106,6 +104,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         if (!std::isfinite(beta)) {
             break;
         }
+        std::cout << i << " P0: v norm: " << " " << blas::squaredNorm(v) << std::endl;
 
         timer::FlatTimer timerOmp1("OMP section 1", n * sizeof(p[0]) * 4, timer::MeasureUnit::byte);
 #pragma omp parallel for simd
@@ -119,6 +118,8 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         // y = precond.solve(p);   // Применение предобуславливателя
         // v = Spmv(y);
         spmv(A, y, v);
+
+        std::cout << i << " P1: y v norm: " << blas::squaredNorm(y) << " " << blas::squaredNorm(v) << std::endl;
 
         const double denominator = blas::dot(r0, v);
         if (!std::isfinite(denominator) || denominator == 0.0) {
