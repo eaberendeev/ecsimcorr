@@ -40,6 +40,8 @@ struct EcsimFieldSystem {
 
     // Parallel M * field product on storage.
     Field3d apply_M(const Field3d& field) const;
+    // Fused endpoint RHS: E + dt * (curlB - J) + M * E in one pass (zero temporaries).
+    Field3d fused_endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt) const;
 
     // Solve (I-M) * solution = rhs using cached immutable I-M layout.
     double solve_maxwell(const Field3d& rhs, Field3d& solution);

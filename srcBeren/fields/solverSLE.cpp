@@ -55,6 +55,18 @@ struct is_dist_vector : std::false_type {};
 template <typename T>
 struct is_dist_vector<DistVector<T>> : std::true_type {};
 
+template <class V>
+struct KrylovWorkspace {
+    V r, r0, v, p, y, z, s, t;
+
+    explicit KrylovWorkspace(size_t n) : r(n), r0(n), v(n), p(n), y(n), z(n), s(n), t(n) {
+    }
+
+    KrylovWorkspace(size_t n, size_t halo)
+        : r(n, halo), r0(n, halo), v(n, halo), p(n, halo), y(n, halo), z(n, halo), s(n, halo), t(n, halo) {
+    }
+};
+
 struct MpiMatrixLayout {
     const Operator* A = nullptr;
     int rank = 0;
@@ -75,6 +87,60 @@ struct MpiMatrixLayout {
     std::vector<int> serve_displs;
     std::vector<int> serve_local;
     std::vector<float> float_values;
+
+    // Reusable solver scratch vectors to avoid per-solve allocations & page faults.
+    mutable DistVector<double> scratch_rhs;
+    mutable DistVector<double> scratch_x;
+    mutable DistVector<double> scratch_res;
+    mutable DistVector<float> scratch_corr_rhs;
+    mutable DistVector<float> scratch_corr;
+    mutable std::optional<KrylovWorkspace<DistVector<float>>> scratch_work_f;
+    mutable std::optional<KrylovWorkspace<DistVector<double>>> scratch_work_d;
+    mutable std::vector<double> scratch_send_d;
+    mutable std::vector<float> scratch_send_f;
+
+    template <typename T>
+    std::vector<T>& send_scratch() const {
+        if constexpr (std::is_same_v<T, float>) {
+            return scratch_send_f;
+        } else {
+            return scratch_send_d;
+        }
+    }
+
+    KrylovWorkspace<DistVector<double>>& ensure_work_d() const {
+        const size_t ln = static_cast<size_t>(local_n);
+        const size_t hn = static_cast<size_t>(halo_size);
+        if (!scratch_work_d || scratch_work_d->r.size() != ln || scratch_work_d->r.halo != hn) {
+            scratch_work_d.emplace(ln, hn);
+        }
+        return *scratch_work_d;
+    }
+
+    void ensure_scratch(bool mixed) const {
+        const size_t ln = static_cast<size_t>(local_n);
+        const size_t hn = static_cast<size_t>(halo_size);
+        if (scratch_rhs.size() != ln || scratch_rhs.halo != hn) {
+            scratch_rhs.resize_local(ln, hn);
+            scratch_x.resize_local(ln, hn);
+            scratch_res.resize_local(ln, hn);
+        }
+        if (scratch_send_d.size() != static_cast<size_t>(serve_total)) {
+            scratch_send_d.resize(static_cast<size_t>(serve_total));
+        }
+        if (mixed) {
+            if (scratch_corr_rhs.size() != ln || scratch_corr_rhs.halo != hn) {
+                scratch_corr_rhs.resize_local(ln, hn);
+                scratch_corr.resize_local(ln, hn);
+            }
+            if (!scratch_work_f || scratch_work_f->r.size() != ln || scratch_work_f->r.halo != hn) {
+                scratch_work_f.emplace(ln, hn);
+            }
+            if (scratch_send_f.size() != static_cast<size_t>(serve_total)) {
+                scratch_send_f.resize(static_cast<size_t>(serve_total));
+            }
+        }
+    }
 
     MpiMatrixLayout(const Operator& matrix, bool mixed, const std::vector<int>& cuts = {}) : A(&matrix) {
         rank = Mpi::proc_rank();
@@ -219,13 +285,24 @@ struct MpiMatrixLayout {
     }
 
     void copy_to_local(const Field3d& full, DistVector<double>& local) const {
-        local.resize_local(static_cast<size_t>(local_n), static_cast<size_t>(halo_size));
-        std::copy_n(full.data().data() + start, local_n, local.data.begin());
+        if (local.size() != static_cast<size_t>(local_n) || local.halo != static_cast<size_t>(halo_size)) {
+            local.resize_local(static_cast<size_t>(local_n), static_cast<size_t>(halo_size));
+        }
+        const double* __restrict__ src = full.data().data() + start;
+        double* __restrict__ dst = local.data.data();
+#pragma omp parallel for schedule(static) if (local_n >= 16384)
+        for (int i = 0; i < local_n; ++i) {
+            dst[i] = src[i];
+        }
     }
 
     void copy_from_local(const DistVector<double>& local, Field3d& full) const {
-        double* data = full.data().data();
-        std::copy_n(local.data.begin(), local_n, data + start);
+        double* __restrict__ data = full.data().data();
+        const double* __restrict__ src = local.data.data();
+#pragma omp parallel for schedule(static) if (local_n >= 16384)
+        for (int i = 0; i < local_n; ++i) {
+            data[start + i] = src[i];
+        }
         if (nprocs == 1) {
             return;
         }
@@ -254,10 +331,10 @@ struct MpiMatrixLayout {
 template <typename T>
 struct MpiMatrixView {
     const MpiMatrixLayout* L;
-    mutable std::vector<T> send_buf;
+    std::vector<T>& send_buf;
 
     explicit MpiMatrixView(const MpiMatrixLayout& layout)
-        : L(&layout), send_buf(static_cast<size_t>(layout.serve_total)) {
+        : L(&layout), send_buf(layout.template send_scratch<T>()) {
     }
 
     void spmv(const DistVector<T>& v, DistVector<T>& res) const {
@@ -514,6 +591,7 @@ inline double vec_normalizedDot(const VX& x, const VY& y) {
 }   // namespace mpi_solver
 
 using mpi_solver::DistVector;
+using mpi_solver::KrylovWorkspace;
 using mpi_solver::MpiMatrixLayout;
 using mpi_solver::MpiMatrixView;
 using mpi_solver::vec_axpby;
@@ -523,18 +601,6 @@ using mpi_solver::vec_fill;
 using mpi_solver::vec_normalizedDot;
 using mpi_solver::vec_scale;
 using mpi_solver::vec_squaredNorm;
-
-template <class V>
-struct KrylovWorkspace {
-    V r, r0, v, p, y, z, s, t;
-
-    explicit KrylovWorkspace(size_t n) : r(n), r0(n), v(n), p(n), y(n), z(n), s(n), t(n) {
-    }
-
-    KrylovWorkspace(size_t n, size_t halo)
-        : r(n, halo), r0(n, halo), v(n, halo), p(n, halo), y(n, halo), z(n, halo), s(n, halo), t(n, halo) {
-    }
-};
 
 template <bool zero_guess = false, bool unit_diag = false, typename OperatorType, typename VectorType>
 bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, VectorType& x,
@@ -716,9 +782,12 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
     const auto& layout = *saved;
     timerLayout.finish();
 
+    layout.ensure_scratch(mixed);
     const size_t local_n = static_cast<size_t>(layout.local_n);
     const size_t halo_n = static_cast<size_t>(layout.halo_size);
-    DistVector<double> rhs_d, x_d, diag_d;
+    DistVector<double>& rhs_d = layout.scratch_rhs;
+    DistVector<double>& x_d = layout.scratch_x;
+    DistVector<double> diag_d;
     layout.copy_to_local(rhs, rhs_d);
     layout.copy_to_local(x, x_d);
     if constexpr (!unit_diag) {
@@ -728,8 +797,9 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
 
     const MpiMatrixView<double> full(layout);
     if (!mixed) {
+        auto& work_d = layout.ensure_work_d();
         const bool ok = bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, iters, tol_error,
-                                                                  divergenceNorm);
+                                                                  divergenceNorm, &work_d);
         layout.copy_from_local(x_d, x);
         return ok;
     }
@@ -756,10 +826,10 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
     const DistVector<float>* diag_f_ptr = unit_diag ? nullptr : &diag_f;
 
     const double target = tol_error * rhs_norm;
-    DistVector<double> residual(local_n, halo_n);
-    DistVector<float> correction_rhs(local_n, halo_n);
-    DistVector<float> correction(local_n, halo_n);
-    KrylovWorkspace<DistVector<float>> work(local_n, halo_n);
+    DistVector<double>& residual = layout.scratch_res;
+    DistVector<float>& correction_rhs = layout.scratch_corr_rhs;
+    DistVector<float>& correction = layout.scratch_corr;
+    KrylovWorkspace<DistVector<float>>& work = *layout.scratch_work_f;
 
     const size_t float_budget = iters / 2;
     size_t used = 0;
@@ -797,8 +867,10 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
         }
     }
     size_t rest = iters - std::min(iters, used);
+    auto& work_d = layout.ensure_work_d();
     const bool success =
-        bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, rest, tol_error, divergenceNorm);
+        bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, rest, tol_error, divergenceNorm,
+                                                  &work_d);
     iters = used + rest;
     layout.copy_from_local(x_d, x);
     return success;

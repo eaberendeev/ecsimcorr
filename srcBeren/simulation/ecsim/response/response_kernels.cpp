@@ -72,14 +72,12 @@ template <int N>
 void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kindY, int kindZ, const CellBrickB& brick,
                         double charge, double mass, double mpw, double dt, Block& currentBlock,
                         PredictedCurrent* current) noexcept {
-    // When N == kBatchSize (full batch), loop trip count is a compile-time constant 16.
     const int n = (N > 0) ? N : count;
 
     const int ox = 1 - kindX;
     const int oy = 1 - kindY;
     const int oz = 1 - kindZ;
 
-    // Extract the 2x2x2 magnetic field stencil for this octant from the L1 brick.
     double bx8[8], by8[8], bz8[8];
     for (int i = 0; i < 2; ++i) {
         for (int j = 0; j < 2; ++j) {
@@ -99,7 +97,9 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
 
     alignas(64) double matB[9][kBatchSize];
     alignas(64) double pred[3][kBatchSize];
-    alignas(64) double S[3][8][kBatchSize];
+    // Transposed layout: S_row[c][l][0..7] holds the 8 contiguous node weights of particle l,
+    // allowing register-resident AVX2/AVX-512 FMA accumulation with zero horizontal reductions.
+    alignas(64) double S_row[3][kBatchSize][8];
 
     const double* __restrict__ fx = batch.fx;
     const double* __restrict__ fy = batch.fy;
@@ -120,7 +120,6 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
         const double sy05_1 = fy05[l], sy05_0 = 1.0 - sy05_1;
         const double sz05_1 = fz05[l], sz05_0 = 1.0 - sz05_1;
 
-        // Trilinear B gather (factored along z, y, x).
         const double bx_val =
             sx0 * (sy05_0 * (sz05_0 * bx8[0] + sz05_1 * bx8[1]) + sy05_1 * (sz05_0 * bx8[2] + sz05_1 * bx8[3])) +
             sx1 * (sy05_0 * (sz05_0 * bx8[4] + sz05_1 * bx8[5]) + sy05_1 * (sz05_0 * bx8[6] + sz05_1 * bx8[7]));
@@ -164,34 +163,57 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
         }
 
         const double yz00 = sy0 * sz0, yz01 = sy0 * sz1, yz10 = sy1 * sz0, yz11 = sy1 * sz1;
-        S[0][0][l] = sx05_0 * yz00;
-        S[0][1][l] = sx05_0 * yz01;
-        S[0][2][l] = sx05_0 * yz10;
-        S[0][3][l] = sx05_0 * yz11;
-        S[0][4][l] = sx05_1 * yz00;
-        S[0][5][l] = sx05_1 * yz01;
-        S[0][6][l] = sx05_1 * yz10;
-        S[0][7][l] = sx05_1 * yz11;
+        S_row[0][l][0] = sx05_0 * yz00;
+        S_row[0][l][1] = sx05_0 * yz01;
+        S_row[0][l][2] = sx05_0 * yz10;
+        S_row[0][l][3] = sx05_0 * yz11;
+        S_row[0][l][4] = sx05_1 * yz00;
+        S_row[0][l][5] = sx05_1 * yz01;
+        S_row[0][l][6] = sx05_1 * yz10;
+        S_row[0][l][7] = sx05_1 * yz11;
 
         const double y05z00 = sy05_0 * sz0, y05z01 = sy05_0 * sz1, y05z10 = sy05_1 * sz0, y05z11 = sy05_1 * sz1;
-        S[1][0][l] = sx0 * y05z00;
-        S[1][1][l] = sx0 * y05z01;
-        S[1][2][l] = sx0 * y05z10;
-        S[1][3][l] = sx0 * y05z11;
-        S[1][4][l] = sx1 * y05z00;
-        S[1][5][l] = sx1 * y05z01;
-        S[1][6][l] = sx1 * y05z10;
-        S[1][7][l] = sx1 * y05z11;
+        S_row[1][l][0] = sx0 * y05z00;
+        S_row[1][l][1] = sx0 * y05z01;
+        S_row[1][l][2] = sx0 * y05z10;
+        S_row[1][l][3] = sx0 * y05z11;
+        S_row[1][l][4] = sx1 * y05z00;
+        S_row[1][l][5] = sx1 * y05z01;
+        S_row[1][l][6] = sx1 * y05z10;
+        S_row[1][l][7] = sx1 * y05z11;
 
         const double yz05_00 = sy0 * sz05_0, yz05_01 = sy0 * sz05_1, yz05_10 = sy1 * sz05_0, yz05_11 = sy1 * sz05_1;
-        S[2][0][l] = sx0 * yz05_00;
-        S[2][1][l] = sx0 * yz05_01;
-        S[2][2][l] = sx0 * yz05_10;
-        S[2][3][l] = sx0 * yz05_11;
-        S[2][4][l] = sx1 * yz05_00;
-        S[2][5][l] = sx1 * yz05_01;
-        S[2][6][l] = sx1 * yz05_10;
-        S[2][7][l] = sx1 * yz05_11;
+        S_row[2][l][0] = sx0 * yz05_00;
+        S_row[2][l][1] = sx0 * yz05_01;
+        S_row[2][l][2] = sx0 * yz05_10;
+        S_row[2][l][3] = sx0 * yz05_11;
+        S_row[2][l][4] = sx1 * yz05_00;
+        S_row[2][l][5] = sx1 * yz05_01;
+        S_row[2][l][6] = sx1 * yz05_10;
+        S_row[2][l][7] = sx1 * yz05_11;
+    }
+
+    if (current) {
+        alignas(64) double cur0[8]{}, cur1[8]{}, cur2[8]{};
+        for (int l = 0; l < n; ++l) {
+            const double p0 = pred[0][l], p1 = pred[1][l], p2 = pred[2][l];
+#pragma omp simd
+            for (int ix = 0; ix < 8; ++ix) {
+                cur0[ix] += p0 * S_row[0][l][ix];
+                cur1[ix] += p1 * S_row[1][l][ix];
+                cur2[ix] += p2 * S_row[2][l][ix];
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                for (int k = 0; k < 2; ++k) {
+                    const int ix = (i * 2 + j) * 2 + k;
+                    (*current)(ox + i, 1 + j, 1 + k, 0) += cur0[ix];
+                    (*current)(1 + i, oy + j, 1 + k, 1) += cur1[ix];
+                    (*current)(1 + i, 1 + j, oz + k, 2) += cur2[ix];
+                }
+            }
+        }
     }
 
     int idxAll[3][8];
@@ -202,43 +224,34 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
                 idxAll[0][ix] = BlockDims::indX(ox + i, j, k);
                 idxAll[1][ix] = BlockDims::indY(i, oy + j, k);
                 idxAll[2][ix] = BlockDims::indZ(i, j, oz + k);
-                if (current) {
-                    double s0 = 0.0, s1 = 0.0, s2 = 0.0;
-#pragma omp simd reduction(+ : s0, s1, s2)
-                    for (int l = 0; l < n; ++l) {
-                        s0 += pred[0][l] * S[0][ix][l];
-                        s1 += pred[1][l] * S[1][ix][l];
-                        s2 += pred[2][l] * S[2][ix][l];
-                    }
-                    (*current)(ox + i, 1 + j, 1 + k, 0) += s0;
-                    (*current)(1 + i, oy + j, 1 + k, 1) += s1;
-                    (*current)(1 + i, 1 + j, oz + k, 2) += s2;
-                }
             }
         }
     }
 
-    // Contiguous 16-wide SIMD outer products into currentBlock.
-    alignas(64) double weighted[kBatchSize];
+    // Register-resident 8-wide FMA outer products: acc[0..7] stays in 2 YMM registers
+    // across all n particles with zero horizontal reductions.
     for (int c1 = 0; c1 < 3; ++c1) {
         for (int c2 = 0; c2 < 3; ++c2) {
             const int pair = c1 * 3 + c2;
             const double* __restrict__ m = matB[pair];
+            const int contiguous = 8 >> c2;
             for (int i = 0; i < 8; ++i) {
-                const double* __restrict__ s1 = S[c1][i];
-#pragma omp simd
+                alignas(64) double acc[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                 for (int l = 0; l < n; ++l) {
-                    weighted[l] = s1[l] * m[l];
+                    const double w = S_row[c1][l][i] * m[l];
+                    const double* __restrict__ s2 = S_row[c2][l];
+#pragma omp simd
+                    for (int j = 0; j < 8; ++j) {
+                        acc[j] += w * s2[j];
+                    }
                 }
                 const int row_idx = idxAll[c1][i];
-                for (int j = 0; j < 8; ++j) {
-                    const double* __restrict__ s2 = S[c2][j];
-                    double acc = 0.0;
-#pragma omp simd reduction(+ : acc)
-                    for (int l = 0; l < n; ++l) {
-                        acc += weighted[l] * s2[l];
+                for (int j = 0; j < 8; j += contiguous) {
+                    double* __restrict__ dst = &currentBlock(row_idx, idxAll[c2][j], pair);
+#pragma omp simd
+                    for (int k = 0; k < contiguous; ++k) {
+                        dst[k] += acc[j + k];
                     }
-                    currentBlock(row_idx, idxAll[c2][j], pair) += acc;
                 }
             }
         }

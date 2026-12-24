@@ -222,7 +222,8 @@ void EcsimFieldSystem::build_skin_exchange_plan(const std::vector<int8_t>& activ
     const Vector3I hi = decomp.local_end;
 
     // A particle in this rank's 3D box [lo, hi) can only deposit into nodes in
-    // [lo - 1, hi] (inclusive). Collect active rows in that skin owned by other ranks.
+    // [lo - 1, hi] (inclusive). Collect all active rows in that box whose owner
+    // is another rank (covers both 1-cell rank halo faces and periodic ghost images).
     const int i0 = std::max(0, lo.x() - 1), i1 = std::min(size.x() - 1, hi.x());
     const int j0 = std::max(0, lo.y() - 1), j1 = std::min(size.y() - 1, hi.y());
     const int k0 = std::max(0, lo.z() - 1), k1 = std::min(size.z() - 1, hi.z());
@@ -231,18 +232,8 @@ void EcsimFieldSystem::build_skin_exchange_plan(const std::vector<int8_t>& activ
     const int my_end = cuts[rank + 1];
     std::vector<int> remote_rows;
     for (int i = i0; i <= i1; ++i) {
-        const bool bx = (i < lo.x() || i >= hi.x());
         for (int j = j0; j <= j1; ++j) {
-            const bool by = (j < lo.y() || j >= hi.y());
             for (int k = k0; k <= k1; ++k) {
-                const bool bz = (k < lo.z() || k >= hi.z());
-                // Also include boundary-face cells inside [lo, hi) because periodic
-                // images on domain walls can map to a remote owner.
-                const bool on_domain_edge = (i == 0 || i == size.x() - 1 || j == 0 || j == size.y() - 1 ||
-                                             k == 0 || k == size.z() - 1);
-                if (!bx && !by && !bz && !on_domain_edge) {
-                    continue;
-                }
                 for (int d = 0; d < 3; ++d) {
                     const int row = unknown_index[domain_.vind(i, j, k, d)];
                     if (row >= 0 && active_rows[row] && (row < my_begin || row >= my_end)) {
@@ -473,6 +464,31 @@ Field3d EcsimFieldSystem::apply_M(const Field3d& field) const {
             sum += vals[j] * x[inner[j]];
         }
         y[row] = sum;
+    }
+    return result;
+}
+
+Field3d EcsimFieldSystem::fused_endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J,
+                                             double dt) const {
+    RECORD_TIMER;
+    const int rows = M.rows();
+    Field3d result(E.sizes(), E.nd());
+    const int* __restrict__ outer = M.outerIndexPtr();
+    const int* __restrict__ inner = M.innerIndexPtr();
+    const double* __restrict__ vals = M.valuePtr();
+    const double* __restrict__ e_ptr = E.data().data();
+    const double* __restrict__ cb_ptr = curlB.data().data();
+    const double* __restrict__ j_ptr = J.data().data();
+    double* __restrict__ y = result.data().data();
+#pragma omp parallel for schedule(static)
+    for (int row = 0; row < rows; ++row) {
+        double me = 0.0;
+        const int b = outer[row];
+        const int e = outer[row + 1];
+        for (int k = b; k < e; ++k) {
+            me += vals[k] * e_ptr[inner[k]];
+        }
+        y[row] = e_ptr[row] + dt * (cb_ptr[row] - j_ptr[row]) + me;
     }
     return result;
 }

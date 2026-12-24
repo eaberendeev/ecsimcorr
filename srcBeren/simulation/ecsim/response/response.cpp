@@ -472,20 +472,33 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
     }
 
     const Vector3I cells = charged.front()->cells().size();
+    const Vector3I local_begin = charged.front()->cells().local_begin();
+    const Vector3I local_end = local_begin + charged.front()->cells().local_extent();
     for ([[maybe_unused]] const ParticlesArray* sp : charged) {
         assert(sp->cells().size() == cells && "species share the cell grid");
     }
 
     const CellTiles tiles(cells, domain.num_cells(), 2, omp_get_max_threads());
+    std::array<std::vector<Vector3I>, 27> local_colors;
+    for (int c = 0; c < 27; ++c) {
+        for (const Vector3I& tile : tiles.colors()[c]) {
+            if (tiles.intersects(tile, local_begin, local_end)) {
+                local_colors[c].push_back(tile);
+            }
+        }
+    }
 
 #pragma omp parallel
     {
         timer::FlatTimer timerOMP("OMP section", -1, timer::MeasureUnit::byte);
         Block tmpBlock;
-        for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
+        for (const std::vector<Vector3I>& tiles_of_color : local_colors) {
+            if (tiles_of_color.empty()) {
+                continue;
+            }
 #pragma omp for schedule(dynamic, 1)
             for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
-                tiles.for_each_cell(tiles_of_color[t], [&](const Vector3I& cell) {
+                tiles.for_each_cell_in(tiles_of_color[t], local_begin, local_end, [&](const Vector3I& cell) {
                     accumulate_cell(charged, fieldB, domain, dt, unknown_index, layout, cell, tmpBlock, response,
                                     current);
                 });

@@ -113,7 +113,10 @@ inline void allreduce_sparse_sum(double* values, int count) {
     }
     constexpr int width = 64;
     const int blocks = (count - 1) / width + 1;
-    std::vector<unsigned char> active(static_cast<size_t>(blocks));
+    static std::vector<unsigned char> active;
+    static std::vector<int> offsets;
+    static std::vector<double> packed;
+    active.resize(static_cast<size_t>(blocks));
 #pragma omp parallel for schedule(static)
     for (int b = 0; b < blocks; ++b) {
         int any = 0;
@@ -127,7 +130,7 @@ inline void allreduce_sparse_sum(double* values, int count) {
     }
     MPI_Allreduce(MPI_IN_PLACE, active.data(), blocks, MPI_UNSIGNED_CHAR, MPI_MAX, MPI_COMM_WORLD);
 
-    std::vector<int> offsets(static_cast<size_t>(blocks));
+    offsets.resize(static_cast<size_t>(blocks));
     int total = 0;
     for (int b = 0; b < blocks; ++b) {
         offsets[b] = total;
@@ -142,7 +145,7 @@ inline void allreduce_sparse_sum(double* values, int count) {
         MPI_Allreduce(MPI_IN_PLACE, values, count, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
         return;
     }
-    std::vector<double> packed(static_cast<size_t>(total));
+    packed.resize(static_cast<size_t>(total));
 #pragma omp parallel for schedule(static)
     for (int b = 0; b < blocks; ++b) {
         if (active[b]) {

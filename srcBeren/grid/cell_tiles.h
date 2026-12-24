@@ -58,11 +58,35 @@ class CellTiles {
         return colors_;
     }
 
+    bool intersects(const Vector3I& tile, const Vector3I& box_begin, const Vector3I& box_end) const {
+        return starts_[0][tile.x()] < box_end.x() && starts_[0][tile.x() + 1] > box_begin.x() &&
+               starts_[1][tile.y()] < box_end.y() && starts_[1][tile.y() + 1] > box_begin.y() &&
+               starts_[2][tile.z()] < box_end.z() && starts_[2][tile.z() + 1] > box_begin.z();
+    }
+
     template <typename Visit>
     void for_each_cell(const Vector3I& tile, const Visit& visit) const {
         for (int x = starts_[0][tile.x()]; x < starts_[0][tile.x() + 1]; ++x) {
             for (int y = starts_[1][tile.y()]; y < starts_[1][tile.y() + 1]; ++y) {
                 for (int z = starts_[2][tile.z()]; z < starts_[2][tile.z() + 1]; ++z) {
+                    visit(Vector3I(x, y, z));
+                }
+            }
+        }
+    }
+
+    template <typename Visit>
+    void for_each_cell_in(const Vector3I& tile, const Vector3I& box_begin, const Vector3I& box_end,
+                          const Visit& visit) const {
+        const int x0 = std::max(starts_[0][tile.x()], box_begin.x());
+        const int x1 = std::min(starts_[0][tile.x() + 1], box_end.x());
+        const int y0 = std::max(starts_[1][tile.y()], box_begin.y());
+        const int y1 = std::min(starts_[1][tile.y() + 1], box_end.y());
+        const int z0 = std::max(starts_[2][tile.z()], box_begin.z());
+        const int z1 = std::min(starts_[2][tile.z() + 1], box_end.z());
+        for (int x = x0; x < x1; ++x) {
+            for (int y = y0; y < y1; ++y) {
+                for (int z = z0; z < z1; ++z) {
                     visit(Vector3I(x, y, z));
                 }
             }

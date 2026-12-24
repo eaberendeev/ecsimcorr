@@ -57,7 +57,7 @@ Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, co
     RECORD_TIMER;
     const Field3d curlB_owned = precomputed_curlB ? Field3d() : (maxwell.curlB * B);
     const Field3d& curlB = precomputed_curlB ? *precomputed_curlB : curlB_owned;
-    Field3d rhs = E + dt * (curlB - J) + field_system.apply_M(E);
+    Field3d rhs = field_system.fused_endpoint_rhs(E, curlB, J, dt);
     // Единая Дирихле-маска er0 (mode "solv") в правой части
     impose_dirichlet_rhs(rhs, bc_handler.electric_dirichlet(domain), domain);
     return rhs;
