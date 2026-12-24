@@ -2,7 +2,6 @@
 #define CONTAINERS_H_
 #include <assert.h>
 #include <math.h>
-#include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -19,6 +18,7 @@
 #include "core/vector3.h"
 #include "include/types.h"
 #include "runtime/profiler.h"
+#include "utils/mpi.h"
 #include "vector2.h"
 
 // #define NDEBUG 0
@@ -205,12 +205,10 @@ class Array3DMpi {
     void resize(int n1, int n2, int n3) {
         size_ = Vector3I(n1, n2, n3);
         const int64_t cells = size_.prod();
-        int proc;
-        int num_procs;
-        MPI_Comm_rank(MPI_COMM_WORLD, &proc);
-        MPI_Comm_size(MPI_COMM_WORLD, &num_procs);
-        start_cell_ = cells * proc / num_procs;
-        end_cell_ = cells * (proc + 1) / num_procs;
+        const int64_t nprocs = Mpi::num_procs();
+        const int64_t myproc = Mpi::proc_rank();
+        start_cell_ = cells * myproc / nprocs;
+        end_cell_ = cells * (myproc + 1) / nprocs;
 
         data_.resize(end_cell_ - start_cell_);
     }

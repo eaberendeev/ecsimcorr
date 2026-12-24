@@ -1,7 +1,5 @@
 #include "particle_array.h"
 
-#include <mpi.h>
-
 #include <iterator>
 #include <source_location>
 #include <vector>
@@ -10,6 +8,7 @@
 #include "grid/domain.h"
 #include "runtime/profiler.h"
 #include "utils/containers.h"
+#include "utils/mpi.h"
 #include "utils/util.h"
 
 ParticlesArray::ParticlesArray(const nlohmann::json& config, const Domain& domain)
@@ -141,10 +140,8 @@ void ParticlesArray::update_cells(const Domain& domain) {
     }
 
     timer::commonTimer("redistribute over processes");
-    int nprocs;
-    int myproc;
-    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
-    MPI_Comm_rank(MPI_COMM_WORLD, &myproc);
+    const int nprocs = Mpi::num_procs();
+    const int myproc = Mpi::proc_rank();
 
     for (int i = 0; i < nprocs; ++i) {
         int count = i == myproc ? std::ssize(moved_particles) : -1;

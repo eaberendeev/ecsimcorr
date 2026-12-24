@@ -2,7 +2,7 @@
 
 #include "runtime/profiler.h"
 
-#include <mpi.h>
+#include "utils/mpi.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -35,8 +35,7 @@ void writeFullProfile(const std::string& filename) {
 
 struct JsonAuxPrinter {
     JsonAuxPrinter(const std::filesystem::path& path) {
-        int myproc;
-        MPI_Comm_rank(MPI_COMM_WORLD, &myproc);
+        const int myproc = Mpi::proc_rank();
         if (myproc == 0) {
             fout.open(path);
         } else {
@@ -119,10 +118,8 @@ void writeFullProfile(const char* filename) {
 
     JsonAuxPrinter jsonPrinter(tmpOutFile);
 
-    int nprocs;
-    int myproc;
-    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
-    MPI_Comm_rank(MPI_COMM_WORLD, &myproc);
+    const int nprocs = Mpi::num_procs();
+    const int myproc = Mpi::proc_rank();
 
     for (int proc = 0; proc < nprocs; ++proc) {
         for (int64_t thrNum = 0; thrNum < maxThreads; ++thrNum) {

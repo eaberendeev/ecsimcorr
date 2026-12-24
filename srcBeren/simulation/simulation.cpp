@@ -143,8 +143,7 @@ void Simulation::calculate() {
              (periodicProfile ? !in_profiling_window(timestep + 1)
                               : timestep == timerEndStep || (timeredSimSteps > 0 && timestep % timeredSimSteps == 0)));
         if (groupEnds) {
-            int myproc;
-            MPI_Comm_rank(MPI_COMM_WORLD, &myproc);
+            const int myproc = Mpi::proc_rank();
             std::ofstream tree("profile_tree_" + std::to_string(timestep) + "_proc_" + std::to_string(myproc) + ".txt");
             timer::printTreeProfile(tree);
             treeCollecting = false;
