@@ -14,9 +14,11 @@
 #include <source_location>
 #include <stdexcept>
 #include <system_error>
+#include <vector>
 
 #include "io/field_io.h"
 #include "runtime/profiler.h"
+#include "utils/mpi_comm.h"
 
 namespace {
 const std::filesystem::path source = "../Recovery";
@@ -26,17 +28,64 @@ const std::filesystem::path previous = ".Recovery_old";
 const std::filesystem::path manifest = "checkpoint.json";
 
 constexpr int particle_format = 1;
+constexpr int64_t mpi_particle_chunk = 65536;
 
 std::string particle_header(const std::string& name) {
     return "Beren3D particles " + std::to_string(particle_format) + " " + std::to_string(sizeof(Particle)) + " " +
            name + "\n";
 }
 
+void write_local_particles_to_stream(const ParticlesArray& particles, std::ofstream& file) {
+    std::vector<Particle> buffer;
+    const Array3DMpi<ParticleBin>& cells = particles.cells();
+    for (int lc = 0; lc < cells.local_size(); ++lc) {
+        const ParticleBin& bucket = cells.data()[lc];
+        if (!bucket.empty()) {
+            buffer.resize(bucket.size());
+            for (size_t i = 0; i < bucket.size(); ++i) {
+                buffer[i] = bucket.get(static_cast<int>(i));
+            }
+            file.write(reinterpret_cast<const char*>(buffer.data()),
+                       static_cast<std::streamsize>(buffer.size() * sizeof(Particle)));
+        }
+    }
+}
+
 int64_t write_particles(const ParticlesArray& particles, const std::filesystem::path& filename) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
 
+    const int nprocs = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
     const int64_t count = particles.get_total_num_of_particles();
     const std::string header = particle_header(particles.name());
+
+    if (rank != 0) {
+        const Array3DMpi<ParticleBin>& cells = particles.cells();
+        std::vector<Particle> chunk;
+        chunk.reserve(static_cast<size_t>(mpi_particle_chunk));
+        auto flush_chunk = [&]() {
+            if (chunk.empty()) {
+                return;
+            }
+            const int n = static_cast<int>(chunk.size());
+            Mpi::send_raw(&n, 1, 0, 610);
+            Mpi::send_bytes(chunk.data(), static_cast<int>(chunk.size() * sizeof(Particle)), 0, 611);
+            chunk.clear();
+        };
+        for (int lc = 0; lc < cells.local_size(); ++lc) {
+            const ParticleBin& bucket = cells.data()[lc];
+            for (size_t i = 0; i < bucket.size(); ++i) {
+                chunk.push_back(bucket.get(static_cast<int>(i)));
+                if (static_cast<int64_t>(chunk.size()) == mpi_particle_chunk) {
+                    flush_chunk();
+                }
+            }
+        }
+        flush_chunk();
+        const int done = 0;
+        Mpi::send_raw(&done, 1, 0, 610);
+        return 0;
+    }
 
     std::ofstream file(filename, std::ios::binary);
     if (!file) {
@@ -45,23 +94,26 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
 
     file << header;
     file.write(reinterpret_cast<const char*>(&count), sizeof(count));
-    std::vector<Particle> buffer;
-    for (int cell = 0; cell < particles.size(); ++cell) {
-        if (!particles.contains(cell)) {
-            continue;
-        }
-        const ParticleBin& bucket = particles(cell);
-        if (!bucket.empty()) {
-            buffer.resize(bucket.size());
-            for (size_t i = 0; i < bucket.size(); ++i) {
-                buffer[i] = bucket.get(static_cast<int>(i));
+    write_local_particles_to_stream(particles, file);
+
+    std::vector<Particle> recv_chunk;
+    for (int r = 1; r < nprocs; ++r) {
+        while (true) {
+            int n = 0;
+            Mpi::recv_raw(&n, 1, r, 610);
+            if (n <= 0) {
+                break;
             }
-            file.write(reinterpret_cast<const char*>(buffer.data()), buffer.size() * sizeof(Particle));
+            recv_chunk.resize(static_cast<size_t>(n));
+            Mpi::recv_bytes(recv_chunk.data(), static_cast<int>(recv_chunk.size() * sizeof(Particle)), r, 611);
+            file.write(reinterpret_cast<const char*>(recv_chunk.data()),
+                       static_cast<std::streamsize>(recv_chunk.size() * sizeof(Particle)));
         }
     }
     close_output(file, filename);
 
-    const int64_t bytes = header.size() + sizeof(count) + count * sizeof(Particle);
+    const int64_t bytes =
+        static_cast<int64_t>(header.size() + sizeof(count)) + count * static_cast<int64_t>(sizeof(Particle));
     timer.flat.m = bytes;
 
     return bytes;
@@ -176,7 +228,12 @@ void read_particles_from_recovery(ParticlesArray& particles) {
             if (!domain.contains(particle.coord)) {
                 throw std::runtime_error("Recovery particle outside the domain: " + filename.string());
             }
-            particles.add_particle(particle);
+            // Each rank loads only particles belonging to its owned 3D box;
+            // non-owned particles are skipped (never queued in pending_).
+            const Vector3I cell_id = domain.storage_cell_index(particle.coord);
+            if (domain.grid.contains_cell_index(cell_id) && particles.contains(cell_id.x(), cell_id.y(), cell_id.z())) {
+                particles(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
+            }
         }
         remaining -= batch;
     }
@@ -192,41 +249,56 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
                     std::optional<double> pending_dt) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
 
-    std::filesystem::remove_all(staging);
+    const bool is_root = Mpi::is_root();
     int64_t bytes = 0;
 
-    try {
+    // Species is an unordered_map whose iteration order can differ across ranks;
+    // iterate in deterministic sorted name order for MPI send/recv matching.
+    std::set<std::string> names;
+    for (const Species::value_type& entry : species) {
+        names.insert(entry.first);
+    }
+
+    if (is_root) {
+        std::filesystem::remove_all(staging);
         std::filesystem::create_directories(staging / "Fields");
         std::filesystem::create_directories(staging / "Particles");
+    }
 
-        std::set<std::string> names;
-        for (const Species::value_type& entry : species) {
-            const ParticlesArray& particles = *entry.second;
+    try {
+        for (const std::string& name : names) {
+            const ParticlesArray& particles = *species.at(name);
             bytes += write_particles(particles, staging / "Particles" / (particles.name() + ".backup"));
-            names.insert(particles.name());
         }
 
-        write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
-        write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
+        if (is_root) {
+            write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
+            write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
 
-        nlohmann::json checkpoint = {{"step", timestep}, {"species", names}, {"particle_format", particle_format}};
-        if (pending_dt) {
-            checkpoint["pending_dt"] = *pending_dt;
+            nlohmann::json checkpoint = {{"step", timestep}, {"species", names}, {"particle_format", particle_format}};
+            if (pending_dt) {
+                checkpoint["pending_dt"] = *pending_dt;
+            }
+            bytes += write_manifest(staging / manifest, checkpoint);
         }
-        bytes += write_manifest(staging / manifest, checkpoint);
     } catch (...) {
-        std::error_code ec;
-        std::filesystem::remove_all(staging, ec);
+        if (is_root) {
+            std::error_code ec;
+            std::filesystem::remove_all(staging, ec);
+        }
         throw;
     }
 
-    // Replace the previous checkpoint only after every new file is closed, then drop the old data.
-    std::filesystem::remove_all(previous);
-    if (std::filesystem::exists(destination)) {
-        std::filesystem::rename(destination, previous);
+    if (is_root) {
+        // Replace the previous checkpoint only after every new file is closed, then drop the old data.
+        std::filesystem::remove_all(previous);
+        if (std::filesystem::exists(destination)) {
+            std::filesystem::rename(destination, previous);
+        }
+        std::filesystem::rename(staging, destination);
+        std::filesystem::remove_all(previous);
     }
-    std::filesystem::rename(staging, destination);
-    std::filesystem::remove_all(previous);
+    Mpi::barrier();
 
     timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (int64_t(fieldE.capacity()) + fieldB.capacity());
 }

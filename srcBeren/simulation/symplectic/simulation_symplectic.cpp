@@ -239,8 +239,11 @@ void SimulationSymplectic::particle_pass(std::initializer_list<symplectic::AxisF
         const double previous_loss = sp.step_state.total_lost_energy();
         Field3d& current = scratch_;
         current.setZero();
-        if (!symplectic::advance_particles(sp, magnetic, external, kick, pending_dt_, flows, bc_handler,
-                                           bc_handler.path_policy(), current)) [[unlikely]] {
+        const bool ok_local = symplectic::advance_particles(sp, magnetic, external, kick, pending_dt_, flows,
+                                                            bc_handler, bc_handler.path_policy(), current);
+        int all_ok = ok_local ? 1 : 0;
+        Mpi::allreduce_min(all_ok);
+        if (all_ok == 0) [[unlikely]] {
             throw std::runtime_error("symplectic: " + sp.name() +
                                      " moves more than a cell per axis; restart with a smaller Dt");
         }
@@ -293,6 +296,7 @@ void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
     field_flow();
     pending_dt_ = dt_;
     for (const Species::value_type& entry : species) {
+        entry.second->reduce_step_state();
         const SpeciesStepState& state = entry.second->step_state;
         boundary_energy_ += state.injection_energy;
         if (entry.second->is_neutral()) {

@@ -402,14 +402,13 @@ void accumulate_cell_particles(const ParticleBin& currBin, const ParticlesArray&
 // below the cell. Cells of one color never share a node, so no atomics.
 void add_predicted_current(const PredictedCurrent& buffer, const Vector3I& storage_cell, Field3d& field) {
     const Vector3I start = storage_cell - Vector3I::Constant(1);
-    const Vector3I sizes = field.sizes();
     for (int n = 0; n < 3; ++n) {
         const int ix = start.x() + n;
         for (int m = 0; m < 3; ++m) {
             const int iy = start.y() + m;
             for (int l = 0; l < 3; ++l) {
                 const int iz = start.z() + l;
-                if (ix < 0 || iy < 0 || iz < 0 || ix >= sizes.x() || iy >= sizes.y() || iz >= sizes.z()) {
+                if (!field.local_contains(ix, iy, iz)) {
                     continue;
                 }
 
@@ -524,6 +523,6 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
 }
 
 template void accumulate_species<ShapeType::Linear>(const Species&, const Field3d&, const Domain&, double,
-                                                    const std::vector<int>&, const ResponseLayout&, Operator&,
-                                                    Field3d*, const std::vector<int>*);
+                                                    const std::vector<int>&, const ResponseLayout&, Operator&, Field3d*,
+                                                    const std::vector<int>*);
 }   // namespace ecsim_response

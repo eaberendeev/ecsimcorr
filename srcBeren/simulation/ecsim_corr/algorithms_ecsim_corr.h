@@ -26,139 +26,175 @@ struct alignas(64) CellFieldBrickQuad {
     alignas(64) double bz[3][3][2];
 
     void load(const Field3d& fieldE, const Field3d& fieldB, int ix, int iy, int iz) noexcept {
-        const Vector3I sizes = fieldE.sizes();
+        const Vector3I b = fieldE.storage_begin();
+        const Vector3I e = fieldE.storage_end();
         const int x0 = ix - 1;
         const int y0 = iy - 1;
         const int z0 = iz - 1;
-        const bool interior = (x0 >= 0 && y0 >= 0 && z0 >= 0 && x0 + 4 <= sizes.x() && y0 + 4 <= sizes.y() &&
-                               z0 + 4 <= sizes.z());
+        const bool interior =
+            (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 4 <= e.x() && y0 + 4 <= e.y() && z0 + 4 <= e.z());
         if (interior) [[likely]] {
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 4; ++b)
-                    for (int c = 0; c < 4; ++c)
-                        ex[a][b][c] = fieldE(x0 + a, y0 + b, z0 + c, 0);
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 4; ++c)
-                        ey[a][b][c] = fieldE(x0 + a, y0 + b, z0 + c, 1);
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 4; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        ez[a][b][c] = fieldE(x0 + a, y0 + b, z0 + c, 2);
-            for (int a = 0; a < 2; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        bx[a][b][c] = fieldB(ix + a, y0 + b, z0 + c, 0);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 2; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        by[a][b][c] = fieldB(x0 + a, iy + b, z0 + c, 1);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 2; ++c)
-                        bz[a][b][c] = fieldB(x0 + a, y0 + b, iz + c, 2);
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 4; ++bb) {
+                    for (int c = 0; c < 4; ++c) {
+                        ex[a][bb][c] = fieldE(x0 + a, y0 + bb, z0 + c, 0);
+                    }
+                }
+            }
+            for (int a = 0; a < 4; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 4; ++c) {
+                        ey[a][bb][c] = fieldE(x0 + a, y0 + bb, z0 + c, 1);
+                    }
+                }
+            }
+            for (int a = 0; a < 4; ++a) {
+                for (int bb = 0; bb < 4; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        ez[a][bb][c] = fieldE(x0 + a, y0 + bb, z0 + c, 2);
+                    }
+                }
+            }
+            for (int a = 0; a < 2; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        bx[a][bb][c] = fieldB(ix + a, y0 + bb, z0 + c, 0);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 2; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        by[a][bb][c] = fieldB(x0 + a, iy + bb, z0 + c, 1);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 2; ++c) {
+                        bz[a][bb][c] = fieldB(x0 + a, y0 + bb, iz + c, 2);
+                    }
+                }
+            }
         } else {
             auto safe_load = [&](const Field3d& f, int gx, int gy, int gz, int comp) noexcept -> double {
-                if (gx < 0 || gy < 0 || gz < 0 || gx >= sizes.x() || gy >= sizes.y() || gz >= sizes.z()) {
+                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
                     return 0.0;
                 }
                 return f(gx, gy, gz, comp);
             };
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 4; ++b)
-                    for (int c = 0; c < 4; ++c)
-                        ex[a][b][c] = safe_load(fieldE, x0 + a, y0 + b, z0 + c, 0);
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 4; ++c)
-                        ey[a][b][c] = safe_load(fieldE, x0 + a, y0 + b, z0 + c, 1);
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 4; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        ez[a][b][c] = safe_load(fieldE, x0 + a, y0 + b, z0 + c, 2);
-            for (int a = 0; a < 2; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        bx[a][b][c] = safe_load(fieldB, ix + a, y0 + b, z0 + c, 0);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 2; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        by[a][b][c] = safe_load(fieldB, x0 + a, iy + b, z0 + c, 1);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 2; ++c)
-                        bz[a][b][c] = safe_load(fieldB, x0 + a, y0 + b, iz + c, 2);
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 4; ++bb) {
+                    for (int c = 0; c < 4; ++c) {
+                        ex[a][bb][c] = safe_load(fieldE, x0 + a, y0 + bb, z0 + c, 0);
+                    }
+                }
+            }
+            for (int a = 0; a < 4; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 4; ++c) {
+                        ey[a][bb][c] = safe_load(fieldE, x0 + a, y0 + bb, z0 + c, 1);
+                    }
+                }
+            }
+            for (int a = 0; a < 4; ++a) {
+                for (int bb = 0; bb < 4; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        ez[a][bb][c] = safe_load(fieldE, x0 + a, y0 + bb, z0 + c, 2);
+                    }
+                }
+            }
+            for (int a = 0; a < 2; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        bx[a][bb][c] = safe_load(fieldB, ix + a, y0 + bb, z0 + c, 0);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 2; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        by[a][bb][c] = safe_load(fieldB, x0 + a, iy + bb, z0 + c, 1);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 2; ++c) {
+                        bz[a][bb][c] = safe_load(fieldB, x0 + a, y0 + bb, iz + c, 2);
+                    }
+                }
+            }
         }
     }
 
-    // Branchless quadratic-electric + linear-magnetic gather from the L1 brick.
+    // Octant-reduced quadratic-electric + linear-magnetic gather from the L1 brick:
+    // skips exact-zero weight entries (2x3x3 per E component, 2x2x2 per B component;
+    // 93 FMAs instead of 234 FMAs, identical to full-stencil gather).
     inline void gather(double fx, double fy, double fz, const double qx[4], const double qy[4], const double qz[4],
                        Vector3R& E_out, Vector3R& B_out) const noexcept {
-        const double wlx0 = std::max(0.5 - fx, 0.0), wlx2 = std::max(fx - 0.5, 0.0), wlx1 = 1.0 - wlx0 - wlx2;
-        const double wly0 = std::max(0.5 - fy, 0.0), wly2 = std::max(fy - 0.5, 0.0), wly1 = 1.0 - wly0 - wly2;
-        const double wlz0 = std::max(0.5 - fz, 0.0), wlz2 = std::max(fz - 0.5, 0.0), wlz1 = 1.0 - wlz0 - wlz2;
-        const double wlx[3] = {wlx0, wlx1, wlx2};
-        const double wly[3] = {wly0, wly1, wly2};
-        const double wlz[3] = {wlz0, wlz1, wlz2};
-        const double wnx[2] = {1.0 - fx, fx};
-        const double wny[2] = {1.0 - fy, fy};
-        const double wnz[2] = {1.0 - fz, fz};
+        const int ox = fx >= 0.5 ? 1 : 0;
+        const int oy = fy >= 0.5 ? 1 : 0;
+        const int oz = fz >= 0.5 ? 1 : 0;
 
-        // Quadratic electric gather: stride-1 dot along z.
-        double Ex = 0.0;
-        for (int a = 0; a < 3; ++a) {
-            double p = 0.0;
-            for (int b = 0; b < 4; ++b) {
-                const double r = qz[0] * ex[a][b][0] + qz[1] * ex[a][b][1] + qz[2] * ex[a][b][2] + qz[3] * ex[a][b][3];
-                p += qy[b] * r;
-            }
-            Ex += wlx[a] * p;
-        }
-        double Ey = 0.0;
-        for (int a = 0; a < 4; ++a) {
-            double p = 0.0;
-            for (int b = 0; b < 3; ++b) {
-                const double r = qz[0] * ey[a][b][0] + qz[1] * ey[a][b][1] + qz[2] * ey[a][b][2] + qz[3] * ey[a][b][3];
-                p += wly[b] * r;
-            }
-            Ey += qx[a] * p;
-        }
-        double Ez = 0.0;
-        for (int a = 0; a < 4; ++a) {
-            double p = 0.0;
-            for (int b = 0; b < 4; ++b) {
-                const double r = wlz[0] * ez[a][b][0] + wlz[1] * ez[a][b][1] + wlz[2] * ez[a][b][2];
-                p += qy[b] * r;
-            }
-            Ez += qx[a] * p;
-        }
+        const double lx1 = fx + 0.5 - ox;
+        const double lx0 = 1.0 - lx1;
+        const double ly1 = fy + 0.5 - oy;
+        const double ly0 = 1.0 - ly1;
+        const double lz1 = fz + 0.5 - oz;
+        const double lz0 = 1.0 - lz1;
+        const double nx1 = fx;
+        const double nx0 = 1.0 - fx;
+        const double ny1 = fy;
+        const double ny0 = 1.0 - fy;
+        const double nz1 = fz;
+        const double nz0 = 1.0 - fz;
+
+        const double qx0 = qx[ox];
+        const double qx1 = qx[ox + 1];
+        const double qx2 = qx[ox + 2];
+        const double qy0 = qy[oy];
+        const double qy1 = qy[oy + 1];
+        const double qy2 = qy[oy + 2];
+        const double qz0 = qz[oz];
+        const double qz1 = qz[oz + 1];
+        const double qz2 = qz[oz + 2];
+
+        auto dot3z = [&](const double* row) noexcept -> double { return qz0 * row[0] + qz1 * row[1] + qz2 * row[2]; };
+
+        const double ex0 =
+            qy0 * dot3z(&ex[ox][oy][oz]) + qy1 * dot3z(&ex[ox][oy + 1][oz]) + qy2 * dot3z(&ex[ox][oy + 2][oz]);
+        const double ex1 = qy0 * dot3z(&ex[ox + 1][oy][oz]) + qy1 * dot3z(&ex[ox + 1][oy + 1][oz]) +
+                           qy2 * dot3z(&ex[ox + 1][oy + 2][oz]);
+        const double Ex = lx0 * ex0 + lx1 * ex1;
+
+        const double ey0 = ly0 * dot3z(&ey[ox][oy][oz]) + ly1 * dot3z(&ey[ox][oy + 1][oz]);
+        const double ey1 = ly0 * dot3z(&ey[ox + 1][oy][oz]) + ly1 * dot3z(&ey[ox + 1][oy + 1][oz]);
+        const double ey2 = ly0 * dot3z(&ey[ox + 2][oy][oz]) + ly1 * dot3z(&ey[ox + 2][oy + 1][oz]);
+        const double Ey = qx0 * ey0 + qx1 * ey1 + qx2 * ey2;
+
+        auto dot2z = [&](const double* row) noexcept -> double { return lz0 * row[0] + lz1 * row[1]; };
+        const double ez0 =
+            qy0 * dot2z(&ez[ox][oy][oz]) + qy1 * dot2z(&ez[ox][oy + 1][oz]) + qy2 * dot2z(&ez[ox][oy + 2][oz]);
+        const double ez1 = qy0 * dot2z(&ez[ox + 1][oy][oz]) + qy1 * dot2z(&ez[ox + 1][oy + 1][oz]) +
+                           qy2 * dot2z(&ez[ox + 1][oy + 2][oz]);
+        const double ez2 = qy0 * dot2z(&ez[ox + 2][oy][oz]) + qy1 * dot2z(&ez[ox + 2][oy + 1][oz]) +
+                           qy2 * dot2z(&ez[ox + 2][oy + 2][oz]);
+        const double Ez = qx0 * ez0 + qx1 * ez1 + qx2 * ez2;
         E_out = Vector3R(Ex, Ey, Ez);
 
-        // Linear magnetic gather.
-        double Bx = 0.0;
-        for (int a = 0; a < 2; ++a) {
-            double p = 0.0;
-            for (int b = 0; b < 3; ++b) {
-                p += wly[b] * (wlz[0] * bx[a][b][0] + wlz[1] * bx[a][b][1] + wlz[2] * bx[a][b][2]);
-            }
-            Bx += wnx[a] * p;
-        }
-        double By = 0.0;
-        for (int a = 0; a < 3; ++a) {
-            double p = 0.0;
-            for (int b = 0; b < 2; ++b) {
-                p += wny[b] * (wlz[0] * by[a][b][0] + wlz[1] * by[a][b][1] + wlz[2] * by[a][b][2]);
-            }
-            By += wlx[a] * p;
-        }
-        double Bz = 0.0;
-        for (int a = 0; a < 3; ++a) {
-            double p = 0.0;
-            for (int b = 0; b < 3; ++b) {
-                p += wly[b] * (wnz[0] * bz[a][b][0] + wnz[1] * bz[a][b][1]);
-            }
-            Bz += wlx[a] * p;
-        }
+        const double bx0 = ly0 * dot2z(&bx[0][oy][oz]) + ly1 * dot2z(&bx[0][oy + 1][oz]);
+        const double bx1 = ly0 * dot2z(&bx[1][oy][oz]) + ly1 * dot2z(&bx[1][oy + 1][oz]);
+        const double Bx = nx0 * bx0 + nx1 * bx1;
+
+        const double by0 = ny0 * dot2z(&by[ox][0][oz]) + ny1 * dot2z(&by[ox][1][oz]);
+        const double by1 = ny0 * dot2z(&by[ox + 1][0][oz]) + ny1 * dot2z(&by[ox + 1][1][oz]);
+        const double By = lx0 * by0 + lx1 * by1;
+
+        auto dot2nz = [&](const double* row) noexcept -> double { return nz0 * row[0] + nz1 * row[1]; };
+        const double bz0 = ly0 * dot2nz(&bz[ox][oy][0]) + ly1 * dot2nz(&bz[ox][oy + 1][0]);
+        const double bz1 = ly0 * dot2nz(&bz[ox + 1][oy][0]) + ly1 * dot2nz(&bz[ox + 1][oy + 1][0]);
+        const double Bz = lx0 * bz0 + lx1 * bz1;
         B_out = Vector3R(Bx, By, Bz);
     }
 };

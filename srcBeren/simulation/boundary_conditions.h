@@ -41,13 +41,17 @@ class OpenBoundaryConditionArray : public FieldBoundaryCondition, public Particl
 
    private:
     struct Unavailable {};
+
     struct FieldMaskCache {
         Vector3I size{0, 0, 0};
+        Vector3I origin{0, 0, 0};
+        Vector3I alloc_size{0, 0, 0};
         Vector3R cell_size{0.0, 0.0, 0.0};
         bool has_cylinder = false;
         double cyl_radius = 0.0;
         std::vector<int> indices;
     };
+
     struct OperatorMaskCache {
         Vector3I size{0, 0, 0};
         Vector3R cell_size{0.0, 0.0, 0.0};
@@ -57,6 +61,7 @@ class OpenBoundaryConditionArray : public FieldBoundaryCondition, public Particl
         size_t storage_len = 0;
         std::vector<char> outside;
     };
+
     FieldMaskCache field_cache_[3];   // 0: ELECTRIC/CURRENT, 1: MAGNETIC, 2: DENSITY
     OperatorMaskCache op_cache_;
 
@@ -99,6 +104,19 @@ class OpenBoundaryCondition : public FieldBoundaryCondition, public ParticleBoun
 
     double gap_;
     double eps_;
+
+   private:
+    struct FieldMaskCache {
+        Vector3I size{0, 0, 0};
+        Vector3I origin{0, 0, 0};
+        Vector3I alloc_size{0, 0, 0};
+        Vector3R cell_size{0.0, 0.0, 0.0};
+        bool has_cylinder = false;
+        double cyl_radius = 0.0;
+        std::vector<int> indices;
+    };
+
+    FieldMaskCache field_cache_[3];
 };
 
 // Отражение электронов на Z-границе: если электрон внутри центрального круга

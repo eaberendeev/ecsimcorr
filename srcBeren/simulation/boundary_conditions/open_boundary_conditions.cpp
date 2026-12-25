@@ -8,11 +8,77 @@ Vector3R electric_position(const Domain& domain, int stored_component) {
     return domain.storage_node_position(index[0], index[1], index[2], FieldType::ELECTRIC, index[3]);
 }
 
+bool resolve_field_slot(FieldType field_type, int& slot, FieldType& geom_ft, int& nd) {
+    if (field_type == FieldType::CURRENT || field_type == FieldType::ELECTRIC) {
+        slot = 0;
+        geom_ft = FieldType::ELECTRIC;
+        nd = 3;
+        return true;
+    }
+    if (field_type == FieldType::MAGNETIC) {
+        slot = 1;
+        geom_ft = FieldType::MAGNETIC;
+        nd = 3;
+        return true;
+    }
+    if (field_type == FieldType::DENSITY) {
+        slot = 2;
+        geom_ft = FieldType::DENSITY;
+        nd = 1;
+        return true;
+    }
+    return false;
+}
+
+template <typename Cache, typename IsOutside>
+void apply_cached_mask(Field3d& field, const Domain& domain, Cache& cache, FieldType geom_ft, int nd,
+                       const IsOutside& is_outside) {
+    const Vector3I size = field.sizes();
+    const Vector3I origin = field.origin();
+    const Vector3I alloc_size = field.alloc_size();
+    const bool has_cyl = domain.geom.use_cylinder;
+    const double cyl_r = has_cyl ? domain.geom.cyl_radius : 0.0;
+    if (cache.size != size || cache.origin != origin || cache.alloc_size != alloc_size ||
+        cache.cell_size != domain.cell_size() || cache.has_cylinder != has_cyl || cache.cyl_radius != cyl_r) {
+        cache.indices.clear();
+        const Vector3I b = field.storage_begin();
+        const Vector3I e = field.storage_end();
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                for (int k = b.z(); k < e.z(); ++k) {
+                    const int base = field.local_flat_index(i, j, k, 0);
+                    for (int d = 0; d < nd; ++d) {
+                        const Vector3R pos = domain.storage_node_position(i, j, k, geom_ft, d);
+                        if (is_outside(pos)) {
+                            cache.indices.push_back(base + d);
+                        }
+                    }
+                }
+            }
+        }
+        cache.size = size;
+        cache.origin = origin;
+        cache.alloc_size = alloc_size;
+        cache.cell_size = domain.cell_size();
+        cache.has_cylinder = has_cyl;
+        cache.cyl_radius = cyl_r;
+    }
+
+    double* __restrict__ data = field.data().data();
+    const int* __restrict__ idx = cache.indices.data();
+    const int count = static_cast<int>(cache.indices.size());
+#pragma omp parallel for schedule(static) if (count >= 16384)
+    for (int p = 0; p < count; ++p) {
+        data[idx[p]] = 0.0;
+    }
+}
+
 // Zero the rows and the columns of the unknowns marked outside.
 // Supports both global matrices (row_offset=0, num_rows=-1) and local-row
 // matrices where local row `r` corresponds to global unknown `row_offset + r`.
 void zero_rows_and_columns(Operator& mat, const std::vector<char>& outside, int row_offset, int num_rows) {
-    const int n_rows = (num_rows >= 0) ? std::min(num_rows, static_cast<int>(mat.rows())) : static_cast<int>(mat.rows());
+    const int n_rows =
+        (num_rows >= 0) ? std::min(num_rows, static_cast<int>(mat.rows())) : static_cast<int>(mat.rows());
     RECORD_TIMER_PARAMS(sizeof(int) * (n_rows + mat.nonZeros()), timer::MeasureUnit::byte);
     mat.makeCompressed();
     const VectorView<double> values(mat.valuePtr(), mat.nonZeros());
@@ -37,64 +103,22 @@ void zero_rows_and_columns(Operator& mat, const std::vector<char>& outside, int 
 
 void OpenBoundaryConditionArray::apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) {
     RECORD_TIMER;
-
     int slot = -1;
     FieldType geom_ft = FieldType::ELECTRIC;
     int nd = 3;
-    if (field_type == FieldType::CURRENT || field_type == FieldType::ELECTRIC) {
-        slot = 0;
-        geom_ft = FieldType::ELECTRIC;
-        nd = 3;
-    } else if (field_type == FieldType::MAGNETIC) {
-        slot = 1;
-        geom_ft = FieldType::MAGNETIC;
-        nd = 3;
-    } else if (field_type == FieldType::DENSITY) {
-        slot = 2;
-        geom_ft = FieldType::DENSITY;
-        nd = 1;
-    } else {
+    if (!resolve_field_slot(field_type, slot, geom_ft, nd)) {
         std::cerr << "OpenBoundaryCondition: unsupported field type\n";
         assert(false);
         return;
     }
-
-    const Vector3I size = field.sizes();
-    const bool has_cyl = domain.geom.use_cylinder;
-    const double cyl_r = has_cyl ? domain.geom.cyl_radius : 0.0;
-    FieldMaskCache& cache = field_cache_[slot];
-    if (cache.size != size || cache.cell_size != domain.cell_size() || cache.has_cylinder != has_cyl ||
-        cache.cyl_radius != cyl_r) {
-        cache.indices.clear();
-        for (int i = 0; i < size.x(); ++i) {
-            for (int j = 0; j < size.y(); ++j) {
-                for (int k = 0; k < size.z(); ++k) {
-                    const int base = nd * (i * size.y() * size.z() + j * size.z() + k);
-                    for (int d = 0; d < nd; ++d) {
-                        const Vector3R pos = domain.storage_node_position(i, j, k, geom_ft, d);
-                        for (int numBc = 0; numBc < createdBc_; ++numBc) {
-                            if (domain.geom.is_outside_face(faces_[numBc], pos, -gaps_[numBc] + epss_[numBc])) {
-                                cache.indices.push_back(base + d);
-                                break;
-                            }
-                        }
-                    }
-                }
+    apply_cached_mask(field, domain, field_cache_[slot], geom_ft, nd, [&](const Vector3R& pos) {
+        for (int numBc = 0; numBc < createdBc_; ++numBc) {
+            if (domain.geom.is_outside_face(faces_[numBc], pos, -gaps_[numBc] + epss_[numBc])) {
+                return true;
             }
         }
-        cache.size = size;
-        cache.cell_size = domain.cell_size();
-        cache.has_cylinder = has_cyl;
-        cache.cyl_radius = cyl_r;
-    }
-
-    double* __restrict__ data = field.data().data();
-    const int* __restrict__ idx = cache.indices.data();
-    const int count = static_cast<int>(cache.indices.size());
-#pragma omp parallel for schedule(static) if (count >= 16384)
-    for (int p = 0; p < count; ++p) {
-        data[idx[p]] = 0.0;
-    }
+        return false;
+    });
 }
 
 void OpenBoundaryConditionArray::apply_to_operator(Operator& mat, const Domain& domain,
@@ -139,53 +163,16 @@ ParticleFateResult OpenBoundaryConditionArray::classify_particle(const Particle&
 
 void OpenBoundaryCondition::apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) {
     RECORD_TIMER;
-
-    auto set_zero = [gap = gap_, eps = eps_](double& value, int i, int j, int k, int d, Face face, const Domain& dom,
-                                             FieldType ft) {
-        const Vector3R pos = dom.storage_node_position(i, j, k, ft, d);
-        if (dom.geom.is_outside_face(face, pos, -gap + eps)) {
-            value = 0.0;
-        }
-    };
-
-    if (field_type == FieldType::CURRENT || field_type == FieldType::ELECTRIC) {
-        const Vector3I size = field.sizes();
-#pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i) {
-            for (int j = 0; j < size.y(); ++j) {
-                for (int k = 0; k < size.z(); ++k) {
-                    for (int d = 0; d < 3; ++d) {
-                        set_zero(field(i, j, k, d), i, j, k, d, face_, domain, FieldType::ELECTRIC);
-                    }
-                }
-            }
-        }
-    } else if (field_type == FieldType::MAGNETIC) {
-        const Vector3I size = field.sizes();
-#pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i) {
-            for (int j = 0; j < size.y(); ++j) {
-                for (int k = 0; k < size.z(); ++k) {
-                    for (int d = 0; d < 3; ++d) {
-                        set_zero(field(i, j, k, d), i, j, k, d, face_, domain, FieldType::MAGNETIC);
-                    }
-                }
-            }
-        }
-    } else if (field_type == FieldType::DENSITY) {
-        const Vector3I size = field.sizes();
-#pragma omp parallel for schedule(dynamic, 32) collapse(3)
-        for (int i = 0; i < size.x(); ++i) {
-            for (int j = 0; j < size.y(); ++j) {
-                for (int k = 0; k < size.z(); ++k) {
-                    set_zero(field(i, j, k, 0), i, j, k, 0, face_, domain, FieldType::DENSITY);
-                }
-            }
-        }
-    } else {
+    int slot = -1;
+    FieldType geom_ft = FieldType::ELECTRIC;
+    int nd = 3;
+    if (!resolve_field_slot(field_type, slot, geom_ft, nd)) {
         std::cerr << "OpenBoundaryCondition: unsupported field type\n";
         assert(false);
+        return;
     }
+    apply_cached_mask(field, domain, field_cache_[slot], geom_ft, nd,
+                      [&](const Vector3R& pos) { return domain.geom.is_outside_face(face_, pos, -gap_ + eps_); });
 }
 
 void OpenBoundaryCondition::apply_to_operator(Operator& mat, const Domain& domain,

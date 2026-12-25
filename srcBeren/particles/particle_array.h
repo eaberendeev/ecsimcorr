@@ -23,6 +23,14 @@ class ParticlesArray {
     Array3DMpi<ParticleBin> cells_;
     std::vector<Particle> pending_;
 
+    struct LocalMigrant {
+        int dst_local;
+        Particle particle;
+    };
+
+    std::vector<std::vector<std::vector<LocalMigrant>>> update_local_out_;
+    std::vector<std::vector<std::vector<Particle>>> update_remote_out_;
+
    public:
     ParticlesArray(const nlohmann::json& config, const Domain& domain);
     ParticlesArray(const nlohmann::json& config, const Domain&& domain) = delete;
@@ -158,7 +166,7 @@ class ParticlesArray {
     }
 
     int omp_granularity(const int nthr = omp_get_max_threads()) const {
-        return std::min(512, std::max(size() / nthr, 1));
+        return std::min(512, std::max(cells_.local_size() / std::max(1, nthr), 1));
     }
 };
 

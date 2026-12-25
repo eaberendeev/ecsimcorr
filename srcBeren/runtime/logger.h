@@ -3,6 +3,10 @@
 #ifndef LOGGER_H
 #define LOGGER_H
 
+#ifdef BEREN_USE_MPI
+#include <mpi.h>
+#endif
+
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -11,24 +15,30 @@
 
 // Logging is a serial-only facility: init/close and all messages are emitted
 // from the orchestration level, never from inside an OpenMP parallel region.
-// Locking here would serialise the hot loop for messages that must not happen
-// there anyway, so the writers stay unsynchronised on purpose.
+// On multi-rank MPI runs, only rank 0 opens and writes beren3d.log / stdout.
 namespace logger {
 
 inline std::ofstream log_file;
 inline int current_timestep = 0;
 
-inline void init(const std::string& path = "beren3d.log") {
-    log_file.open(path);
-    log_file << "=== beren3d log ===\n\n";
-}
-
-inline void set_timestep(int ts) {
-    current_timestep = ts;
-}
-
 namespace detail {
+inline bool is_root() {
+#ifdef BEREN_USE_MPI
+    int init = 0;
+    MPI_Initialized(&init);
+    if (init != 0) {
+        int rank = 0;
+        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+        return rank == 0;
+    }
+#endif
+    return true;
+}
+
 inline void write(const std::string& prefix, const std::string& msg, bool flush) {
+    if (!is_root()) {
+        return;
+    }
     const std::string step = current_timestep > 0 ? "[" + std::to_string(current_timestep) + "] " : "";
     log_file << step << prefix << msg << "\n";
     if (flush) {
@@ -40,6 +50,18 @@ inline void write(const std::string& prefix, const std::string& msg, bool flush)
     }
 }
 }   // namespace detail
+
+inline void init(const std::string& path = "beren3d.log") {
+    if (!detail::is_root()) {
+        return;
+    }
+    log_file.open(path);
+    log_file << "=== beren3d log ===\n\n";
+}
+
+inline void set_timestep(int ts) {
+    current_timestep = ts;
+}
 
 inline void info(const std::string& msg) {
     detail::write("", msg, /*flush=*/false);
@@ -54,6 +76,9 @@ inline void error(const std::string& msg) {
 }
 
 inline void close() {
+    if (!detail::is_root()) {
+        return;
+    }
     log_file.flush();
     log_file.close();
 }

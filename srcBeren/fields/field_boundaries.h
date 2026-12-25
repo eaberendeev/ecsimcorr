@@ -59,9 +59,11 @@ inline void impose_dirichlet_rows(Operator& mat, const std::vector<ElectricDiric
 inline void impose_dirichlet_rhs(Field3d& rhs, const std::vector<ElectricDirichletEntry>& entries,
                                  const Domain& domain) {
     RECORD_TIMER;
-    for (const auto& e : entries) {
-        const auto [i, j, k, d] = domain.grid.pos_vind_range(e.row);
-        rhs(i, j, k, d) = e.value;
+    for (const ElectricDirichletEntry& e : entries) {
+        const std::array<int, 4> coord = domain.grid.pos_vind_range(e.row);
+        if (rhs.local_contains(coord[0], coord[1], coord[2])) {
+            rhs(coord[0], coord[1], coord[2], coord[3]) = e.value;
+        }
     }
 }
 

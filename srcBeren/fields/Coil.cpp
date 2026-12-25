@@ -1,6 +1,7 @@
 #include "Coil.h"
 
 #include "runtime/profiler.h"
+#include "utils/mpi_comm.h"
 
 #define EPS 1.e-10
 
@@ -63,18 +64,22 @@ double CoilsArray::get_Br(double z, double r) {
 void set_coils(Field3d& fieldB, const Domain& domain, const std::vector<Coil>& parameters) {
     RECORD_TIMER;
     CoilsArray coils(parameters);
-    auto size_x = fieldB.sizes().x();
-    auto size_y = fieldB.sizes().y();
-    auto size_z = fieldB.sizes().z();
+    const Vector3I b = fieldB.storage_begin();
+    const Vector3I e = fieldB.storage_end();
     const Vector3R center = 0.5 * (domain.geom.box_min + domain.geom.box_max);
-    const double center_x = center.x(), center_y = center.y();
-    double xx, yy, rr;
-    double Brx, Bry, Bz;
+    const double center_x = center.x();
+    const double center_y = center.y();
+    double xx = 0.0;
+    double yy = 0.0;
+    double rr = 0.0;
+    double Brx = 0.0;
+    double Bry = 0.0;
+    double Bz = 0.0;
 
 #pragma omp parallel for collapse(3) private(xx, yy, rr, Brx, Bry, Bz)
-    for (auto k = 0; k < size_z; k++) {
-        for (auto i = 0; i < size_x; i++) {
-            for (auto j = 0; j < size_y; j++) {
+    for (int k = b.z(); k < e.z(); k++) {
+        for (int i = b.x(); i < e.x(); i++) {
+            for (int j = b.y(); j < e.y(); j++) {
                 const Vector3R bx_node = domain.storage_node_position(i, j, k, FieldType::MAGNETIC, 0);
                 xx = bx_node.x() - center_x;
                 yy = bx_node.y() - center_y;
@@ -102,5 +107,7 @@ void set_coils(Field3d& fieldB, const Domain& domain, const std::vector<Coil>& p
         }
     }
 
-    std::cout << "Coils configuration set successfull!\n";
+    if (Mpi::is_root()) {
+        std::cout << "Coils configuration set successfull!\n";
+    }
 }

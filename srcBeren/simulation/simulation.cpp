@@ -68,7 +68,9 @@ void Simulation::init() {
         logger::info("VerboseStep enabled");
     }
 
-    std::cout << "Simulation initialized\n";
+    if (Mpi::is_root()) {
+        std::cout << "Simulation initialized\n";
+    }
 }
 
 namespace {
@@ -87,17 +89,21 @@ void Simulation::calculate() {
     const int startTimeStep = get_checked<int>(system_config, "StartTimeStep");
     const int lastTimestep = get_checked<int>(system_config, "LastTimestep");
 
-    std::cout << "\n=== beren3d ===\n";
-    std::cout << "Scheme: " << get_checked<std::string>(system_config, "Scheme") << "\n";
-    std::cout << "Grid:  " << get_checked<int>(system_config, "NumCellsX") << "x"
-              << get_checked<int>(system_config, "NumCellsY") << "x" << get_checked<int>(system_config, "NumCellsZ")
-              << "  dx=" << get_checked<double>(system_config, "Dx") << "  dt=" << dt_ << "\n";
-    std::cout << "Steps: " << startTimeStep + 1 << ".." << lastTimestep << "\n";
+    if (Mpi::is_root()) {
+        std::cout << "\n=== beren3d ===\n";
+        std::cout << "Scheme: " << get_checked<std::string>(system_config, "Scheme") << "\n";
+        std::cout << "Grid:  " << get_checked<int>(system_config, "NumCellsX") << "x"
+                  << get_checked<int>(system_config, "NumCellsY") << "x" << get_checked<int>(system_config, "NumCellsZ")
+                  << "  dx=" << get_checked<double>(system_config, "Dx") << "  dt=" << dt_ << "\n";
+        std::cout << "Steps: " << startTimeStep + 1 << ".." << lastTimestep << "\n";
 
-    if (collision_manager.enabled()) {
-        std::cout << "Collisions: enabled\n";
+        if (collision_manager.enabled()) {
+            std::cout << "Collisions: enabled\n";
+        }
+        std::cout << "\n";
     }
-    std::cout << "\n";
+
+    timer::resetGlobalStart();
 
     const int timeredSimSteps = envOptions::timeredSimSteps();
     const int timerStartStep = envOptions::timerStartStep();
@@ -132,12 +138,9 @@ void Simulation::calculate() {
         }
 
         make_diagnostic(timestep);
-        double wall_seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
-        if (Mpi::num_procs() > 1) {
-            MPI_Allreduce(MPI_IN_PLACE, &wall_seconds, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
-        }
-        if (Mpi::proc_rank() == 0) {
+        double wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
+        Mpi::allreduce_max(wall_seconds);
+        if (Mpi::is_root()) {
             LOG_STEP("Step wall time: " << std::setprecision(17) << wall_seconds << " s");
         }
 
@@ -158,13 +161,11 @@ void Simulation::calculate() {
             timer::clearFullProfile();
         } else if (timeredSimSteps == 0 && !periodicProfile) {
             timer::commonTimer timerWriteProfile("writing profile");
-            const std::string suffix = Mpi::num_procs() > 1 ? "_proc_" + std::to_string(Mpi::proc_rank()) : "";
-            timer::writeFullProfile("profile" + suffix + ".json");
+            timer::writeFullProfile("profile.json");
             timerWriteProfile.finish();
         } else if (groupEnds) {
             timer::commonTimer timerWriteProfile("writing profile");
-            const std::string suffix = Mpi::num_procs() > 1 ? "_proc_" + std::to_string(Mpi::proc_rank()) : "";
-            timer::writeFullProfile("profile_it_" + std::to_string(timestep) + suffix + ".json");
+            timer::writeFullProfile("profile_it_" + std::to_string(timestep) + ".json");
             timerWriteProfile.finish();
             timer::clearFullProfile();
         }
@@ -214,11 +215,15 @@ void Simulation::init_particles(const nlohmann::json& j) {
         }
         if (get_checked<double>(system_config, "StartFromTime") > 0) {
             read_particles_from_recovery(sp);
-            std::cout << "  Loaded " << sp.name() << " from recovery\n";
+            if (Mpi::is_root()) {
+                std::cout << "  Loaded " << sp.name() << " from recovery\n";
+            }
         } else {
             double init_energy = distribute_initial_particles(sp, particle_sources.at(sp.name()).initial, domain,
                                                               system_config.value("co_locate_species", true));
-            std::cout << "  " << sp.name() << " distributed, E_kin=" << init_energy << "\n";
+            if (Mpi::is_root()) {
+                std::cout << "  " << sp.name() << " distributed, E_kin=" << init_energy << "\n";
+            }
         }
         sp.step_state.kinetic_energy_before_step = sp.get_kinetic_energy();
     }

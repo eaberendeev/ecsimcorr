@@ -267,8 +267,8 @@ void store_batch(const ParticleBatch<width>& batch, int first, ParticleBin& buck
 
 // One group of particles of a bucket: the kick, then the flows in order. Store only a completed batch.
 template <int width>
-bool advance_batch(BucketFlow& flow, const Domain& domain, ParticleBin& bucket, int first,
-                   const Vector3I& bucket_cell, double impulse, std::span<const AxisFlow> flows) {
+bool advance_batch(BucketFlow& flow, const Domain& domain, ParticleBin& bucket, int first, const Vector3I& bucket_cell,
+                   double impulse, std::span<const AxisFlow> flows) {
     ParticleBatch<width> batch;
     load_batch(domain, bucket, first, bucket_cell, batch);
     if (impulse != 0) {
@@ -375,9 +375,9 @@ bool advance_open_axis(int axis, BucketFlow& flow, ParticleBatch<1>& batch, doub
 
 // A particle of a bucket near open walls, alone: the kick, then the flows in order
 // until a wall absorbs it.
-bool advance_open_particle(BucketFlow& flow, const Domain& domain, const PathPolicy& walls,
-                           ParticleBin& bucket, int index, const Vector3I& bucket_cell, double impulse,
-                           std::span<const AxisFlow> flows, Field3d& current, Face& absorbed) {
+bool advance_open_particle(BucketFlow& flow, const Domain& domain, const PathPolicy& walls, ParticleBin& bucket,
+                           int index, const Vector3I& bucket_cell, double impulse, std::span<const AxisFlow> flows,
+                           Field3d& current, Face& absorbed) {
     ParticleBatch<1> batch;
     load_batch(domain, bucket, index, bucket_cell, batch);
     if (impulse != 0) {

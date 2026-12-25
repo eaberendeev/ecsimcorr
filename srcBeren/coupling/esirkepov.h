@@ -65,26 +65,25 @@ struct alignas(64) CellCurrent4 {
     }
 };
 
-// Buffer nodes [lo, hi) along each axis that lie in storage. A particle can
-// start exactly on the upper wall: its shape fits in ghost nodes, but the
-// enclosing buffer can include zero padding outside the grid.
+// Buffer nodes [lo, hi) along each axis that lie in `field`'s allocated box
+// [box_begin, box_end). For global fields this equals [0, sizes).
 template <int SMAX>
-inline void buffer_nodes_in_storage(const Vector3I& sizes, const Vector3I& storage_origin, Vector3I& lo,
-                                    Vector3I& hi) noexcept {
+inline void buffer_nodes_in_storage(const Vector3I& box_begin, const Vector3I& box_end, const Vector3I& storage_origin,
+                                    Vector3I& lo, Vector3I& hi) noexcept {
     for (int a = 0; a < 3; ++a) {
-        lo[a] = std::max(0, -storage_origin[a]);
-        hi[a] = std::min(SMAX, sizes[a] - storage_origin[a]);
+        lo[a] = std::max(0, box_begin[a] - storage_origin[a]);
+        hi[a] = std::min(SMAX, box_end[a] - storage_origin[a]);
     }
 }
 
-// Перенос локального буфера в глобальное поле fieldJ (атомарно)
+// Перенос локального буфера в поле fieldJ (атомарно)
 template <int SMAX>
 inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
                                  const Vector3I& storage_origin) noexcept {
     assert(fieldJ.nd() == 3);
     Vector3I lo;
     Vector3I hi;
-    buffer_nodes_in_storage<SMAX>(fieldJ.sizes(), storage_origin, lo, hi);
+    buffer_nodes_in_storage<SMAX>(fieldJ.origin(), fieldJ.alloc_end(), storage_origin, lo, hi);
     for (int n = lo.x(); n < hi.x(); ++n) {
         const int ix = storage_origin.x() + n;
         for (int m = lo.y(); m < hi.y(); ++m) {
@@ -110,7 +109,7 @@ inline void add_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
     assert(fieldJ.nd() == 3);
     Vector3I lo;
     Vector3I hi;
-    buffer_nodes_in_storage<SMAX>(fieldJ.sizes(), storage_origin, lo, hi);
+    buffer_nodes_in_storage<SMAX>(fieldJ.origin(), fieldJ.alloc_end(), storage_origin, lo, hi);
     for (int n = lo.x(); n < hi.x(); ++n) {
         const int ix = storage_origin.x() + n;
         for (int m = lo.y(); m < hi.y(); ++m) {
@@ -125,19 +124,21 @@ inline void add_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf,
     }
 }
 
-// A trajectory buffer can reach past storage across a periodic seam: those
-// nodes go to their periodic owner. The boundary fold handles stored aliases.
+// A trajectory buffer can reach past allocated storage across a periodic seam:
+// on an unsplit periodic axis those nodes wrap to their periodic owner; on a
+// split local field, FieldHalo allocates extra wrap cells so no wrap occurs.
 template <int SMAX>
 inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf, const Vector3I& storage_origin,
                                  const Grid& grid, const std::array<bool, 3>& periodic) noexcept {
     assert(fieldJ.nd() == 3);
-    const Vector3I sizes = fieldJ.sizes();
+    const Vector3I orig = fieldJ.origin();
+    const Vector3I aend = fieldJ.alloc_end();
     std::array<std::array<int, SMAX>, 3> nodes;
     bool wraps = false;
     for (int axis = 0; axis < 3; ++axis) {
         for (int offset = 0; offset < SMAX; ++offset) {
             const int node = storage_origin[axis] + offset;
-            const bool wrapped = periodic[axis] && (node < 0 || node >= sizes[axis]);
+            const bool wrapped = periodic[axis] && (node < orig[axis] || node >= aend[axis]);
             nodes[axis][offset] = grid.node_owner(node, axis, wrapped);
             wraps = wraps || wrapped;
         }
@@ -152,7 +153,7 @@ inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf
             const int iy = nodes[1][m];
             for (int k = 0; k < SMAX; ++k) {
                 const int iz = nodes[2][k];
-                if (ix >= 0 && iy >= 0 && iz >= 0 && ix < sizes.x() && iy < sizes.y() && iz < sizes.z()) {
+                if (fieldJ.local_contains(ix, iy, iz)) {
 #pragma omp atomic update
                     fieldJ(ix, iy, iz, Axis::X) += buf(n, m, k, Axis::X);
 #pragma omp atomic update
@@ -168,20 +169,22 @@ inline void flush_current_buffer(Field3d& fieldJ, const CurrentBuffer<SMAX>& buf
 inline void flush_cell_current4(Field3d& fieldJ, const CellCurrent4& buf, const Vector3I& storage_origin,
                                 const Grid& grid, const std::array<bool, 3>& periodic) noexcept {
     assert(fieldJ.nd() == 3);
-    const Vector3I sizes = fieldJ.sizes();
+    const Vector3I orig = fieldJ.origin();
+    const Vector3I aend = fieldJ.alloc_end();
     std::array<std::array<int, 4>, 3> nodes;
     bool wraps = false;
     for (int axis = 0; axis < 3; ++axis) {
         for (int offset = 0; offset < 4; ++offset) {
             const int node = storage_origin[axis] + offset;
-            const bool wrapped = periodic[axis] && (node < 0 || node >= sizes[axis]);
+            const bool wrapped = periodic[axis] && (node < orig[axis] || node >= aend[axis]);
             nodes[axis][offset] = grid.node_owner(node, axis, wrapped);
             wraps = wraps || wrapped;
         }
     }
     if (!wraps) {
-        Vector3I lo, hi;
-        buffer_nodes_in_storage<4>(sizes, storage_origin, lo, hi);
+        Vector3I lo;
+        Vector3I hi;
+        buffer_nodes_in_storage<4>(orig, aend, storage_origin, lo, hi);
         const int nx_hi = std::min(3, hi.x());
         for (int n = lo.x(); n < nx_hi; ++n) {
             const int ix = storage_origin.x() + n;
@@ -219,17 +222,17 @@ inline void flush_cell_current4(Field3d& fieldJ, const CellCurrent4& buf, const 
     }
     for (int n = 0; n < 4; ++n) {
         const int ix = nodes[0][n];
-        if (ix < 0 || ix >= sizes.x()) {
+        if (ix < orig.x() || ix >= aend.x()) {
             continue;
         }
         for (int m = 0; m < 4; ++m) {
             const int iy = nodes[1][m];
-            if (iy < 0 || iy >= sizes.y()) {
+            if (iy < orig.y() || iy >= aend.y()) {
                 continue;
             }
             for (int k = 0; k < 4; ++k) {
                 const int iz = nodes[2][k];
-                if (iz < 0 || iz >= sizes.z()) {
+                if (iz < orig.z() || iz >= aend.z()) {
                     continue;
                 }
                 if (n < 3) {
@@ -346,9 +349,9 @@ inline void decompose_esirkepov_current(const Stencil3D<ShapeSize>& start, const
 }
 
 // Fast stride-1 Esirkepov accumulation into CellCurrent4 for 4-node stencils.
-inline void decompose_esirkepov_4(const double sx0[4], const double sy0[4], const double sz0[4],
-                                  const double sx1[4], const double sy1[4], const double sz1[4],
-                                  const double qx, const double qy, const double qz, CellCurrent4& cur) noexcept {
+inline void decompose_esirkepov_4(const double sx0[4], const double sy0[4], const double sz0[4], const double sx1[4],
+                                  const double sy1[4], const double sz1[4], const double qx, const double qy,
+                                  const double qz, CellCurrent4& cur) noexcept {
     const double px0 = -qx * (sx1[0] - sx0[0]);
     const double px1 = px0 - qx * (sx1[1] - sx0[1]);
     const double px2 = px1 - qx * (sx1[2] - sx0[2]);
@@ -483,8 +486,8 @@ void deposit_absorption_tail(const Vector3R& from_world, const Vector3R& to_worl
 // charge differences cancel at the wall hit.
 template <ShapeFunction ShapeFn, int Size, typename Deposit>
 inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3R& start, const Particle& trial,
-                               const Domain& domain, const PathPolicy& policy, const Deposit& deposit,
-                               int cell_id = -1, int slot_idx = -1) {
+                               const Domain& domain, const PathPolicy& policy, const Deposit& deposit, int cell_id = -1,
+                               int slot_idx = -1) {
     static_assert(Size == 4, "trajectory deposition uses a common four-node envelope");
     ParticleCurrentPath path{trial.coord, trial.coord, {}, false, false};
     if (!domain.contains(trial.coord)) {

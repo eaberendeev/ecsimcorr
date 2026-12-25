@@ -18,6 +18,7 @@
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
 #include "runtime/random.h"
+#include "utils/mpi_comm.h"
 #include "utils/sgs.h"
 
 static inline double get_reduced_mass(double m1, double m2) {
@@ -88,9 +89,19 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
 
     std::vector<double> times(threadTimes.begin(), threadTimes.begin() + nthreads);
     std::sort(times.begin(), times.end());
-    const double tMin = times.front();
-    const double tMax = times.back();
+    double tMin = times.front();
+    double tMax = times.back();
     const double tMedian = (nthreads % 2) ? times[nthreads / 2] : 0.5 * (times[nthreads / 2 - 1] + times[nthreads / 2]);
+
+    Mpi::allreduce_sum(total.pairs);
+    Mpi::allreduce_sum(total.variance_ge1);
+    Mpi::allreduce_sum(total.modu_small);
+    Mpi::allreduce_sum(total.sum_var);
+    Mpi::allreduce_max(total.max_var);
+    Mpi::allreduce_max(total.max_pairs_per_cell);
+    Mpi::allreduce_sum(total.cells_skipped);
+    Mpi::allreduce_min(tMin);
+    Mpi::allreduce_max(tMax);
 
     std::ostringstream os;
     os << std::scientific << std::setprecision(3);
@@ -246,12 +257,10 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
         std::normal_distribution<double> normalDistr;
         std::vector<int> indices;
 
-#pragma omp for schedule(static) nowait
-        for (int pk = 0; pk < num_cells; pk++) {
-            if (!sp.contains(pk)) {
-                continue;
-            }
-            ParticleBin& cell = sp(pk);
+#pragma omp for schedule(dynamic, 32) nowait
+        for (int lc = 0; lc < sp.cells().local_size(); lc++) {
+            const int pk = sp.cells().global_index(lc);
+            ParticleBin& cell = sp.cells().data()[lc];
             const int N = static_cast<int>(cell.size());
             if (N < 2) {
                 if (statsOn) {
@@ -388,13 +397,11 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
         std::vector<int> indices_large;
         std::vector<int> indices_small;
 
-#pragma omp for schedule(static) nowait
-        for (int pk = 0; pk < num_cells; pk++) {
-            if (!sp1.contains(pk)) {
-                continue;
-            }
-            ParticleBin& cell1 = sp1(pk);
-            ParticleBin& cell2 = sp2(pk);
+#pragma omp for schedule(dynamic, 32) nowait
+        for (int lc = 0; lc < sp1.cells().local_size(); lc++) {
+            const int pk = sp1.cells().global_index(lc);
+            ParticleBin& cell1 = sp1.cells().data()[lc];
+            ParticleBin& cell2 = sp2.cells().data()[lc];
             const int N1 = static_cast<int>(cell1.size());
             const int N2 = static_cast<int>(cell2.size());
             if (N1 == 0 || N2 == 0) {

@@ -5,6 +5,7 @@
 
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
+#include "utils/mpi_comm.h"
 #include "utils/util.h"
 
 // ============================================================
@@ -13,11 +14,17 @@
 namespace {
 
 void prepare_field_directory(const std::string& subdirectory) {
+    if (!Mpi::is_root()) {
+        return;
+    }
     ensure_directory(".//Fields");
     ensure_directory(".//Fields//" + subdirectory);
 }
 
 void prepare_species_directories(const std::vector<std::string>& names) {
+    if (!Mpi::is_root()) {
+        return;
+    }
     ensure_directory(".//Particles");
     for (const auto& name : names) {
         ensure_directory(".//Particles//" + name);
@@ -46,6 +53,9 @@ void Fields2DOutput::write_averages(int sequence) const {
 
 void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
     RECORD_TIMER;
+    if (!Mpi::is_root()) {
+        return;
+    }
     const std::string base = ".//Fields//Diag2D//";
 
     const bool write_now = interval_ > 0 && timestep % interval_ == 0;
@@ -79,7 +89,7 @@ void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
 
 void Fields2DOutput::finalize() {
     // Дописываем неполное окно усреднения в конце прогона.
-    if (average_.count > 0) {
+    if (Mpi::is_root() && average_.count > 0) {
         write_averages(static_cast<int>(average_.sequence()));
         average_.reset();
     }
@@ -131,6 +141,9 @@ void Species2DOutput::write_averages(int sequence) const {
 
 void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
+    if (!Mpi::is_root()) {
+        return;
+    }
     const bool write_now = interval_ > 0 && timestep % interval_ == 0;
     if (!write_now && average_steps_ == 0) {
         return;
@@ -172,7 +185,7 @@ void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticM
 
 void Species2DOutput::finalize() {
     // Дописываем неполное окно усреднения в конце прогона.
-    if (average_.count > 0) {
+    if (Mpi::is_root() && average_.count > 0) {
         write_averages(static_cast<int>(average_.sequence()));
         average_.reset();
     }
@@ -191,7 +204,7 @@ void TotalGrid2DOutput::request_measurements(int timestep, DiagnosticMeasurement
 }
 
 void TotalGrid2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
-    if (timestep % interval_ != 0) {
+    if (timestep % interval_ != 0 || !Mpi::is_root()) {
         return;
     }
     AveragedField2D instantaneous;

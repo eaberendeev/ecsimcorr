@@ -134,8 +134,8 @@ inline void move_and_calc_current_impl_original(Array3DMpi<ParticleBin>& particl
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current_original(Array3DMpi<ParticleBin>& particlesData, const Domain& domain,
-                                           double charge, double mpw, const double dt, Field3d& fieldJ,
+inline void move_and_calc_current_original(Array3DMpi<ParticleBin>& particlesData, const Domain& domain, double charge,
+                                           double mpw, const double dt, Field3d& fieldJ,
                                            const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
     static_assert(ST == ShapeType::Linear || ST == ShapeType::Quadratic,

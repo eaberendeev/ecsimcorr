@@ -29,6 +29,7 @@ class SimulationEcsimBase : public Simulation {
                         char** argv);
     ~SimulationEcsimBase();
     void init_fields() override;
+    void init_particles(const nlohmann::json& j) override;
     void prepare_step(const int timestep) override;
     void make_step(const int timestep) override = 0;
     virtual void diagnostic_values(Diagnostics& diagnostic) const = 0;
@@ -87,8 +88,16 @@ class SimulationEcsimBase : public Simulation {
     Array3D<int8_t> occupied_cells_;
 
     void initialize_diagnostic_outputs();
+    bool has_global_field_outputs() const;
     std::unique_ptr<Diagnostics> diagnostic_ptr_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
+    // Lazily allocated global field buffers used ONLY when global-field
+    // diagnostics/recovery are configured alongside local padded fields.
+    Field3d diag_fieldEn_;
+    Field3d diag_fieldBn_;
+    Field3d diag_fieldE_external_;
+    Field3d diag_fieldBInit_;
+    bool diag_uses_global_buffers_ = false;
 };
 
 #endif

@@ -6,6 +6,7 @@
 #include "io/field_io.h"
 #include "io/recovery.h"
 #include "runtime/profiler.h"
+#include "utils/mpi_comm.h"
 #include "utils/util.h"
 
 // ============================================================
@@ -15,9 +16,11 @@ RecoveryOutput::RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, c
                                int initial_step)
     : fieldEn_(fieldEn), fieldBn_(fieldBn), species_(species), interval_(interval), initial_step_(initial_step) {
     RECORD_TIMER;
-    ensure_directory(".//Recovery");
-    ensure_directory(".//Recovery//Fields");
-    ensure_directory(".//Recovery//Particles");
+    if (Mpi::is_root()) {
+        ensure_directory(".//Recovery");
+        ensure_directory(".//Recovery//Fields");
+        ensure_directory(".//Recovery//Particles");
+    }
 }
 
 void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measurements) {
@@ -36,13 +39,15 @@ void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
 Fields3DOutput::Fields3DOutput(const std::vector<OutputField>& fields, const std::vector<int>& timesteps)
     : fields_(fields), timesteps_(timesteps) {
     RECORD_TIMER;
-    ensure_directory(".//Fields");
-    ensure_directory(".//Fields//Diag3D");
+    if (Mpi::is_root()) {
+        ensure_directory(".//Fields");
+        ensure_directory(".//Fields//Diag3D");
+    }
 }
 
 void Fields3DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
     RECORD_TIMER;
-    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end()) {
+    if (!Mpi::is_root() || std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end()) {
         return;
     }
     for (const auto& selected : fields_) {
@@ -69,11 +74,13 @@ Full3DAllOutput::Full3DAllOutput(const Field3d& fieldEn, const Field3d& fieldBn,
       species_(species),
       timesteps_(timesteps) {
     RECORD_TIMER;
-    ensure_directory(".//Full3D");
-    ensure_directory(".//Full3D//Fields");
-    ensure_directory(".//Full3D//Particles");
-    for (const auto& kv : species_) {
-        ensure_directory(".//Full3D//Particles//" + kv.second->name());
+    if (Mpi::is_root()) {
+        ensure_directory(".//Full3D");
+        ensure_directory(".//Full3D//Fields");
+        ensure_directory(".//Full3D//Particles");
+        for (const auto& kv : species_) {
+            ensure_directory(".//Full3D//Particles//" + kv.second->name());
+        }
     }
 }
 
@@ -87,7 +94,7 @@ void Full3DAllOutput::request_measurements(int timestep, DiagnosticMeasurements&
 
 void Full3DAllOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
-    if (std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end()) {
+    if (!Mpi::is_root() || std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end()) {
         return;
     }
 

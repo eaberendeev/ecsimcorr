@@ -16,8 +16,8 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
 
     field_system.sum_padded(fieldB, fieldBInit, fieldBFull);
 
-    for (auto& kv : species) {
-        auto& sp = *kv.second;
+    for (Species::value_type& kv : species) {
+        ParticlesArray& sp = *kv.second;
         //  +++ x_{n-1/2} -> x_{n+1/2}
         sp.move(dt);
 
@@ -46,8 +46,8 @@ void SimulationEcsim::advance_particle_velocities() {
         field_system.sum_padded(fieldEp, fieldE_external, fieldE_full_scratch_);
         e_full = &fieldE_full_scratch_;
     }
-    for (auto& kv : species) {
-        auto& sp = *kv.second;
+    for (Species::value_type& kv : species) {
+        ParticlesArray& sp = *kv.second;
         // +++ get v'_{n+1} from v_{n} and E'_{n+1/2}
         algorithmsECSIM::predict_velocity<SHAPE>(sp, *e_full, fieldBFull, dt);
     }
@@ -65,10 +65,18 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
     advance_particle_velocities();
 
     // calculate fieldEn = 2*fieldEp - fieldE on padded box (both Ep and E have synced halos).
-    {
-        const Vector3I b = field_system.halo().pad_lo();
-        const Vector3I e = field_system.halo().pad_hi();
-        const int ny = fieldE.sizes().y(), nz = fieldE.sizes().z();
+    if (fieldEn.is_local()) {
+        const int n = fieldEn.capacity();
+        const double* __restrict__ ep = fieldEp.data().data();
+        const double* __restrict__ e0 = fieldE.data().data();
+        double* __restrict__ en = fieldEn.data().data();
+#pragma omp parallel for simd schedule(static) if (n >= 16384)
+        for (int i = 0; i < n; ++i) {
+            en[i] = 2.0 * ep[i] - e0[i];
+        }
+    } else {
+        const Vector3I b = field_system.halo().storage_pad_lo();
+        const Vector3I e = field_system.halo().storage_pad_hi();
         const int zlen = 3 * (e.z() - b.z());
         const double* __restrict__ ep = fieldEp.data().data();
         const double* __restrict__ e0 = fieldE.data().data();
@@ -76,7 +84,7 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
 #pragma omp parallel for collapse(2) schedule(static)
         for (int i = b.x(); i < e.x(); ++i) {
             for (int j = b.y(); j < e.y(); ++j) {
-                const int base = 3 * ((i * ny + j) * nz + b.z());
+                const int base = fieldEn.local_flat_index(i, j, b.z(), 0);
 #pragma omp simd
                 for (int k = 0; k < zlen; ++k) {
                     en[base + k] = 2.0 * ep[base + k] - e0[base + k];
@@ -92,45 +100,30 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
     // Secondaries did not contribute to this step's current/response.
     // Make them visible to endpoint diagnostics and the next step.
     bc_handler.flush_species(species);
-    for (auto& kv : species) {
+    for (Species::value_type& kv : species) {
         kv.second->exchange_pending();
         kv.second->reduce_step_state();
     }
 }
 
 void SimulationEcsim::prepare_diagnostic_currents() {
-    for (auto& kv : species) {
-        auto& sp = *kv.second;
+    for (Species::value_type& kv : species) {
+        ParticlesArray& sp = *kv.second;
+        sp.currentOnGrid.setZero();
         coupling::deposit_point_current(sp, sp.currentOnGrid);
-        bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
+        field_system.exchange_add_current(sp.currentOnGrid);
+        bc_handler.apply_nonperiodic_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
 }
 
 void SimulationEcsim::diagnostic_values(Diagnostics& diagnostic) const {
-    if (Mpi::num_procs() > 1) {
-        // apply_response uses global restrict(fieldE + fieldEn); sync only for ECSIM diagnostic.
-        Field3d e_sum(fieldE.sizes(), 3);
-        const Vector3I lo = field_system.halo().lo();
-        const Vector3I hi = field_system.halo().hi();
-        const int ny = fieldE.sizes().y(), nz = fieldE.sizes().z();
-        const int zlen = 3 * (hi.z() - lo.z());
-        for (int i = lo.x(); i < hi.x(); ++i) {
-            for (int j = lo.y(); j < hi.y(); ++j) {
-                const int base = 3 * ((i * ny + j) * nz + lo.z());
-                for (int k = 0; k < zlen; ++k) {
-                    e_sum[base + k] = fieldE[base + k] + fieldEn[base + k];
-                }
-            }
-        }
-        field_system.halo().gather_all(e_sum.data().data(), 3);
-        Field3d response(domain.size(), 3);
-        field_system.prolong(field_system.apply_response(e_sum), response);
-        measure_ecsim_energy(diagnostic, species, energy_fields(), response, bc_handler.active_range(domain.grid), dt_,
-                             dampingEnergy_, filtered_current_power_);
-        return;
-    }
-    Field3d response(domain.size(), 3);
-    field_system.prolong(field_system.apply_response(fieldE + fieldEn), response);
+    Field3d e_sum;
+    field_system.allocate_field(e_sum, 3);
+    field_system.sum_padded(fieldE, fieldEn, e_sum);
+    Field3d response;
+    field_system.allocate_field(response, 3);
+    response.setZero();
+    field_system.prolong_local(field_system.apply_response_local(e_sum), response);
     measure_ecsim_energy(diagnostic, species, energy_fields(), response, bc_handler.active_range(domain.grid), dt_,
                          dampingEnergy_, filtered_current_power_);
 }

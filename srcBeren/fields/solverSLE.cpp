@@ -19,32 +19,39 @@ struct DistVector {
     using value_type = T;
     size_t n = 0;
     size_t halo = 0;
-    std::vector<T> data;
+    mutable std::vector<T> data;
 
     DistVector() = default;
+
     explicit DistVector(size_t n_, size_t halo_ = 0) : n(n_), halo(halo_), data(n_ + halo_) {
     }
 
     size_t size() const noexcept {
         return n;
     }
+
     size_t rows() const noexcept {
         return n;
     }
+
     void resize_local(size_t n_, size_t halo_ = 0) {
         n = n_;
         halo = halo_;
         data.resize(n_ + halo_);
     }
+
     T& operator[](size_t i) noexcept {
         return data[i];
     }
+
     const T& operator[](size_t i) const noexcept {
         return data[i];
     }
+
     T& operator()(int i) noexcept {
         return data[i];
     }
+
     const T& operator()(int i) const noexcept {
         return data[i];
     }
@@ -52,12 +59,20 @@ struct DistVector {
 
 template <typename V>
 struct is_dist_vector : std::false_type {};
+
 template <typename T>
 struct is_dist_vector<DistVector<T>> : std::true_type {};
 
 template <class V>
 struct KrylovWorkspace {
-    V r, r0, v, p, y, z, s, t;
+    V r;
+    V r0;
+    V v;
+    V p;
+    V y;
+    V z;
+    V s;
+    V t;
 
     explicit KrylovWorkspace(size_t n) : r(n), r0(n), v(n), p(n), y(n), z(n), s(n), t(n) {
     }
@@ -67,26 +82,30 @@ struct KrylovWorkspace {
     }
 };
 
+struct PeerSlice {
+    int peer = 0;
+    int offset = 0;
+    int count = 0;
+};
+
 struct MpiMatrixLayout {
     const Operator* A = nullptr;
-    int rank = 0;
-    int nprocs = 1;
-    int n = 0;          // global number of columns / unknowns
-    int start = 0;      // global unknown offset of this rank
+    int n = 0;       // global number of columns / unknowns
+    int start = 0;   // global unknown offset of this rank
     int end = 0;
     int local_n = 0;
     int row_base = 0;   // 0 when matrix stores only owned rows [0..local_n), else `start`
     bool local_rows = false;
     int halo_size = 0;
     int serve_total = 0;
+    int nthr = 1;
     std::vector<int> counts;
     std::vector<int> displs;
-    std::vector<int> halo_map;   // global col -> halo slot [0, halo_size), or -1
+    std::vector<int> halo_map;   // global col -> halo slot [0, halo_size), or -1 (kept for subpattern reuse)
     std::vector<int> inner;      // local remapped columns: [0, local_n) or local_n + halo slot
-    std::vector<int> req_counts;
-    std::vector<int> req_displs;
-    std::vector<int> serve_counts;
-    std::vector<int> serve_displs;
+    std::vector<int> thread_row_starts;
+    std::vector<PeerSlice> recv_peers;
+    std::vector<PeerSlice> send_peers;
     std::vector<int> serve_local;
     std::vector<float> float_values;
 
@@ -100,6 +119,9 @@ struct MpiMatrixLayout {
     mutable std::optional<KrylovWorkspace<DistVector<double>>> scratch_work_d;
     mutable std::vector<double> scratch_send_d;
     mutable std::vector<float> scratch_send_f;
+#ifdef BEREN_USE_MPI
+    mutable std::vector<MPI_Request> scratch_reqs;
+#endif
 
     template <typename T>
     std::vector<T>& send_scratch() const {
@@ -130,6 +152,12 @@ struct MpiMatrixLayout {
         if (scratch_send_d.size() != static_cast<size_t>(serve_total)) {
             scratch_send_d.resize(static_cast<size_t>(serve_total));
         }
+#ifdef BEREN_USE_MPI
+        const size_t total_peers = recv_peers.size() + send_peers.size();
+        if (scratch_reqs.size() < total_peers) {
+            scratch_reqs.resize(total_peers);
+        }
+#endif
         if (mixed) {
             if (scratch_corr_rhs.size() != ln || scratch_corr_rhs.halo != hn) {
                 scratch_corr_rhs.resize_local(ln, hn);
@@ -144,11 +172,11 @@ struct MpiMatrixLayout {
         }
     }
 
-    MpiMatrixLayout(const Operator& matrix, bool mixed, const std::vector<int>& cuts = {},
-                    bool is_local_rows = false)
+    MpiMatrixLayout(const Operator& matrix, bool mixed, const std::vector<int>& cuts = {}, bool is_local_rows = false,
+                    bool keep_halo_map = true)
         : A(&matrix), local_rows(is_local_rows) {
-        rank = Mpi::proc_rank();
-        nprocs = Mpi::num_procs();
+        const int rank = Mpi::proc_rank();
+        const int nprocs = Mpi::num_procs();
         n = A->cols();
         counts.resize(nprocs);
         displs.resize(nprocs);
@@ -163,24 +191,19 @@ struct MpiMatrixLayout {
         local_n = end - start;
         row_base = local_rows ? 0 : start;
         assert(row_base + local_n <= A->rows() && "matrix must contain all owned rows for this rank");
-        const int* outer = A->outerIndexPtr();
-        const int* global_inner = A->innerIndexPtr();
-
-        req_counts.resize(nprocs, 0);
-        req_displs.resize(nprocs + 1, 0);
-        serve_counts.resize(nprocs, 0);
-        serve_displs.resize(nprocs + 1, 0);
 
         if (nprocs > 1) {
+            const int* outer = A->outerIndexPtr();
+            const int* global_inner = A->innerIndexPtr();
             std::vector<int> off_cols;
             {
-                const int nthr = omp_get_max_threads();
-                std::vector<std::vector<int>> thread_cols(nthr);
+                const int threads = omp_get_max_threads();
+                std::vector<std::vector<int>> thread_cols(threads);
                 std::vector<uint8_t> seen(static_cast<size_t>(n), 0);
-#pragma omp parallel num_threads(nthr)
+#pragma omp parallel num_threads(threads)
                 {
                     const int tid = omp_get_thread_num();
-                    auto& cols = thread_cols[tid];
+                    std::vector<int>& cols = thread_cols[tid];
                     cols.reserve(1024);
 #pragma omp for schedule(dynamic, 2048)
                     for (int r = 0; r < local_n; ++r) {
@@ -196,11 +219,11 @@ struct MpiMatrixLayout {
                     }
                 }
                 size_t total_off = 0;
-                for (const auto& cols : thread_cols) {
+                for (const std::vector<int>& cols : thread_cols) {
                     total_off += cols.size();
                 }
                 off_cols.reserve(total_off);
-                for (const auto& cols : thread_cols) {
+                for (const std::vector<int>& cols : thread_cols) {
                     off_cols.insert(off_cols.end(), cols.begin(), cols.end());
                 }
                 std::sort(off_cols.begin(), off_cols.end());
@@ -215,9 +238,11 @@ struct MpiMatrixLayout {
             halo_map.assign(static_cast<size_t>(n), -1);
             std::vector<int> halo_cols;
             halo_cols.reserve(off_cols.size());
+            std::vector<int> req_counts(nprocs, 0);
+            std::vector<int> req_displs(nprocs + 1, 0);
             int halo_count = 0;
             for (int owner = 0; owner < nprocs; ++owner) {
-                const auto& cols = requested[owner];
+                const std::vector<int>& cols = requested[owner];
                 req_counts[owner] = static_cast<int>(cols.size());
                 for (int col : cols) {
                     halo_map[col] = halo_count++;
@@ -227,15 +252,24 @@ struct MpiMatrixLayout {
             halo_size = halo_count;
             for (int r = 0; r < nprocs; ++r) {
                 req_displs[r + 1] = req_displs[r] + req_counts[r];
+                if (r != rank && req_counts[r] > 0) {
+                    recv_peers.push_back(PeerSlice{r, local_n + req_displs[r], req_counts[r]});
+                }
             }
-            MPI_Alltoall(req_counts.data(), 1, MPI_INT, serve_counts.data(), 1, MPI_INT, MPI_COMM_WORLD);
+
+            std::vector<int> serve_counts(nprocs, 0);
+            std::vector<int> serve_displs(nprocs + 1, 0);
+            Mpi::alltoall(req_counts.data(), 1, serve_counts.data());
             for (int r = 0; r < nprocs; ++r) {
                 serve_displs[r + 1] = serve_displs[r] + serve_counts[r];
+                if (r != rank && serve_counts[r] > 0) {
+                    send_peers.push_back(PeerSlice{r, serve_displs[r], serve_counts[r]});
+                }
             }
             serve_total = serve_displs[nprocs];
             std::vector<int> incoming(static_cast<size_t>(serve_total));
-            MPI_Alltoallv(halo_cols.data(), req_counts.data(), req_displs.data(), MPI_INT, incoming.data(),
-                          serve_counts.data(), serve_displs.data(), MPI_INT, MPI_COMM_WORLD);
+            Mpi::alltoallv(halo_cols.data(), req_counts.data(), req_displs.data(), incoming.data(), serve_counts.data(),
+                           serve_displs.data());
             serve_local.resize(static_cast<size_t>(serve_total));
             for (int i = 0; i < serve_total; ++i) {
                 assert(incoming[i] >= start && incoming[i] < end);
@@ -244,6 +278,9 @@ struct MpiMatrixLayout {
         }
 
         bind_subpattern(matrix, mixed);
+        if (!keep_halo_map) {
+            std::vector<int>().swap(halo_map);
+        }
     }
 
     // Bind a matrix whose sparsity pattern on owned rows is a subset of the
@@ -266,7 +303,7 @@ struct MpiMatrixLayout {
         const int ln = local_n;
         float* __restrict__ fvals = float_values.data();
 
-        if (nprocs == 1) {
+        if (Mpi::num_procs() == 1) {
 #pragma omp parallel for schedule(static)
             for (int idx = 0; idx < local_nnz; ++idx) {
                 innerp[idx] = global_inner[inner_start + idx];
@@ -289,14 +326,24 @@ struct MpiMatrixLayout {
                 }
             }
         }
+
+        // Precompute balanced per-thread row ranges by nnz once per matrix bind.
+        nthr = std::max(1, omp_get_max_threads());
+        thread_row_starts.resize(static_cast<size_t>(nthr + 1));
+        thread_row_starts[0] = 0;
+        thread_row_starts[nthr] = local_n;
+        for (int t = 1; t < nthr; ++t) {
+            const int target = inner_start + static_cast<int>(static_cast<int64_t>(local_nnz) * t / nthr);
+            thread_row_starts[t] = static_cast<int>(
+                std::lower_bound(outer + row_base, outer + row_base + local_n, target) - (outer + row_base));
+        }
     }
 
-    void copy_to_local(const Field3d& full, DistVector<double>& local) const {
+    void copy_to_local(const Field3d& full, DistVector<double>& local, bool local_vectors) const {
         if (local.size() != static_cast<size_t>(local_n) || local.halo != static_cast<size_t>(halo_size)) {
             local.resize_local(static_cast<size_t>(local_n), static_cast<size_t>(halo_size));
         }
-        const bool already_local = (full.rows() == local_n && local_n != n);
-        const double* __restrict__ src = full.data().data() + (already_local ? 0 : start);
+        const double* __restrict__ src = full.data().data() + (local_vectors ? 0 : start);
         double* __restrict__ dst = local.data.data();
 #pragma omp parallel for schedule(static) if (local_n >= 16384)
         for (int i = 0; i < local_n; ++i) {
@@ -304,37 +351,18 @@ struct MpiMatrixLayout {
         }
     }
 
-    void copy_from_local(const DistVector<double>& local, Field3d& full) const {
+    void copy_from_local(const DistVector<double>& local, Field3d& full, bool local_vectors) const {
         double* __restrict__ data = full.data().data();
         const double* __restrict__ src = local.data.data();
-        const bool already_local = (full.rows() == local_n && local_n != n);
-        const int offset = already_local ? 0 : start;
+        const int offset = local_vectors ? 0 : start;
 #pragma omp parallel for schedule(static) if (local_n >= 16384)
         for (int i = 0; i < local_n; ++i) {
             data[offset + i] = src[i];
         }
-        if (nprocs == 1 || already_local) {
+        if (local_vectors) {
             return;
         }
-        std::vector<MPI_Request> requests;
-        requests.reserve(2 * (nprocs - 1));
-        for (int r = 0; r < nprocs; ++r) {
-            if (r == rank || counts[r] == 0) {
-                continue;
-            }
-            MPI_Request req;
-            MPI_Irecv(data + displs[r], counts[r], MPI_DOUBLE, r, 201, MPI_COMM_WORLD, &req);
-            requests.push_back(req);
-        }
-        for (int r = 0; r < nprocs; ++r) {
-            if (r == rank || local_n == 0) {
-                continue;
-            }
-            MPI_Request req;
-            MPI_Isend(data + start, local_n, MPI_DOUBLE, r, 201, MPI_COMM_WORLD, &req);
-            requests.push_back(req);
-        }
-        MPI_Waitall(static_cast<int>(requests.size()), requests.data(), MPI_STATUSES_IGNORE);
+        Mpi::allgather_blocks(data, counts, displs, 201);
     }
 };
 
@@ -343,8 +371,7 @@ struct MpiMatrixView {
     const MpiMatrixLayout* L;
     std::vector<T>& send_buf;
 
-    explicit MpiMatrixView(const MpiMatrixLayout& layout)
-        : L(&layout), send_buf(layout.template send_scratch<T>()) {
+    explicit MpiMatrixView(const MpiMatrixLayout& layout) : L(&layout), send_buf(layout.template send_scratch<T>()) {
     }
 
     void spmv(const DistVector<T>& v, DistVector<T>& res) const {
@@ -353,42 +380,33 @@ struct MpiMatrixView {
         const int inner_start = outer[row_base];
         const double* dvals = L->A->valuePtr();
         const float* fvals = L->float_values.data();
-        T* xp = const_cast<T*>(v.data.data());
-        if (L->nprocs > 1) {
-#pragma omp parallel for schedule(static) if (L->serve_total >= 16384)
-            for (int i = 0; i < L->serve_total; ++i) {
-                send_buf[i] = v.data[L->serve_local[i]];
+        T* xp = v.data.data();
+#ifdef BEREN_USE_MPI
+        if (!L->recv_peers.empty() || !L->send_peers.empty()) {
+            const int serve_total = L->serve_total;
+            const int* __restrict__ sloc = L->serve_local.data();
+#pragma omp parallel for schedule(static) if (serve_total >= 16384)
+            for (int i = 0; i < serve_total; ++i) {
+                send_buf[i] = xp[sloc[i]];
             }
-            const int nprocs = L->nprocs;
-            const int rank = L->rank;
-            std::vector<MPI_Request> requests;
-            requests.reserve(2 * (nprocs - 1));
-            for (int r = 0; r < nprocs; ++r) {
-                if (r == rank || L->req_counts[r] == 0) {
-                    continue;
-                }
-                MPI_Request req;
-                MPI_Irecv(xp + L->local_n + L->req_displs[r], L->req_counts[r], Mpi::datatype<T>(), r, 301,
-                          MPI_COMM_WORLD, &req);
-                requests.push_back(req);
+            MPI_Request* reqs = L->scratch_reqs.data();
+            int nreq = 0;
+            for (const PeerSlice& p : L->recv_peers) {
+                MPI_Irecv(xp + p.offset, p.count, Mpi::datatype<T>(), p.peer, 301, MPI_COMM_WORLD, &reqs[nreq++]);
             }
-            for (int r = 0; r < nprocs; ++r) {
-                if (r == rank || L->serve_counts[r] == 0) {
-                    continue;
-                }
-                MPI_Request req;
-                MPI_Isend(send_buf.data() + L->serve_displs[r], L->serve_counts[r], Mpi::datatype<T>(), r, 301,
-                          MPI_COMM_WORLD, &req);
-                requests.push_back(req);
+            for (const PeerSlice& p : L->send_peers) {
+                MPI_Isend(send_buf.data() + p.offset, p.count, Mpi::datatype<T>(), p.peer, 301, MPI_COMM_WORLD,
+                          &reqs[nreq++]);
             }
-            if (!requests.empty()) {
-                MPI_Waitall(static_cast<int>(requests.size()), requests.data(), MPI_STATUSES_IGNORE);
+            if (nreq > 0) {
+                MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
             }
         }
+#endif
         if (res.size() != static_cast<size_t>(L->local_n)) {
             res.resize_local(static_cast<size_t>(L->local_n), static_cast<size_t>(L->halo_size));
         }
-        const T* vals;
+        const T* vals = nullptr;
         if constexpr (std::is_same_v<T, float>) {
             vals = fvals;
         } else {
@@ -397,22 +415,13 @@ struct MpiMatrixView {
         const T* xconst = xp;
         const int* innerp = L->inner.data();
         T* resp = res.data.data();
-        const int local_n = L->local_n;
-        const int nthr = omp_get_max_threads();
+        const int nthr = L->nthr;
+        const int* rstarts = L->thread_row_starts.data();
 #pragma omp parallel num_threads(nthr)
         {
             const int tid = omp_get_thread_num();
-            // Plasma rows can be much wider than vacuum rows; balance by nnz.
-            const int team = omp_get_num_threads();
-            const auto split = [&](int part) {
-                if (part == 0 || part == team) {
-                    return part == 0 ? 0 : local_n;
-                }
-                const int target = inner_start + int64_t(outer[row_base + local_n] - inner_start) * part / team;
-                return int(std::lower_bound(outer + row_base, outer + row_base + local_n, target) - (outer + row_base));
-            };
-            const int r0 = split(tid);
-            const int r1 = split(tid + 1);
+            const int r0 = rstarts[tid];
+            const int r1 = rstarts[tid + 1];
             for (int r = r0; r < r1; ++r) {
                 const int row = row_base + r;
                 const int begin = outer[row] - inner_start;
@@ -571,7 +580,8 @@ template <typename VX, typename VY>
 inline double vec_normalizedDot(const VX& x, const VY& y) {
     if constexpr (is_dist_vector<VX>::value && is_dist_vector<VY>::value) {
         assert(x.size() == y.size());
-        double dot = 0.0, norm = 0.0;
+        double dot = 0.0;
+        double norm = 0.0;
         const int n = static_cast<int>(x.size());
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd reduction(+ : dot, norm) schedule(static)
@@ -613,15 +623,15 @@ using mpi_solver::vec_scale;
 using mpi_solver::vec_squaredNorm;
 
 template <bool zero_guess = false, bool unit_diag = false, typename OperatorType, typename VectorType>
-bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, VectorType& x,
-                             const VectorType* diagonal, size_t& iters, double& tol_error, double& divergenceNorm,
+bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, VectorType& x, const VectorType* diagonal,
+                             size_t& iters, double& tol_error, double& divergenceNorm,
                              KrylovWorkspace<VectorType>* work = nullptr) {
     RECORD_TIMER;
 
     using std::abs;
     using std::sqrt;
     const double tol = tol_error;
-    const int maxIters = iters;
+    const int maxIters = static_cast<int>(iters);
     const int n = static_cast<int>(x.size());
 
     using base_t = std::remove_reference_t<decltype(x[0])>;
@@ -634,7 +644,15 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             work = &own.emplace(x.size());
         }
     }
-    auto& [r, r0, v, p, y, z, s, t] = *work;
+    VectorType& r = work->r;
+    VectorType& r0 = work->r0;
+    VectorType& v = work->v;
+    VectorType& p = work->p;
+    VectorType& y = work->y;
+    VectorType& z = work->z;
+    VectorType& s = work->s;
+    VectorType& t = work->t;
+
     if constexpr (zero_guess) {
         vec_copy(rhs, r);
     } else {
@@ -652,9 +670,9 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         divergenceNorm = 0.0;
         return true;
     }
-    double rho = 1;
-    double alpha = 1;
-    double w = 1;
+    double rho = 1.0;
+    double alpha = 1.0;
+    double w = 1.0;
     vec_fill(v, base_t{0});
     vec_fill(p, base_t{0});
     const double tol2 = tol * tol * rhs_sqnorm;
@@ -662,11 +680,13 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     int i = 0;
 
     double rSquared = r0_sqnorm;
+    double next_rho = r0_sqnorm;
+    bool have_next_rho = true;
     while (std::isfinite(rSquared) && rSquared > tol2 && i < maxIters) {
         timer::FlatTimer loopTimer("single iteration", i);
 
         double rho_old = rho;
-        rho = vec_dot(r0, r);
+        rho = have_next_rho ? next_rho : vec_dot(r0, r);
         if (abs(rho) < eps2 * r0_sqnorm) {
             spmv(A, x, r);
             vec_axpby(base_t{1}, rhs, base_t{-1}, r);
@@ -714,23 +734,33 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             break;
         }
 
+        // Fused s = r - alpha * v and sSquared = ||s||^2 (saves one full vector sweep).
         timer::FlatTimer timerOmp2("OMP section 2", n * sizeof(s[0]) * (unit_diag ? 3 : 4), timer::MeasureUnit::byte);
+        double sSquared = 0.0;
         if constexpr (unit_diag) {
-#pragma omp parallel for simd if (n >= 16384)
+#pragma omp parallel for simd reduction(+ : sSquared) if (n >= 16384)
             for (int k = 0; k < n; k++) {
-                s(k) = r(k) - alpha * v(k);
+                const base_t sk = static_cast<base_t>(r(k) - alpha * v(k));
+                s(k) = sk;
+                const double sd = static_cast<double>(sk);
+                sSquared += sd * sd;
             }
         } else {
             const VectorType& diag = *diagonal;
-#pragma omp parallel for simd if (n >= 16384)
+#pragma omp parallel for simd reduction(+ : sSquared) if (n >= 16384)
             for (int k = 0; k < n; k++) {
-                s(k) = r(k) - alpha * v(k);
-                z(k) = s(k) / diag(k);
+                const base_t sk = static_cast<base_t>(r(k) - alpha * v(k));
+                s(k) = sk;
+                z(k) = sk / diag(k);
+                const double sd = static_cast<double>(sk);
+                sSquared += sd * sd;
             }
         }
         timerOmp2.finish();
+        if constexpr (mpi_solver::is_dist_vector<VectorType>::value) {
+            Mpi::allreduce_sum(sSquared);
+        }
 
-        const double sSquared = vec_squaredNorm(s);
         if (std::isfinite(sSquared) && sSquared <= tol2) {
 #pragma omp parallel for simd if (n >= 16384)
             for (int j = 0; j < n; ++j) {
@@ -750,14 +780,31 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             break;
         }
 
+        // Fused x update, r = s - w*t, rSquared = ||r||^2 and next_rho = <r0, r>:
+        // saves two full vector reads and merges two MPI_Allreduce calls into one.
         timer::FlatTimer timerOmp3("OMP section 3", n * sizeof(x[0]) * 5, timer::MeasureUnit::byte);
-#pragma omp parallel for simd if (n >= 16384)
+        double local_r2 = 0.0;
+        double local_rho = 0.0;
+#pragma omp parallel for simd reduction(+ : local_r2, local_rho) if (n >= 16384)
         for (int k = 0; k < n; k++) {
             x(k) += alpha * p_precond(k) + w * s_precond(k);
-            r(k) = s(k) - w * t(k);
+            const base_t rk = static_cast<base_t>(s(k) - w * t(k));
+            r(k) = rk;
+            const double rd = static_cast<double>(rk);
+            local_r2 += rd * rd;
+            local_rho += static_cast<double>(r0(k)) * rd;
         }
         timerOmp3.finish();
-        rSquared = vec_squaredNorm(r);
+        if constexpr (mpi_solver::is_dist_vector<VectorType>::value) {
+            double vals[2] = {local_r2, local_rho};
+            Mpi::allreduce_sum(vals, 2);
+            rSquared = vals[0];
+            next_rho = vals[1];
+        } else {
+            rSquared = local_r2;
+            next_rho = local_rho;
+        }
+        have_next_rho = true;
         ++i;
     }
 
@@ -766,7 +813,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
     rSquared = vec_squaredNorm(r);
     tol_error = sqrt(rSquared / rhs_sqnorm);
     divergenceNorm = sqrt(rSquared);
-    iters = i;
+    iters = static_cast<size_t>(i);
     return std::isfinite(rSquared) && rSquared <= tol2;
 }
 
@@ -775,22 +822,22 @@ constexpr double correctionTolerance = 1e-2;
 // Unified distributed solver (works identically for 1 and N ranks, with or without
 // a diagonal preconditioner, and supports cached immutable or subpattern layouts).
 template <bool unit_diag>
-static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d* diagonal,
-                              size_t& iters, double& tol_error, double& divergenceNorm,
-                              const std::vector<int>& cuts = {},
+static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d* diagonal, size_t& iters,
+                              double& tol_error, double& divergenceNorm, const std::vector<int>& cuts = {},
                               std::shared_ptr<MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false,
-                              bool local_rows = false) {
+                              bool local_rows = false, bool local_vectors = false) {
     RECORD_TIMER;
     const bool mixed = envOptions::useMixedPrecision();
     timer::commonTimer timerLayout("mpi layout");
     std::shared_ptr<MpiMatrixLayout> temporary;
-    auto& saved = cache ? *cache : temporary;
+    std::shared_ptr<MpiMatrixLayout>& saved = cache ? *cache : temporary;
     if (!saved) {
-        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts, local_rows);
+        const bool keep_halo_map = is_subpattern;
+        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts, local_rows, keep_halo_map);
     } else if (is_subpattern) {
         saved->bind_subpattern(A, mixed);
     }
-    const auto& layout = *saved;
+    const MpiMatrixLayout& layout = *saved;
     timerLayout.finish();
 
     layout.ensure_scratch(mixed);
@@ -799,26 +846,26 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
     DistVector<double>& rhs_d = layout.scratch_rhs;
     DistVector<double>& x_d = layout.scratch_x;
     DistVector<double> diag_d;
-    layout.copy_to_local(rhs, rhs_d);
-    layout.copy_to_local(x, x_d);
+    layout.copy_to_local(rhs, rhs_d, local_vectors);
+    layout.copy_to_local(x, x_d, local_vectors);
     if constexpr (!unit_diag) {
-        layout.copy_to_local(*diagonal, diag_d);
+        layout.copy_to_local(*diagonal, diag_d, local_vectors);
     }
     const DistVector<double>* diag_d_ptr = unit_diag ? nullptr : &diag_d;
 
     const MpiMatrixView<double> full(layout);
     if (!mixed) {
-        auto& work_d = layout.ensure_work_d();
+        KrylovWorkspace<DistVector<double>>& work_d = layout.ensure_work_d();
         const bool ok = bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, iters, tol_error,
                                                                   divergenceNorm, &work_d);
-        layout.copy_from_local(x_d, x);
+        layout.copy_from_local(x_d, x, local_vectors);
         return ok;
     }
 
     const double rhs_norm = std::sqrt(vec_squaredNorm(rhs_d));
     if (rhs_norm == 0.0) {
         vec_fill(x_d, 0.0);
-        layout.copy_from_local(x_d, x);
+        layout.copy_from_local(x_d, x, local_vectors);
         iters = 0;
         tol_error = 0.0;
         divergenceNorm = 0.0;
@@ -854,7 +901,7 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
             iters = used;
             tol_error = norm / rhs_norm;
             divergenceNorm = norm;
-            layout.copy_from_local(x_d, x);
+            layout.copy_from_local(x_d, x, local_vectors);
             return true;
         }
         if (used >= float_budget || !std::isfinite(norm) || norm > 0.5 * previous) {
@@ -878,12 +925,11 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
         }
     }
     size_t rest = iters - std::min(iters, used);
-    auto& work_d = layout.ensure_work_d();
-    const bool success =
-        bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, rest, tol_error, divergenceNorm,
-                                                  &work_d);
+    KrylovWorkspace<DistVector<double>>& work_d = layout.ensure_work_d();
+    const bool success = bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, rest, tol_error,
+                                                                   divergenceNorm, &work_d);
     iters = used + rest;
-    layout.copy_from_local(x_d, x);
+    layout.copy_from_local(x_d, x, local_vectors);
     return success;
 }
 
@@ -910,17 +956,19 @@ template bool bicgstab_iteration<Field3d>(const Operator& A, const Field3d& rhs,
 
 std::shared_ptr<MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts,
                                                     bool local_rows) {
-    return std::make_shared<MpiMatrixLayout>(pattern, envOptions::useMixedPrecision(), cuts, local_rows);
+    return std::make_shared<MpiMatrixLayout>(pattern, envOptions::useMixedPrecision(), cuts, local_rows,
+                                             /*keep_halo_map=*/true);
 }
 
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution, const std::vector<int>& cuts,
-                          std::shared_ptr<MpiMatrixLayout>* cache, bool is_subpattern, bool local_rows) {
+                          std::shared_ptr<MpiMatrixLayout>* cache, bool is_subpattern, bool local_rows,
+                          bool local_vectors) {
     RECORD_TIMER;
     size_t iterations = SLE_SOLVER_MAX_ITERATIONS;
     double error = SLE_SOLVER_TOLERANCE;
-    double divergence = -1;
-    if (!solve_distributed<true>(A, rhs, solution, nullptr, iterations, error, divergence, cuts, cache,
-                                 is_subpattern, local_rows) ||
+    double divergence = -1.0;
+    if (!solve_distributed<true>(A, rhs, solution, nullptr, iterations, error, divergence, cuts, cache, is_subpattern,
+                                 local_rows, local_vectors) ||
         !std::isfinite(error)) {
         throw std::runtime_error("field solver failed after " + std::to_string(iterations) +
                                  " iterations; relative residual=" + std::to_string(error));

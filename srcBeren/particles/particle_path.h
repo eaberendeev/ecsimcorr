@@ -69,8 +69,7 @@ class ParticleBoundaryEvents {
     void sort_for_lookup() {
         RECORD_TIMER;
         for (auto& entries : threads_) {
-            std::sort(entries.begin(), entries.end(),
-                      [](const Entry& a, const Entry& b) { return a.key < b.key; });
+            std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
         }
     }
 

@@ -13,6 +13,7 @@
 #include "io/field_io.h"
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
+#include "utils/mpi_comm.h"
 
 namespace {
 // Decimal places of dt, so step * dt prints exactly without rounding noise.
@@ -26,9 +27,12 @@ int decimals_of(double dt) {
 }
 }   // namespace
 
-ChargeContinuityOutput::ChargeContinuityOutput(double dt, int interval)
-    : file_("continuity.txt"), dt_(dt), interval_(interval) {
+ChargeContinuityOutput::ChargeContinuityOutput(double dt, int interval) : dt_(dt), interval_(interval) {
     RECORD_TIMER;
+    if (!Mpi::is_root()) {
+        return;
+    }
+    file_.open("continuity.txt");
     if (!file_.is_open()) {
         throw std::runtime_error("Cannot open continuity.txt for writing");
     }
@@ -43,7 +47,10 @@ void ChargeContinuityOutput::output(int timestep, const Diagnostics& values, con
     if (!values.charge_continuity) {
         throw std::logic_error("Charge continuity endpoints were not measured for this step");
     }
-    const auto& residual = *values.charge_continuity;
+    if (!Mpi::is_root()) {
+        return;
+    }
+    const ChargeContinuityResidual& residual = *values.charge_continuity;
     file_ << std::setprecision(12) << timestep * dt_ << ' ' << residual.l2 << ' ' << residual.linf << '\n';
     file_.flush();
 }
@@ -54,6 +61,9 @@ void ChargeContinuityOutput::output(int timestep, const Diagnostics& values, con
 TableOutput::TableOutput(const std::string& filename, double dt, int interval)
     : filename_(filename), dt_(dt), interval_(interval), header_written_(false) {
     RECORD_TIMER;
+    if (!Mpi::is_root()) {
+        return;
+    }
     file_.open(filename_);
     if (!file_.is_open()) {
         const std::string msg = "Cannot open " + filename_ + " for writing";
@@ -64,7 +74,7 @@ TableOutput::TableOutput(const std::string& filename, double dt, int interval)
 
 void TableOutput::output(int timestep, const Diagnostics& diag, const DiagnosticMeasurements&) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0) {
+    if (timestep % interval_ != 0 || !Mpi::is_root()) {
         return;
     }
 
@@ -103,6 +113,9 @@ ConsoleOutput::ConsoleOutput(double dt) : dt_(dt), time_decimals_(decimals_of(dt
 
 void ConsoleOutput::output(int timestep, const Diagnostics& diag, const DiagnosticMeasurements&) {
     RECORD_TIMER;
+    if (!Mpi::is_root()) {
+        return;
+    }
     const double t = timestep * dt_;
     std::ostringstream line;
     line << std::setw(6) << timestep << "  " << std::fixed << std::setprecision(time_decimals_) << std::setw(10) << t

@@ -28,6 +28,11 @@ class IDiagnosticOutput {
         return true;
     }
 
+    // True when this output reads global per-species currentOnGrid arrays.
+    virtual bool needs_global_currents(int) const {
+        return false;
+    }
+
     virtual void output(int timestep, const Diagnostics& values, const DiagnosticMeasurements& measured) = 0;
 
     // Called once after the simulation loop: flushes residual averaged windows

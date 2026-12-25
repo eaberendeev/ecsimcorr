@@ -7,10 +7,10 @@
 
 #include <algorithm>
 #include <cassert>
-#include <limits>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -160,8 +160,7 @@ class Array3D {
 template <typename T>
 class Array3DMpi {
    public:
-    Array3DMpi() : size_() {
-    }
+    Array3DMpi() = default;
 
     Array3DMpi(int n1, int n2, int n3) {
         resize(n1, n2, n3);
@@ -173,56 +172,25 @@ class Array3DMpi {
 
     Array3DMpi(const Array3DMpi&) = default;
 
-    Array3DMpi(Array3DMpi&& other) noexcept
-        : x0_(other.x0_),
-          y0_(other.y0_),
-          z0_(other.z0_),
-          lx_(other.lx_),
-          ly_(other.ly_),
-          lz_(other.lz_),
-          px_(other.px_),
-          py_(other.py_),
-          pz_(other.pz_),
-          data_(std::move(other.data_)),
-          size_(other.size_) {
-        other.size_ = {};
+    Array3DMpi(Array3DMpi&& other) noexcept : decomp_(other.decomp_), data_(std::move(other.data_)) {
+        other.decomp_ = Mpi::DomainDecomp{};
     }
 
-    Array3DMpi& operator=(const Array3DMpi& other) = default;
+    Array3DMpi& operator=(const Array3DMpi&) = default;
 
     Array3DMpi& operator=(Array3DMpi&& other) noexcept {
         if (this == &other) {
             return *this;
         }
-        x0_ = other.x0_;
-        y0_ = other.y0_;
-        z0_ = other.z0_;
-        lx_ = other.lx_;
-        ly_ = other.ly_;
-        lz_ = other.lz_;
-        px_ = other.px_;
-        py_ = other.py_;
-        pz_ = other.pz_;
+        decomp_ = other.decomp_;
         data_ = std::move(other.data_);
-        size_ = other.size_;
-        other.size_ = {};
+        other.decomp_ = Mpi::DomainDecomp{};
         return *this;
     }
 
     void resize(int n1, int n2, int n3) {
-        size_ = Vector3I(n1, n2, n3);
-        const Mpi::DomainDecomp decomp(size_);
-        px_ = decomp.px;
-        py_ = decomp.py;
-        pz_ = decomp.pz;
-        x0_ = decomp.local_begin.x();
-        y0_ = decomp.local_begin.y();
-        z0_ = decomp.local_begin.z();
-        const Vector3I ext = decomp.local_extent();
-        lx_ = ext.x();
-        ly_ = ext.y();
-        lz_ = ext.z();
-        data_.resize(static_cast<size_t>(lx_) * ly_ * lz_);
+        decomp_.init(Vector3I(n1, n2, n3));
+        data_.resize(static_cast<size_t>(decomp_.local_extent().prod()));
     }
 
     void resize(const Vector3I& nn) {
@@ -234,23 +202,27 @@ class Array3DMpi {
     }
 
     bool contains(int i, int j, int k) const {
-        return i >= x0_ && i < x0_ + lx_ && j >= y0_ && j < y0_ + ly_ && k >= z0_ && k < z0_ + lz_;
+        return decomp_.contains(i, j, k);
     }
 
     bool contains(int global_index) const {
-        int i, j, k;
+        int i = 0;
+        int j = 0;
+        int k = 0;
         split_index(global_index, i, j, k);
         return contains(i, j, k);
     }
 
     int local_index(int i, int j, int k) const {
         assert(contains(i, j, k));
-        return ((i - x0_) * ly_ + (j - y0_)) * lz_ + (k - z0_);
+        const Vector3I begin = decomp_.local_begin;
+        const Vector3I ext = decomp_.local_extent();
+        return ((i - begin.x()) * ext.y() + (j - begin.y())) * ext.z() + (k - begin.z());
     }
 
     void split_index(int global_index, int& i, int& j, int& k) const {
-        const int ny = size_[1];
-        const int nz = size_[2];
+        const int ny = decomp_.global_size.y();
+        const int nz = decomp_.global_size.z();
         i = global_index / (ny * nz);
         const int rem = global_index % (ny * nz);
         j = rem / nz;
@@ -259,19 +231,23 @@ class Array3DMpi {
 
     void global_coords(int local, int& i, int& j, int& k) const {
         assert(local >= 0 && local < local_size());
-        const int li = local / (ly_ * lz_);
-        const int rem = local % (ly_ * lz_);
-        const int lj = rem / lz_;
-        const int lk = rem % lz_;
-        i = x0_ + li;
-        j = y0_ + lj;
-        k = z0_ + lk;
+        const Vector3I begin = decomp_.local_begin;
+        const Vector3I ext = decomp_.local_extent();
+        const int li = local / (ext.y() * ext.z());
+        const int rem = local % (ext.y() * ext.z());
+        const int lj = rem / ext.z();
+        const int lk = rem % ext.z();
+        i = begin.x() + li;
+        j = begin.y() + lj;
+        k = begin.z() + lk;
     }
 
     int global_index(int local) const {
-        int i, j, k;
+        int i = 0;
+        int j = 0;
+        int k = 0;
         global_coords(local, i, j, k);
-        return (i * size_[1] + j) * size_[2] + k;
+        return (i * decomp_.global_size.y() + j) * decomp_.global_size.z() + k;
     }
 
     T& operator()(int i, int j, int k) {
@@ -283,13 +259,17 @@ class Array3DMpi {
     }
 
     T& operator()(int global_index) {
-        int i, j, k;
+        int i = 0;
+        int j = 0;
+        int k = 0;
         split_index(global_index, i, j, k);
         return (*this)(i, j, k);
     }
 
     const T& operator()(int global_index) const {
-        int i, j, k;
+        int i = 0;
+        int j = 0;
+        int k = 0;
         split_index(global_index, i, j, k);
         return (*this)(i, j, k);
     }
@@ -303,49 +283,36 @@ class Array3DMpi {
     }
 
     Vector3I size() const {
-        return size_;
+        return decomp_.global_size;
     }
 
     int capacity() const {
-        return size_.prod();
+        return decomp_.global_size.prod();
     }
 
     int local_size() const {
-        return lx_ * ly_ * lz_;
+        return decomp_.local_extent().prod();
     }
 
     Vector3I local_begin() const {
-        return {x0_, y0_, z0_};
+        return decomp_.local_begin;
     }
 
     Vector3I local_extent() const {
-        return {lx_, ly_, lz_};
+        return decomp_.local_extent();
     }
 
     int owner_rank(int global_index) const {
-        int i, j, k;
+        int i = 0;
+        int j = 0;
+        int k = 0;
         split_index(global_index, i, j, k);
-        const int ix = block_index(i, px_, size_[0]);
-        const int iy = block_index(j, py_, size_[1]);
-        const int iz = block_index(k, pz_, size_[2]);
-        return ix + px_ * (iy + py_ * iz);
+        return decomp_.owner_rank(i, j, k);
     }
 
    private:
-    static int block_index(int coordinate, int blocks, int total) {
-        for (int b = 1; b < blocks; ++b) {
-            if (coordinate < total * b / blocks) {
-                return b - 1;
-            }
-        }
-        return blocks - 1;
-    }
-
-    int x0_ = 0, y0_ = 0, z0_ = 0;
-    int lx_ = 0, ly_ = 0, lz_ = 0;
-    int px_ = 1, py_ = 1, pz_ = 1;
+    Mpi::DomainDecomp decomp_;
     std::vector<T> data_;
-    Vector3I size_;
 };
 
 template <typename T>
@@ -469,24 +436,41 @@ class Field3dBase {
         resize(nn, d);
     }
 
-    Field3dBase(const Field3dBase& other) : data_(other.data_.rows()), size_(other.size_), nd_(other.nd_) {
+    Field3dBase(const Field3dBase& other)
+        : data_(other.data_.rows()),
+          size_(other.size_),
+          origin_(other.origin_),
+          alloc_size_(other.alloc_size_),
+          nd_(other.nd_) {
         RECORD_TIMER;
         blas::copy(other.data_, data_);
     }
 
     template <typename other_t>
-    Field3dBase(const Field3dBase<other_t>& other) : data_(other.data().rows()), size_(other.sizes()), nd_(other.nd()) {
+    Field3dBase(const Field3dBase<other_t>& other)
+        : data_(other.data().rows()),
+          size_(other.sizes()),
+          origin_(other.origin()),
+          alloc_size_(other.alloc_size()),
+          nd_(other.nd()) {
         RECORD_TIMER;
         blas::copy(other.data(), data_);
     }
 
-    Field3dBase(Field3dBase&& other) noexcept : data_(std::move(other.data_)), size_(other.size_), nd_(other.nd_) {
+    Field3dBase(Field3dBase&& other) noexcept
+        : data_(std::move(other.data_)),
+          size_(other.size_),
+          origin_(other.origin_),
+          alloc_size_(other.alloc_size_),
+          nd_(other.nd_) {
         RECORD_TIMER;
         other.size_ = Vector3I(0, 0, 0);
+        other.origin_ = Vector3I(0, 0, 0);
+        other.alloc_size_ = Vector3I(0, 0, 0);
         other.nd_ = 0;
     }
 
-    Field3dBase() : size_(0, 0, 0), nd_(0) {
+    Field3dBase() : size_(0, 0, 0), origin_(0, 0, 0), alloc_size_(0, 0, 0), nd_(0) {
         RECORD_TIMER;
     }
 
@@ -504,22 +488,47 @@ class Field3dBase {
         return result;
     }
 
+    static Field3dBase LocalZero(const Vector3I& global_size, const Vector3I& box_begin, const Vector3I& box_end,
+                                 int nd) {
+        RECORD_TIMER;
+        Field3dBase result;
+        result.resize_local(global_size, box_begin, box_end, nd);
+        result.setZero();
+        return result;
+    }
+
     void resize(int n1, int n2, int n3, int d) {
-        data_.resize(n1 * n2 * n3 * d);
         size_ = Vector3I(n1, n2, n3);
+        origin_ = Vector3I(0, 0, 0);
+        alloc_size_ = size_;
         nd_ = d;
+        data_.resize(static_cast<Eigen::Index>(alloc_size_.prod()) * d);
     }
 
     void resize(const Vector3I& nn, int d) {
-        data_.resize(nn.prod() * d);
         size_ = nn;
+        origin_ = Vector3I(0, 0, 0);
+        alloc_size_ = nn;
         nd_ = d;
+        data_.resize(static_cast<Eigen::Index>(alloc_size_.prod()) * d);
     }
 
     void resize(int n) {
-        data_.resize(n);
         size_ = Vector3I(n, 1, 1);
+        origin_ = Vector3I(0, 0, 0);
+        alloc_size_ = size_;
         nd_ = 1;
+        data_.resize(n);
+    }
+
+    // Allocate storage only for the padded subdomain [box_begin, box_end) while
+    // retaining logical global grid dimensions `global_size` and global (i,j,k) indexing.
+    void resize_local(const Vector3I& global_size, const Vector3I& box_begin, const Vector3I& box_end, int d) {
+        size_ = global_size;
+        origin_ = box_begin;
+        alloc_size_ = box_end - box_begin;
+        nd_ = d;
+        data_.resize(static_cast<Eigen::Index>(alloc_size_.prod()) * d);
     }
 
     void setZero() {
@@ -527,8 +536,18 @@ class Field3dBase {
         blas::fill(data_, T{0});
     }
 
-    bool checkIndex(int i, int j, int k, int d) const {
-        return i >= 0 && i < size_[0] && j >= 0 && j < size_[1] && k >= 0 && k < size_[2] && d >= 0 && d < nd_;
+    bool local_contains(int i, int j, int k) const noexcept {
+        return i >= origin_[0] && i < origin_[0] + alloc_size_[0] && j >= origin_[1] &&
+               j < origin_[1] + alloc_size_[1] && k >= origin_[2] && k < origin_[2] + alloc_size_[2];
+    }
+
+    bool checkIndex(int i, int j, int k, int d) const noexcept {
+        return local_contains(i, j, k) && d >= 0 && d < nd_;
+    }
+
+    int local_flat_index(int i, int j, int k, int d) const noexcept {
+        assert(checkIndex(i, j, k, d));
+        return d + nd_ * (((i - origin_[0]) * alloc_size_[1] + (j - origin_[1])) * alloc_size_[2] + (k - origin_[2]));
     }
 
     Field3dBase& operator=(const Field3dBase& other) {
@@ -536,7 +555,7 @@ class Field3dBase {
         if (this == &other) {
             return *this;
         }
-        if (size_ != other.size_ || nd_ != other.nd_) {
+        if (size_ != other.size_ || origin_ != other.origin_ || alloc_size_ != other.alloc_size_ || nd_ != other.nd_) {
             fatalDimensionMismatch("copy assignment");
         }
         blas::copy(other.data_, data_);
@@ -548,21 +567,23 @@ class Field3dBase {
         if (this != &other) {
             data_ = std::move(other.data_);
             size_ = other.size_;
+            origin_ = other.origin_;
+            alloc_size_ = other.alloc_size_;
             nd_ = other.nd_;
             other.size_ = Vector3I(0, 0, 0);
+            other.origin_ = Vector3I(0, 0, 0);
+            other.alloc_size_ = Vector3I(0, 0, 0);
             other.nd_ = 0;
         }
         return *this;
     }
 
     T& operator()(int i, int j, int k, int d) {
-        assert(checkIndex(i, j, k, d));
-        return data_[d + nd_ * (i * size_[1] * size_[2] + j * size_[2] + k)];
+        return data_[local_flat_index(i, j, k, d)];
     }
 
     const T& operator()(int i, int j, int k, int d) const {
-        assert(checkIndex(i, j, k, d));
-        return data_[d + nd_ * (i * size_[1] * size_[2] + j * size_[2] + k)];
+        return data_[local_flat_index(i, j, k, d)];
     }
 
     T& operator()(int i, int j, int k, Axis component) {
@@ -599,16 +620,43 @@ class Field3dBase {
         return size_;
     }
 
+    Vector3I origin() const noexcept {
+        return origin_;
+    }
+
+    Vector3I alloc_size() const noexcept {
+        return alloc_size_;
+    }
+
+    Vector3I alloc_end() const noexcept {
+        return origin_ + alloc_size_;
+    }
+
+    // Intersection of the allocated box with logical storage [0, size_).
+    Vector3I storage_begin() const noexcept {
+        return Vector3I(std::max(0, origin_.x()), std::max(0, origin_.y()), std::max(0, origin_.z()));
+    }
+
+    Vector3I storage_end() const noexcept {
+        return Vector3I(std::min(size_.x(), origin_.x() + alloc_size_.x()),
+                        std::min(size_.y(), origin_.y() + alloc_size_.y()),
+                        std::min(size_.z(), origin_.z() + alloc_size_.z()));
+    }
+
+    bool is_local() const noexcept {
+        return origin_ != Vector3I(0, 0, 0) || alloc_size_ != size_;
+    }
+
     int capacity() const {
-        return nd_ * size_.prod();
+        return nd_ * alloc_size_.prod();
     }
 
     int rows() const {
-        return nd_ * size_.prod();
+        return nd_ * alloc_size_.prod();
     }
 
     size_t size() const {
-        return static_cast<size_t>(nd_) * size_.prod();
+        return static_cast<size_t>(nd_) * alloc_size_.prod();
     }
 
     Eigen::VectorX<T>& data() {
@@ -799,6 +847,8 @@ class Field3dBase {
    private:
     Eigen::VectorX<T> data_;
     Vector3I size_;
+    Vector3I origin_;
+    Vector3I alloc_size_;
     int nd_;
 };
 
@@ -840,55 +890,58 @@ void copy(const Field3dBase<T1>& x, Field3dBase<T2>& y) {
 using Field3d = Field3dBase<double>;
 using Field3dFp32 = Field3dBase<float>;
 
+inline IndexRange owned_subbox(const Vector3I& global_size, const IndexRange& range) {
+    IndexRange out = range;
+    if (Mpi::num_procs() > 1) {
+        const Mpi::DomainDecomp decomp(global_size);
+        for (int a = 0; a < 3; ++a) {
+            out.start[a] = std::max(out.start[a], decomp.local_begin[a]);
+            out.end[a] = std::min(out.end[a], decomp.local_end[a]);
+        }
+    }
+    return out;
+}
+
 static inline double dot_product_sum(const Field3d& f, const Field3d& g, const IndexRange& range) {
     RECORD_TIMER_PARAMS(range.size() * sizeof(double));
 
-    Vector3I b = range.start;
-    Vector3I e = range.end;
-    const bool distributed = Mpi::num_procs() > 1;
-    if (distributed) {
-        const Mpi::DomainDecomp decomp(f.sizes());
-        for (int a = 0; a < 3; ++a) {
-            b[a] = std::max(b[a], decomp.local_begin[a]);
-            e[a] = std::min(e[a], decomp.local_end[a]);
-        }
-    }
+    const IndexRange sub = owned_subbox(f.sizes(), range);
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
 
     double res = 0.0;
     if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
-        const int ny = f.sizes().y();
-        const int nz = f.sizes().z();
         const int nd = f.nd();
         const int zlen = (e.z() - b.z()) * nd;
         const double* __restrict__ fp = f.data().data();
         const double* __restrict__ gp = g.data().data();
         const size_t local_count = static_cast<size_t>(e.x() - b.x()) * (e.y() - b.y()) * (e.z() - b.z());
-#pragma omp parallel for collapse(2) reduction(+ : res) schedule(static) if (blas::useOmp(static_cast<int>(local_count)))
+#pragma omp parallel for collapse(2) reduction(+ : res) \
+    schedule(static) if (blas::useOmp(static_cast<int>(local_count)))
         for (int i = b.x(); i < e.x(); ++i) {
             for (int j = b.y(); j < e.y(); ++j) {
-                const int base = nd * ((i * ny + j) * nz + b.z());
+                const int fb = f.local_flat_index(i, j, b.z(), 0);
+                const int gb = g.local_flat_index(i, j, b.z(), 0);
                 double s = 0.0;
 #pragma omp simd reduction(+ : s)
                 for (int k = 0; k < zlen; ++k) {
-                    s += fp[base + k] * gp[base + k];
+                    s += fp[fb + k] * gp[gb + k];
                 }
                 res += s;
             }
         }
     }
-    if (distributed) {
-        Mpi::allreduce_sum(res);
-    }
+    Mpi::allreduce_sum(res);
     return res;
 }
 
 inline void allreduce_fields(Field3d& fields) {
     RECORD_TIMER;
-    if (fields.size() == 0 || Mpi::num_procs() == 1) {
+    assert(!fields.is_local() && "allreduce_fields requires a global Field3d");
+    if (fields.size() == 0) {
         return;
     }
-    MPI_Allreduce(MPI_IN_PLACE, fields.data().data(), static_cast<int>(fields.size()), MPI_DOUBLE, MPI_SUM,
-                  MPI_COMM_WORLD);
+    Mpi::allreduce_sum(fields.data().data(), static_cast<int>(fields.size()));
 }
 
 #endif

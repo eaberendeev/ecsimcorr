@@ -57,6 +57,12 @@ def main():
              "0 (disable, default), 1 ((re/de)allocations), 2 (memcpy and memset also)",
     )
     parser.add_argument(
+        "--mpi",
+        default="auto",
+        choices=["auto", "on", "off"],
+        help="MPI build mode: auto (use MPI if found, default), on (require MPI), off (serial/OpenMP only)",
+    )
+    parser.add_argument(
         "--config",
         default=None,
         help="Config script and its arguments in one string, e.g. "
@@ -100,6 +106,7 @@ def main():
     else:
         cmake_config.append( f"-DMEMORY_TIMERS_LEVEL=0")
 
+    cmake_config.append(f"-DUSE_MPI={args.mpi.upper()}")
     if args.tests:
         cmake_config.append("-DBUILD_TESTS=ON")
     cmake_config.append(src_dir)

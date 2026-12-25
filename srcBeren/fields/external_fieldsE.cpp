@@ -6,10 +6,11 @@
 // Локальные хелперы для сложения полей
 static void add_uniform_field(Field3d& field, double ex, double ey, double ez) {
     RECORD_TIMER_PARAMS(sizeof(double) * field.data().size(), timer::MeasureUnit::byte);
-    auto sz = field.sizes();
-    for (int i = 0; i < sz.x(); ++i) {
-        for (int j = 0; j < sz.y(); ++j) {
-            for (int k = 0; k < sz.z(); ++k) {
+    const Vector3I b = field.storage_begin();
+    const Vector3I e = field.storage_end();
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            for (int k = b.z(); k < e.z(); ++k) {
                 field(i, j, k, Axis::X) += ex;
                 field(i, j, k, Axis::Y) += ey;
                 field(i, j, k, Axis::Z) += ez;
@@ -25,14 +26,14 @@ void ElectricUniformFieldConfig::apply(Field3d& fieldE, const Domain&) const {
 
 void set_uniformly_charged_cylinder(Field3d& fieldE, const Domain& domain, const double r_cyl, const double value) {
     RECORD_TIMER_PARAMS(sizeof(double) * fieldE.data().size(), timer::MeasureUnit::byte);
-    const int size_x = fieldE.sizes().x();
-    const int size_y = fieldE.sizes().y();
-    const int size_z = fieldE.sizes().z();
+    const Vector3I b = fieldE.storage_begin();
+    const Vector3I e = fieldE.storage_end();
     const Vector3R center = 0.5 * (domain.geom.box_min + domain.geom.box_max);
-    const double center_x = center.x(), center_y = center.y();
-    for (auto k = 0; k < size_z; k++) {
-        for (auto i = 0; i < size_x; i++) {
-            for (auto j = 0; j < size_y; j++) {
+    const double center_x = center.x();
+    const double center_y = center.y();
+    for (int k = b.z(); k < e.z(); k++) {
+        for (int i = b.x(); i < e.x(); i++) {
+            for (int j = b.y(); j < e.y(); j++) {
                 const Vector3R ex_node = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, 0);
                 double yy = ex_node.y() - center_y;
                 double xx = ex_node.x() - center_x;

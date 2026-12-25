@@ -71,8 +71,9 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
     }
 
     // Validate the complete payload before replacing any live field values.
-    SmartPtr<double> data3d(field.capacity());
-    const int64_t bytes = field.capacity() * sizeof(double);
+    const int64_t global_count = static_cast<int64_t>(field.nd()) * sizes.prod();
+    SmartPtr<double> data3d(global_count);
+    const int64_t bytes = global_count * static_cast<int64_t>(sizeof(double));
     file_bin.read(reinterpret_cast<char*>(data3d.get()), bytes);
     timer.flat.m = 3 * sizeof(int) + bytes;
     if (!file_bin) {
@@ -87,6 +88,23 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
         }
     }
 
-    std::copy_n(data3d.get(), data3d.size, field.data().data());
+    if (!field.is_local()) {
+        std::copy_n(data3d.get(), data3d.size, field.data().data());
+    } else {
+        field.setZero();
+        const Vector3I b = field.storage_begin();
+        const Vector3I e = field.storage_end();
+        const int nd = field.nd();
+        const int ny = sizes.y();
+        const int nz = sizes.z();
+        const int zlen = (e.z() - b.z()) * nd;
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                const int64_t src_off = static_cast<int64_t>(nd) * ((static_cast<int64_t>(i) * ny + j) * nz + b.z());
+                const int dst_off = field.local_flat_index(i, j, b.z(), 0);
+                std::copy_n(data3d.get() + src_off, zlen, field.data().data() + dst_off);
+            }
+        }
+    }
     file_bin.close();
 }

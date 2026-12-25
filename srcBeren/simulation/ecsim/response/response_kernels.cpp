@@ -13,44 +13,63 @@ struct alignas(64) CellBrickB {
     double bz[3][3][2];
 
     void load(const Field3d& fieldB, int ix, int iy, int iz) noexcept {
-        const Vector3I sizes = fieldB.sizes();
+        const Vector3I b = fieldB.storage_begin();
+        const Vector3I e = fieldB.storage_end();
         const int x0 = ix - 1;
         const int y0 = iy - 1;
         const int z0 = iz - 1;
         const bool interior =
-            (x0 >= 0 && y0 >= 0 && z0 >= 0 && x0 + 3 <= sizes.x() && y0 + 3 <= sizes.y() && z0 + 3 <= sizes.z());
+            (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 3 <= e.x() && y0 + 3 <= e.y() && z0 + 3 <= e.z());
         if (interior) [[likely]] {
-            for (int a = 0; a < 2; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        bx[a][b][c] = fieldB(ix + a, y0 + b, z0 + c, 0);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 2; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        by[a][b][c] = fieldB(x0 + a, iy + b, z0 + c, 1);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 2; ++c)
-                        bz[a][b][c] = fieldB(x0 + a, y0 + b, iz + c, 2);
+            for (int a = 0; a < 2; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        bx[a][bb][c] = fieldB(ix + a, y0 + bb, z0 + c, 0);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 2; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        by[a][bb][c] = fieldB(x0 + a, iy + bb, z0 + c, 1);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 2; ++c) {
+                        bz[a][bb][c] = fieldB(x0 + a, y0 + bb, iz + c, 2);
+                    }
+                }
+            }
         } else {
             auto safe = [&](int gx, int gy, int gz, int comp) noexcept -> double {
-                if (gx < 0 || gy < 0 || gz < 0 || gx >= sizes.x() || gy >= sizes.y() || gz >= sizes.z()) {
+                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
                     return 0.0;
                 }
                 return fieldB(gx, gy, gz, comp);
             };
-            for (int a = 0; a < 2; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        bx[a][b][c] = safe(ix + a, y0 + b, z0 + c, 0);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 2; ++b)
-                    for (int c = 0; c < 3; ++c)
-                        by[a][b][c] = safe(x0 + a, iy + b, z0 + c, 1);
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b)
-                    for (int c = 0; c < 2; ++c)
-                        bz[a][b][c] = safe(x0 + a, y0 + b, iz + c, 2);
+            for (int a = 0; a < 2; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        bx[a][bb][c] = safe(ix + a, y0 + bb, z0 + c, 0);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 2; ++bb) {
+                    for (int c = 0; c < 3; ++c) {
+                        by[a][bb][c] = safe(x0 + a, iy + bb, z0 + c, 1);
+                    }
+                }
+            }
+            for (int a = 0; a < 3; ++a) {
+                for (int bb = 0; bb < 3; ++bb) {
+                    for (int c = 0; c < 2; ++c) {
+                        bz[a][bb][c] = safe(x0 + a, y0 + bb, iz + c, 2);
+                    }
+                }
+            }
         }
     }
 };
@@ -161,34 +180,55 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
             pred[1][l] = betaI * (m10 * vx[l] + m11 * vy[l] + m12 * vz[l]);
             pred[2][l] = betaI * (m20 * vx[l] + m21 * vy[l] + m22 * vz[l]);
         }
-    }
 
-    for (int l = 0; l < n; ++l) {
-        const double sx1 = fx[l], sx0 = 1.0 - sx1;
-        const double sy1 = fy[l], sy0 = 1.0 - sy1;
-        const double sz1 = fz[l], sz0 = 1.0 - sz1;
-        const double sx05_1 = fx05[l], sx05_0 = 1.0 - sx05_1;
-        const double sy05_1 = fy05[l], sy05_0 = 1.0 - sy05_1;
-        const double sz05_1 = fz05[l], sz05_0 = 1.0 - sz05_1;
+        const double yz0 = sy0 * sz0;
+        const double yz1 = sy0 * sz1;
+        const double yz2 = sy1 * sz0;
+        const double yz3 = sy1 * sz1;
+        S_row[0][l][0] = sx05_0 * yz0;
+        S_row[0][l][1] = sx05_0 * yz1;
+        S_row[0][l][2] = sx05_0 * yz2;
+        S_row[0][l][3] = sx05_0 * yz3;
+        S_row[0][l][4] = sx05_1 * yz0;
+        S_row[0][l][5] = sx05_1 * yz1;
+        S_row[0][l][6] = sx05_1 * yz2;
+        S_row[0][l][7] = sx05_1 * yz3;
 
-        const double yz[4] = {sy0 * sz0, sy0 * sz1, sy1 * sz0, sy1 * sz1};
-        const double y05z[4] = {sy05_0 * sz0, sy05_0 * sz1, sy05_1 * sz0, sy05_1 * sz1};
-        const double yz05[4] = {sy0 * sz05_0, sy0 * sz05_1, sy1 * sz05_0, sy1 * sz05_1};
-#pragma omp simd
-        for (int q = 0; q < 4; ++q) {
-            S_row[0][l][q] = sx05_0 * yz[q];
-            S_row[0][l][q + 4] = sx05_1 * yz[q];
-            S_row[1][l][q] = sx0 * y05z[q];
-            S_row[1][l][q + 4] = sx1 * y05z[q];
-            S_row[2][l][q] = sx0 * yz05[q];
-            S_row[2][l][q + 4] = sx1 * yz05[q];
-        }
+        const double y05z0 = sy05_0 * sz0;
+        const double y05z1 = sy05_0 * sz1;
+        const double y05z2 = sy05_1 * sz0;
+        const double y05z3 = sy05_1 * sz1;
+        S_row[1][l][0] = sx0 * y05z0;
+        S_row[1][l][1] = sx0 * y05z1;
+        S_row[1][l][2] = sx0 * y05z2;
+        S_row[1][l][3] = sx0 * y05z3;
+        S_row[1][l][4] = sx1 * y05z0;
+        S_row[1][l][5] = sx1 * y05z1;
+        S_row[1][l][6] = sx1 * y05z2;
+        S_row[1][l][7] = sx1 * y05z3;
+
+        const double yz05_0 = sy0 * sz05_0;
+        const double yz05_1 = sy0 * sz05_1;
+        const double yz05_2 = sy1 * sz05_0;
+        const double yz05_3 = sy1 * sz05_1;
+        S_row[2][l][0] = sx0 * yz05_0;
+        S_row[2][l][1] = sx0 * yz05_1;
+        S_row[2][l][2] = sx0 * yz05_2;
+        S_row[2][l][3] = sx0 * yz05_3;
+        S_row[2][l][4] = sx1 * yz05_0;
+        S_row[2][l][5] = sx1 * yz05_1;
+        S_row[2][l][6] = sx1 * yz05_2;
+        S_row[2][l][7] = sx1 * yz05_3;
     }
 
     if (current) {
-        alignas(64) double cur0[8]{}, cur1[8]{}, cur2[8]{};
+        alignas(64) double cur0[8]{};
+        alignas(64) double cur1[8]{};
+        alignas(64) double cur2[8]{};
         for (int l = 0; l < n; ++l) {
-            const double p0 = pred[0][l], p1 = pred[1][l], p2 = pred[2][l];
+            const double p0 = pred[0][l];
+            const double p1 = pred[1][l];
+            const double p2 = pred[2][l];
 #pragma omp simd
             for (int ix = 0; ix < 8; ++ix) {
                 cur0[ix] += p0 * S_row[0][l][ix];
@@ -208,17 +248,27 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
         }
     }
 
-    int idxAll[3][8];
-    for (int i = 0; i < 2; ++i) {
-        for (int j = 0; j < 2; ++j) {
-            for (int k = 0; k < 2; ++k) {
-                const int ix = (i * 2 + j) * 2 + k;
-                idxAll[0][ix] = BlockDims::indX(ox + i, j, k);
-                idxAll[1][ix] = BlockDims::indY(i, oy + j, k);
-                idxAll[2][ix] = BlockDims::indZ(i, j, oz + k);
+    static const auto kIdxTable = []() {
+        std::array<std::array<std::array<int, 8>, 3>, 8> table{};
+        for (int kind = 0; kind < 8; ++kind) {
+            const int lox = 1 - ((kind >> 2) & 1);
+            const int loy = 1 - ((kind >> 1) & 1);
+            const int loz = 1 - (kind & 1);
+            for (int i = 0; i < 2; ++i) {
+                for (int j = 0; j < 2; ++j) {
+                    for (int k = 0; k < 2; ++k) {
+                        const int ix = (i * 2 + j) * 2 + k;
+                        table[kind][0][ix] = BlockDims::indX(lox + i, j, k);
+                        table[kind][1][ix] = BlockDims::indY(i, loy + j, k);
+                        table[kind][2][ix] = BlockDims::indZ(i, j, loz + k);
+                    }
+                }
             }
         }
-    }
+        return table;
+    }();
+    const int octant_kind = (kindX * 2 + kindY) * 2 + kindZ;
+    const std::array<std::array<int, 8>, 3>& idxAll = kIdxTable[octant_kind];
 
     // 4-row x 8-col register-blocked AVX2 FMA outer products: 8 YMM accumulators
     // keep Zen3/SKX dual-FMA pipelines saturated with zero horizontal reductions.

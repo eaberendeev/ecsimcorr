@@ -21,20 +21,10 @@ double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt
 
     // Fused <0.5*(E + En) + E_ext, J> over owned [lo, hi) ∩ active_range (zero temporaries).
     double corrected_field_power = 0.0;
-    Vector3I b = irange.start;
-    Vector3I e = irange.end;
-    const bool distributed = Mpi::num_procs() > 1;
-    if (distributed) {
-        const Vector3I lo = field_system.halo().lo();
-        const Vector3I hi = field_system.halo().hi();
-        for (int a = 0; a < 3; ++a) {
-            b[a] = std::max(b[a], lo[a]);
-            e[a] = std::min(e[a], hi[a]);
-        }
-    }
+    const IndexRange sub = owned_subbox(domain.size(), irange);
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
     if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
-        const int ny = domain.size().y();
-        const int nz = domain.size().z();
         const double* __restrict__ e0 = fieldE.data().data();
         const double* __restrict__ e1 = fieldEn.data().data();
         const double* __restrict__ eex = fieldE_external.data().data();
@@ -44,26 +34,27 @@ double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt
 #pragma omp parallel for collapse(2) reduction(+ : corrected_field_power) schedule(static)
         for (int i = b.x(); i < e.x(); ++i) {
             for (int j = b.y(); j < e.y(); ++j) {
-                const int base = 3 * ((i * ny + j) * nz + b.z());
+                const int e0_off = fieldE.local_flat_index(i, j, b.z(), 0);
+                const int e1_off = fieldEn.local_flat_index(i, j, b.z(), 0);
+                const int j_off = currentOnGrid.local_flat_index(i, j, b.z(), 0);
                 double local_sum = 0.0;
                 if (has_eex) {
+                    const int ex_off = fieldE_external.local_flat_index(i, j, b.z(), 0);
 #pragma omp simd reduction(+ : local_sum)
                     for (int k = 0; k < len; ++k) {
-                        local_sum += (0.5 * (e0[base + k] + e1[base + k]) + eex[base + k]) * jptr[base + k];
+                        local_sum += (0.5 * (e0[e0_off + k] + e1[e1_off + k]) + eex[ex_off + k]) * jptr[j_off + k];
                     }
                 } else {
 #pragma omp simd reduction(+ : local_sum)
                     for (int k = 0; k < len; ++k) {
-                        local_sum += 0.5 * (e0[base + k] + e1[base + k]) * jptr[base + k];
+                        local_sum += 0.5 * (e0[e0_off + k] + e1[e1_off + k]) * jptr[j_off + k];
                     }
                 }
                 corrected_field_power += local_sum;
             }
         }
     }
-    if (distributed) {
-        Mpi::allreduce_sum(corrected_field_power);
-    }
+    Mpi::allreduce_sum(corrected_field_power);
 
     const double energyK = kinetic ? *kinetic : sort.get_kinetic_energy();
     if (energyK <= 0.0) {
@@ -110,22 +101,26 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
 
     const Field3d* cached = (curlB_cached_valid_ && &B == &fieldB) ? &curlB_cached_ : nullptr;
     curlB_cached_valid_ = false;
-    if (rhs_scratch_.capacity() != E.capacity()) {
-        rhs_scratch_.resize(E.sizes(), E.nd());
+    if (rhs_scratch_.capacity() != E.capacity() || rhs_scratch_.origin() != E.origin()) {
+        field_system.allocate_field(rhs_scratch_, E.nd());
     }
     if (cached) {
         field_system.fused_endpoint_rhs_into(E, *cached, J, dt, rhs_scratch_);
     } else {
-        const Field3d curlB_owned = maxwell.curlB * B;
-        field_system.fused_endpoint_rhs_into(E, curlB_owned, J, dt, rhs_scratch_);
+        Field3d curlB_tmp;
+        field_system.allocate_field(curlB_tmp, B.nd());
+        Field3d unused_rhs;
+        field_system.allocate_field(unused_rhs, E.nd());
+        field_system.fused_predictor_rhs(E, B, J, dt, curlB_tmp, unused_rhs);
+        field_system.fused_endpoint_rhs_into(E, curlB_tmp, J, dt, rhs_scratch_);
     }
     impose_dirichlet_rhs(rhs_scratch_, bc_handler.electric_dirichlet(domain), domain);
     if (field_system.has_fixed_columns()) {
-        field_system.halo().exchange_halo(rhs_scratch_.data().data(), 3);
+        field_system.exchange_halo(rhs_scratch_);
     }
     const Field3d rhs_local = field_system.restrict_rhs_local(rhs_scratch_);
     Field3d solution = field_system.restrict_local(E);
-    const double err = field_system.solve_maxwell(rhs_local, solution);
+    const double err = field_system.solve_maxwell(rhs_local, solution, /*local_vectors=*/true);
     field_system.prolong_local(solution, rhs_scratch_, En);
     LOG_STEP("  corr solver error=" << err << "\n");
 }

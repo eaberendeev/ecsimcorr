@@ -128,12 +128,14 @@ void Er0Condition::init_electric_field(Field3d& fieldE, const Domain& domain) co
     collect_entries(entries, domain);
 
     // Пишем только ненулевые (кольцевые) значения; слой не зануляем.
-    for (const auto& e : entries) {
+    for (const ElectricDirichletEntry& e : entries) {
         if (e.value == 0.0) {
             continue;
         }
-        const auto [i, j, k, d] = domain.grid.pos_vind_range(e.row);
-        fieldE(i, j, k, d) = e.value;
+        const std::array<int, 4> coord = domain.grid.pos_vind_range(e.row);
+        if (fieldE.local_contains(coord[0], coord[1], coord[2])) {
+            fieldE(coord[0], coord[1], coord[2], coord[3]) = e.value;
+        }
     }
 }
 

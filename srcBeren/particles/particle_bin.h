@@ -74,27 +74,73 @@ class ParticleBin {
     }
 
     // Raw 64-byte-aligned plane pointers for vectorized kernels.
-    double* x() noexcept { return data_; }
-    double* y() noexcept { return data_ + cap_; }
-    double* z() noexcept { return data_ + 2 * static_cast<std::size_t>(cap_); }
-    double* vx() noexcept { return data_ + 3 * static_cast<std::size_t>(cap_); }
-    double* vy() noexcept { return data_ + 4 * static_cast<std::size_t>(cap_); }
-    double* vz() noexcept { return data_ + 5 * static_cast<std::size_t>(cap_); }
+    double* x() noexcept {
+        return data_;
+    }
 
-    const double* x() const noexcept { return data_; }
-    const double* y() const noexcept { return data_ + cap_; }
-    const double* z() const noexcept { return data_ + 2 * static_cast<std::size_t>(cap_); }
-    const double* vx() const noexcept { return data_ + 3 * static_cast<std::size_t>(cap_); }
-    const double* vy() const noexcept { return data_ + 4 * static_cast<std::size_t>(cap_); }
-    const double* vz() const noexcept { return data_ + 5 * static_cast<std::size_t>(cap_); }
+    double* y() noexcept {
+        return data_ + cap_;
+    }
 
-    const double* raw_data() const noexcept { return data_; }
+    double* z() noexcept {
+        return data_ + 2 * static_cast<std::size_t>(cap_);
+    }
 
-    std::size_t size() const noexcept { return size_; }
-    uint32_t capacity() const noexcept { return cap_; }
-    bool empty() const noexcept { return size_ == 0; }
+    double* vx() noexcept {
+        return data_ + 3 * static_cast<std::size_t>(cap_);
+    }
 
-    void clear() noexcept { size_ = 0; }
+    double* vy() noexcept {
+        return data_ + 4 * static_cast<std::size_t>(cap_);
+    }
+
+    double* vz() noexcept {
+        return data_ + 5 * static_cast<std::size_t>(cap_);
+    }
+
+    const double* x() const noexcept {
+        return data_;
+    }
+
+    const double* y() const noexcept {
+        return data_ + cap_;
+    }
+
+    const double* z() const noexcept {
+        return data_ + 2 * static_cast<std::size_t>(cap_);
+    }
+
+    const double* vx() const noexcept {
+        return data_ + 3 * static_cast<std::size_t>(cap_);
+    }
+
+    const double* vy() const noexcept {
+        return data_ + 4 * static_cast<std::size_t>(cap_);
+    }
+
+    const double* vz() const noexcept {
+        return data_ + 5 * static_cast<std::size_t>(cap_);
+    }
+
+    const double* raw_data() const noexcept {
+        return data_;
+    }
+
+    std::size_t size() const noexcept {
+        return size_;
+    }
+
+    uint32_t capacity() const noexcept {
+        return cap_;
+    }
+
+    bool empty() const noexcept {
+        return size_ == 0;
+    }
+
+    void clear() noexcept {
+        size_ = 0;
+    }
 
     void reserve(uint32_t requested) {
         if (requested <= cap_) {
@@ -183,8 +229,13 @@ class ParticleBin {
         return get(static_cast<int>(i));
     }
 
-    Particle front() const noexcept { return get(0); }
-    Particle back() const noexcept { return get(static_cast<int>(size_) - 1); }
+    Particle front() const noexcept {
+        return get(0);
+    }
+
+    Particle back() const noexcept {
+        return get(static_cast<int>(size_) - 1);
+    }
 
     // Read-only value iterator: allows `for (const Particle& p : bin)` everywhere.
     struct const_iterator {
@@ -197,37 +248,111 @@ class ParticleBin {
         const ParticleBin* bin = nullptr;
         uint32_t idx = 0;
 
-        Particle operator*() const noexcept { return bin->get(static_cast<int>(idx)); }
-        Particle operator[](difference_type n) const noexcept { return bin->get(static_cast<int>(idx) + static_cast<int>(n)); }
-        const_iterator& operator++() noexcept { ++idx; return *this; }
-        const_iterator operator++(int) noexcept { auto tmp = *this; ++idx; return tmp; }
-        const_iterator& operator--() noexcept { --idx; return *this; }
-        const_iterator operator--(int) noexcept { auto tmp = *this; --idx; return tmp; }
-        const_iterator& operator+=(difference_type n) noexcept { idx = static_cast<uint32_t>(static_cast<difference_type>(idx) + n); return *this; }
-        const_iterator& operator-=(difference_type n) noexcept { idx = static_cast<uint32_t>(static_cast<difference_type>(idx) - n); return *this; }
-        const_iterator operator+(difference_type n) const noexcept { return {bin, static_cast<uint32_t>(static_cast<difference_type>(idx) + n)}; }
-        const_iterator operator-(difference_type n) const noexcept { return {bin, static_cast<uint32_t>(static_cast<difference_type>(idx) - n)}; }
-        difference_type operator-(const const_iterator& o) const noexcept { return static_cast<difference_type>(idx) - static_cast<difference_type>(o.idx); }
-        bool operator==(const const_iterator& o) const noexcept { return idx == o.idx; }
-        bool operator!=(const const_iterator& o) const noexcept { return idx != o.idx; }
-        bool operator<(const const_iterator& o) const noexcept { return idx < o.idx; }
-        bool operator<=(const const_iterator& o) const noexcept { return idx <= o.idx; }
-        bool operator>(const const_iterator& o) const noexcept { return idx > o.idx; }
-        bool operator>=(const const_iterator& o) const noexcept { return idx >= o.idx; }
+        Particle operator*() const noexcept {
+            return bin->get(static_cast<int>(idx));
+        }
+
+        Particle operator[](difference_type n) const noexcept {
+            return bin->get(static_cast<int>(idx) + static_cast<int>(n));
+        }
+
+        const_iterator& operator++() noexcept {
+            ++idx;
+            return *this;
+        }
+
+        const_iterator operator++(int) noexcept {
+            auto tmp = *this;
+            ++idx;
+            return tmp;
+        }
+
+        const_iterator& operator--() noexcept {
+            --idx;
+            return *this;
+        }
+
+        const_iterator operator--(int) noexcept {
+            auto tmp = *this;
+            --idx;
+            return tmp;
+        }
+
+        const_iterator& operator+=(difference_type n) noexcept {
+            idx = static_cast<uint32_t>(static_cast<difference_type>(idx) + n);
+            return *this;
+        }
+
+        const_iterator& operator-=(difference_type n) noexcept {
+            idx = static_cast<uint32_t>(static_cast<difference_type>(idx) - n);
+            return *this;
+        }
+
+        const_iterator operator+(difference_type n) const noexcept {
+            return {bin, static_cast<uint32_t>(static_cast<difference_type>(idx) + n)};
+        }
+
+        const_iterator operator-(difference_type n) const noexcept {
+            return {bin, static_cast<uint32_t>(static_cast<difference_type>(idx) - n)};
+        }
+
+        difference_type operator-(const const_iterator& o) const noexcept {
+            return static_cast<difference_type>(idx) - static_cast<difference_type>(o.idx);
+        }
+
+        bool operator==(const const_iterator& o) const noexcept {
+            return idx == o.idx;
+        }
+
+        bool operator!=(const const_iterator& o) const noexcept {
+            return idx != o.idx;
+        }
+
+        bool operator<(const const_iterator& o) const noexcept {
+            return idx < o.idx;
+        }
+
+        bool operator<=(const const_iterator& o) const noexcept {
+            return idx <= o.idx;
+        }
+
+        bool operator>(const const_iterator& o) const noexcept {
+            return idx > o.idx;
+        }
+
+        bool operator>=(const const_iterator& o) const noexcept {
+            return idx >= o.idx;
+        }
     };
 
-    const_iterator begin() const noexcept { return {this, 0}; }
-    const_iterator end() const noexcept { return {this, size_}; }
-    const_iterator cbegin() const noexcept { return {this, 0}; }
-    const_iterator cend() const noexcept { return {this, size_}; }
+    const_iterator begin() const noexcept {
+        return {this, 0};
+    }
+
+    const_iterator end() const noexcept {
+        return {this, size_};
+    }
+
+    const_iterator cbegin() const noexcept {
+        return {this, 0};
+    }
+
+    const_iterator cend() const noexcept {
+        return {this, size_};
+    }
 
    private:
     static uint32_t round_up_capacity(uint32_t n) noexcept {
         return ((n + kLaneAlign - 1) / kLaneAlign) * kLaneAlign;
     }
 
-    double* plane(int p) noexcept { return data_ + static_cast<std::size_t>(p) * cap_; }
-    const double* plane(int p) const noexcept { return data_ + static_cast<std::size_t>(p) * cap_; }
+    double* plane(int p) noexcept {
+        return data_ + static_cast<std::size_t>(p) * cap_;
+    }
+
+    const double* plane(int p) const noexcept {
+        return data_ + static_cast<std::size_t>(p) * cap_;
+    }
 
     void allocate(uint32_t new_cap) {
         assert(new_cap % kLaneAlign == 0);
@@ -251,8 +376,8 @@ class ParticleBin {
         if (size_ > 0) {
             const std::size_t copy_bytes = static_cast<std::size_t>(size_) * sizeof(double);
             for (int p = 0; p < 6; ++p) {
-                std::memcpy(next + static_cast<std::size_t>(p) * new_cap,
-                            data_ + static_cast<std::size_t>(p) * cap_, copy_bytes);
+                std::memcpy(next + static_cast<std::size_t>(p) * new_cap, data_ + static_cast<std::size_t>(p) * cap_,
+                            copy_bytes);
             }
         }
         if (data_ != nullptr) {

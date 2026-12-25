@@ -130,7 +130,7 @@ void exchange_buffers(Array3DMpi<ParticleBin>& cells, const Domain& domain,
     for (int r = 0; r < nprocs; ++r) {
         send_counts[r] = static_cast<int>(send_buffers[r].size());
     }
-    MPI_Alltoall(send_counts.data(), 1, MPI_INT, recv_counts.data(), 1, MPI_INT, MPI_COMM_WORLD);
+    Mpi::alltoall(send_counts.data(), 1, recv_counts.data());
 
     std::vector<int> send_displs(nprocs + 1, 0);
     std::vector<int> recv_displs(nprocs + 1, 0);
@@ -149,16 +149,18 @@ void exchange_buffers(Array3DMpi<ParticleBin>& cells, const Domain& domain,
         std::copy(send_buffers[r].begin(), send_buffers[r].end(), send_flat.begin() + send_displs[r]);
     }
     std::vector<Particle> recv_flat(static_cast<size_t>(recv_total));
-    std::vector<int> send_bytes(nprocs), recv_bytes(nprocs);
-    std::vector<int> send_byte_displs(nprocs), recv_byte_displs(nprocs);
+    std::vector<int> send_bytes(nprocs);
+    std::vector<int> recv_bytes(nprocs);
+    std::vector<int> send_byte_displs(nprocs);
+    std::vector<int> recv_byte_displs(nprocs);
     for (int r = 0; r < nprocs; ++r) {
         send_bytes[r] = send_counts[r] * particle_bytes;
         recv_bytes[r] = recv_counts[r] * particle_bytes;
         send_byte_displs[r] = send_displs[r] * particle_bytes;
         recv_byte_displs[r] = recv_displs[r] * particle_bytes;
     }
-    MPI_Alltoallv(send_flat.data(), send_bytes.data(), send_byte_displs.data(), MPI_BYTE, recv_flat.data(),
-                  recv_bytes.data(), recv_byte_displs.data(), MPI_BYTE, MPI_COMM_WORLD);
+    Mpi::alltoallv_bytes(send_flat.data(), send_bytes.data(), send_byte_displs.data(), recv_flat.data(),
+                         recv_bytes.data(), recv_byte_displs.data());
     for (const Particle& particle : recv_flat) {
         const Vector3I cell_id = domain.storage_cell_index(particle.coord);
         assert(domain.grid.contains_cell_index(cell_id));
@@ -215,22 +217,36 @@ void ParticlesArray::update_cells(const Domain& domain) {
     const int nthr = omp_get_max_threads();
     const Vector3R h = domain.cell_size();
 
-    struct LocalMigrant {
-        int dst_local;
-        Particle particle;
-    };
-    // Two-phase lock-free redistribution:
+    // Two-phase lock-free redistribution with reusable scratch buffers:
     //   Phase 1: threads scan x/y/z planes only, extract migrants into destination stripes.
     //   Phase 2: each thread owns one stripe of destination cells and appends its incoming migrants.
     // Only 2 OpenMP barriers total (no 27-color passes, no locks, no velocity reads).
-    std::vector<std::vector<std::vector<LocalMigrant>>> local_out(nthr);
-    std::vector<std::vector<std::vector<Particle>>> remote_out(nprocs > 1 ? nthr : 0);
+    if (static_cast<int>(update_local_out_.size()) != nthr) {
+        update_local_out_.resize(nthr);
+    }
     for (int t = 0; t < nthr; ++t) {
-        local_out[t].resize(nthr);
-        if (nprocs > 1) {
-            remote_out[t].resize(nprocs);
+        if (static_cast<int>(update_local_out_[t].size()) != nthr) {
+            update_local_out_[t].resize(nthr);
+        }
+        for (int s = 0; s < nthr; ++s) {
+            update_local_out_[t][s].clear();
         }
     }
+    if (nprocs > 1) {
+        if (static_cast<int>(update_remote_out_.size()) != nthr) {
+            update_remote_out_.resize(nthr);
+        }
+        for (int t = 0; t < nthr; ++t) {
+            if (static_cast<int>(update_remote_out_[t].size()) != nprocs) {
+                update_remote_out_[t].resize(nprocs);
+            }
+            for (int r = 0; r < nprocs; ++r) {
+                update_remote_out_[t][r].clear();
+            }
+        }
+    }
+    std::vector<std::vector<std::vector<LocalMigrant>>>& local_out = update_local_out_;
+    std::vector<std::vector<std::vector<Particle>>>& remote_out = update_remote_out_;
 
 #pragma omp parallel num_threads(nthr)
     {
@@ -339,7 +355,7 @@ void ParticlesArray::reduce_step_state() {
     }
     // Reduce boundary events and injection counters so diagnostics see the global
     // step state on every rank.
-    static const Face faces[] = {Face::XMIN, Face::XMAX, Face::YMIN, Face::YMAX,
+    static const Face faces[] = {Face::XMIN, Face::XMAX, Face::YMIN,    Face::YMAX,
                                  Face::ZMIN, Face::ZMAX, Face::CYLINDER};
     // Pack all scalars into two compact reductions instead of 37 separate Allreduce calls!
     constexpr int num_faces = static_cast<int>(std::size(faces));
