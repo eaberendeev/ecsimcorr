@@ -56,7 +56,7 @@ void add_field_to_slices(FieldSlices& slices, const Field3d& field, const Field3
     for (FieldSlice& plane : slices) {
         const Vector3I sizes = plane.values.sizes();
         // Each iteration updates one plane node; no shared deposition/atomics.
-#pragma omp parallel for collapse(3) schedule(static) if (blas::useOmp(plane.values.capacity()))
+#pragma omp parallel for collapse(3) schedule(static) if (blas::useOmp(static_cast<int>(plane.values.size())))
         for (int i = 0; i < sizes.x(); ++i) {
             for (int j = 0; j < sizes.y(); ++j) {
                 for (int k = 0; k < sizes.z(); ++k) {

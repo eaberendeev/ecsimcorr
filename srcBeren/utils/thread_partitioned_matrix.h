@@ -10,9 +10,9 @@
 
 #include "include/types.h"
 #include "memory.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "util.h"
-#include "utils/mpi_comm.h"
 
 namespace thread_partitioned_mat_impl {
 
@@ -160,7 +160,7 @@ struct ThreadPartitionedSparseMatrix {
                 res[i] = static_cast<T>(sum);
             }
         }
-        Mpi::allgather_blocks(thread_partitioned_mat_impl::raw_data(res), A.counts, A.displs, 101);
+        Mpi::allgather_blocks(thread_partitioned_mat_impl::raw_data(res), A.counts, A.displs, Mpi::Tag::MatrixGather);
     }
 
     int nthr = 0;

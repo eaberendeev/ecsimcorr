@@ -85,7 +85,7 @@ void flush_density_buffer(Field3d& density, const Buffer3d<Size>& buffer, const 
 template <ShapeFunction ShapeFn, int ShapeSize>
 void deposit_density_impl_reference(const ParticlesArray& species, Field3d& densityOnGrid) {
     RECORD_TIMER;
-    const Array3DMpi<ParticleBin>& cells = species.cells();
+    const CellArray<ParticleBin>& cells = species.cells();
     const double weight = species.is_neutral() ? species.mpw() : species.mpw() * species.charge();
     constexpr int N = 2 * ShapeSize;
     const Domain& domain = species.get_domain();
@@ -129,7 +129,7 @@ bool selected_cell(const CellLayers* selected, int i, int j, int k) {
 template <ShapeType ST>
 void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid, const CellLayers* selected) {
     RECORD_TIMER;
-    const Array3DMpi<ParticleBin>& cells = species.cells();
+    const CellArray<ParticleBin>& cells = species.cells();
     const double weight = species.is_neutral() ? species.mpw() : species.mpw() * species.charge();
     // Linear density touches the two endpoints of its cell on each axis.
     // Quadratic density retains the shared four-node deposition envelope.
@@ -137,7 +137,7 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
     const Domain& domain = species.get_domain();
     const Grid& grid = domain.grid;
     (void) grid;
-    assert(cells.size() == grid.size());
+    assert(cells.sizes() == grid.size());
     assert(densityOnGrid.sizes() == grid.size() && densityOnGrid.nd() == 1);
     densityOnGrid.setZero();
 
@@ -147,7 +147,7 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
         constexpr int blockWidth = 2;
         constexpr int ompGranularity = std::max(1, 64 / blockWidth / blockWidth / blockWidth);
         constexpr int bufferSize = N + blockWidth - 1;
-        const Vector3I sizes = cells.size();
+        const Vector3I sizes = cells.sizes();
 
 #pragma omp for collapse(3) schedule(dynamic, ompGranularity)
         for (int i = 0; i < sizes.x(); i += blockWidth) {

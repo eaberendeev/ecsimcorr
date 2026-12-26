@@ -34,7 +34,7 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
                                   const SliceIndices& planes) {
     RECORD_TIMER;
     // A cell reaches nodes cell-1..cell+2 (quadratic envelope; linear uses two of them).
-    const Vector3I cells = species.cells().size();
+    const Vector3I cells = species.cells().sizes();
     const Vector3I nodes = domain.size();
     coupling::CellLayers selected;
     for (int axis = 0; axis < 3; ++axis) {
@@ -101,7 +101,7 @@ static ChargeContinuityResidual measure_charge_continuity_impl(const Field3d& be
     bool nonfinite = false;
     double linf = 0;
 #pragma omp parallel for reduction(|| : nonfinite) reduction(max : linf)
-    for (int i = 0; i < residual.capacity(); ++i) {
+    for (int64_t i = 0; i < residual.size(); ++i) {
         const double value = residual[i];
         nonfinite = nonfinite || !std::isfinite(value);
         linf = std::max(linf, std::abs(value));

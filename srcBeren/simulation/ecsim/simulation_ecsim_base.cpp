@@ -43,10 +43,10 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
 
     // (I-M+L) Ep = E + dt/2 (curlB B - J) - L E_external.
     timer::commonTimer timerRhs("make rhs");
-    if (curlB_cached_.capacity() != B.capacity() || curlB_cached_.origin() != B.origin()) {
+    if (curlB_cached_.size() != B.size() || curlB_cached_.origin() != B.origin()) {
         field_system.allocate_field(curlB_cached_, B.nd());
     }
-    if (rhs_scratch_.capacity() != E.capacity() || rhs_scratch_.origin() != E.origin()) {
+    if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
         field_system.allocate_field(rhs_scratch_, E.nd());
     }
     field_system.fused_predictor_rhs(E, B, J, dt, curlB_cached_, rhs_scratch_);
@@ -72,12 +72,11 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
             }
         }
     }
-    Mpi::allreduce_max(nonzero);
+    Mpi::allreduce(nonzero, Mpi::Op::Max);
     const bool apply_ext = (nonzero != 0);
     if (&E_ex == &fieldE_external) {
         has_external_E_ = apply_ext;
-        if (apply_ext &&
-            (fieldE_full_scratch_.capacity() != E.capacity() || fieldE_full_scratch_.origin() != E.origin())) {
+        if (apply_ext && (fieldE_full_scratch_.size() != E.size() || fieldE_full_scratch_.origin() != E.origin())) {
             field_system.allocate_field(fieldE_full_scratch_, E.nd());
         }
     }
@@ -101,15 +100,11 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
             }
         }
     }
-    impose_dirichlet_rhs(rhs_scratch_, bc_handler.electric_dirichlet(domain), domain);
-    if (field_system.has_fixed_columns()) {
-        field_system.exchange_halo(rhs_scratch_);
-    }
-    const Field3d rhs = field_system.restrict_rhs_local(rhs_scratch_);
+    const Field3d rhs = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
     timerRhs.finish();
     const Operator& A = field_system.predictor_matrix();
     Field3d solution = field_system.restrict_local(E);
-    const double err = field_system.solve_predictor(A, rhs, solution, /*local_vectors=*/true);
+    const double err = field_system.solve_predictor(A, rhs, solution);
     field_system.prolong_local(solution, rhs_scratch_, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return A;
@@ -214,19 +209,17 @@ void SimulationEcsimBase::init_particles(const nlohmann::json& j) {
 void SimulationEcsimBase::prepare_step(const int timestep) {
     RECORD_TIMER;
     const double dt = dt_;
-    for (Species::value_type& kv : species) {
-        ParticlesArray& sp = *kv.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         sp.begin_step();
         sp.step_state.injection_energy =
             inject_particles_step(sp, particle_sources.at(sp.name()).injection, timestep, domain, dt,
                                   system_config.value("co_locate_species", true));
     }
 
+    // Damping applies pointwise across the entire padded box so halos stay
+    // consistent with owners without a post-damping halo exchange.
     dampingEnergy_ = damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
-    if (damping_parameters_.type != DampingType::None) {
-        field_system.exchange_halo(fieldEn);
-        field_system.exchange_halo(fieldBn);
-    }
     field_system.copy_padded(fieldEn, fieldE);
     field_system.copy_padded(fieldBn, fieldB);
     field_system.zero_padded(fieldJp);
@@ -235,27 +228,6 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
 
 SimulationEcsimBase::~SimulationEcsimBase() = default;
 
-bool SimulationEcsimBase::has_global_field_outputs() const {
-    if (!system_config.contains("diagnostics") || !system_config["diagnostics"].is_object()) {
-        return false;
-    }
-    const nlohmann::json& diag = system_config["diagnostics"];
-    if (!diag.contains("outputs") || !diag["outputs"].is_array()) {
-        return false;
-    }
-    for (const nlohmann::json& cfg : diag["outputs"]) {
-        if (!cfg.is_object() || !cfg.contains("type") || !cfg["type"].is_string()) {
-            continue;
-        }
-        const std::string type = cfg["type"].get<std::string>();
-        if (type == "fields_2d" || type == "fields_3d" || type == "full3d_all" || type == "probes" ||
-            type == "recovery") {
-            return true;
-        }
-    }
-    return false;
-}
-
 void SimulationEcsimBase::make_diagnostic(const int timestep) {
     RECORD_TIMER;
 
@@ -263,8 +235,8 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
         timer::commonTimer timerPrepare("zero-step diagnostic");
         fieldEp.setZero();
 
-        for (Species::value_type& kv : species) {
-            kv.second->currentOnGrid.setZero();
+        for (ParticlesArray* sp : ordered_species) {
+            sp->currentOnGrid.setZero();
         }
     }
 
@@ -277,6 +249,8 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     if (Mpi::num_procs() > 1) {
         for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
             if (out->needs_global_fields(timestep)) {
+                assert(out->uses_global_fields() &&
+                       "output returned needs_global_fields=true without uses_global_fields=true");
                 need_global_fields = true;
             }
             if (out->needs_global_currents(timestep)) {
@@ -290,24 +264,35 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
             field_system.gather_field(fieldEn, diag_fieldEn_);
             field_system.gather_field(fieldBn, diag_fieldBn_);
         } else {
-            field_system.halo().gather_all_global(fieldEn.data().data(), 3);
-            field_system.halo().gather_all_global(fieldBn.data().data(), 3);
+            field_system.halo().gather_all_global(fieldEn.data().data(), fieldEn.origin(), fieldEn.alloc_size(), 3);
+            field_system.halo().gather_all_global(fieldBn.data().data(), fieldBn.origin(), fieldBn.alloc_size(), 3);
         }
     }
 
     // Temporarily swap local per-species currentOnGrid with gathered global buffers
-    // ONLY on timesteps where a current slice/3D dump is actually written.
-    std::unordered_map<std::string, Field3d> saved_local_currents;
+    // ONLY on timesteps where a current slice/3D dump is actually written; RAII guard
+    // guarantees restoration even if write_diagnostics throws.
+    struct CurrentRestoreGuard {
+        std::vector<std::pair<ParticlesArray*, Field3d>> saved;
+
+        ~CurrentRestoreGuard() {
+            for (auto& [sp, local] : saved) {
+                sp->currentOnGrid = std::move(local);
+            }
+        }
+    } current_guard;
+
     if (need_global_currents) {
-        for (Species::value_type& kv : species) {
-            ParticlesArray& sp = *kv.second;
+        for (ParticlesArray* sp_ptr : ordered_species) {
+            ParticlesArray& sp = *sp_ptr;
             if (sp.currentOnGrid.is_local()) {
                 Field3d global_j;
                 field_system.gather_field(sp.currentOnGrid, global_j);
-                saved_local_currents.emplace(kv.first, std::move(sp.currentOnGrid));
+                current_guard.saved.emplace_back(&sp, std::move(sp.currentOnGrid));
                 sp.currentOnGrid = std::move(global_j);
             } else {
-                field_system.halo().gather_all_global(sp.currentOnGrid.data().data(), 3);
+                field_system.halo().gather_all_global(sp.currentOnGrid.data().data(), sp.currentOnGrid.origin(),
+                                                      sp.currentOnGrid.alloc_size(), 3);
             }
         }
     }
@@ -320,10 +305,6 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     write_diagnostics(timestep, *diagnostic_ptr_,
                       {domain, species, out_En, out_Bn, out_E_ext, out_BInit, bc_handler, diagnostic_density_shape()},
                       outputs_);
-
-    for (std::pair<const std::string, Field3d>& saved : saved_local_currents) {
-        species.at(saved.first)->currentOnGrid = std::move(saved.second);
-    }
 }
 
 void SimulationEcsimBase::initialize_diagnostic_outputs() {
@@ -331,19 +312,29 @@ void SimulationEcsimBase::initialize_diagnostic_outputs() {
     if (!diagnostic_ptr_) {
         nlohmann::json diagnostic_config =
             system_config.contains("diagnostics") ? system_config["diagnostics"] : nlohmann::json::object();
-        diag_uses_global_buffers_ = field_system.halo().use_local_storage() && has_global_field_outputs();
+        const bool use_local = field_system.halo().use_local_storage();
+        // Outputs store only const Field3d& references during construction, so we can
+        // bind diag_field* up front and allocate them lazily iff any output reports uses_global_fields().
+        const Field3d& out_En = use_local ? diag_fieldEn_ : fieldEn;
+        const Field3d& out_Bn = use_local ? diag_fieldBn_ : fieldBn;
+        const Field3d& out_E_ext = use_local ? diag_fieldE_external_ : fieldE_external;
+        const Field3d& out_BInit = use_local ? diag_fieldBInit_ : fieldBInit;
+        outputs_ = OutputFactory::create(diagnostic_config, domain, species, system_config, out_En, out_Bn, out_E_ext,
+                                         out_BInit);
+        bool any_global = false;
+        for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
+            if (out->uses_global_fields()) {
+                any_global = true;
+                break;
+            }
+        }
+        diag_uses_global_buffers_ = use_local && any_global;
         if (diag_uses_global_buffers_) {
             diag_fieldEn_.resize(domain.size(), 3);
             diag_fieldBn_.resize(domain.size(), 3);
             field_system.gather_field(fieldE_external, diag_fieldE_external_);
             field_system.gather_field(fieldBInit, diag_fieldBInit_);
         }
-        const Field3d& out_En = diag_uses_global_buffers_ ? diag_fieldEn_ : fieldEn;
-        const Field3d& out_Bn = diag_uses_global_buffers_ ? diag_fieldBn_ : fieldBn;
-        const Field3d& out_E_ext = diag_uses_global_buffers_ ? diag_fieldE_external_ : fieldE_external;
-        const Field3d& out_BInit = diag_uses_global_buffers_ ? diag_fieldBInit_ : fieldBInit;
-        outputs_ = OutputFactory::create(diagnostic_config, domain, species, system_config, out_En, out_Bn, out_E_ext,
-                                         out_BInit);
         diagnostic_ptr_ = std::make_unique<Diagnostics>(species);
     }
 }

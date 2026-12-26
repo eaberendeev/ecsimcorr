@@ -41,7 +41,7 @@ void write_field_to_file(const std::filesystem::path& dataName, const Field3d& f
     file_bin.write((char*) &size_y, sizeof(size_y));
     file_bin.write((char*) &size_z, sizeof(size_z));
 
-    const int64_t bytes = field.capacity() * sizeof(double);
+    const int64_t bytes = field.size() * sizeof(double);
     file_bin.write(reinterpret_cast<const char*>(field.data().data()), bytes);
     timer.flat.m = 3 * sizeof(int) + bytes;
     close_output(file_bin, dataName);

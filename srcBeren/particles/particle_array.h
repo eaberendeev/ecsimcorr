@@ -20,7 +20,7 @@ class ParticlesArray {
     const SpeciesParameters parameters_;
     // One shared simulation domain; its address and grid layout outlive this species.
     const Domain& domain_;
-    Array3DMpi<ParticleBin> cells_;
+    CellArray<ParticleBin> cells_;
     std::vector<Particle> pending_;
 
     struct LocalMigrant {
@@ -90,11 +90,11 @@ class ParticlesArray {
         return parameters_.particles_per_cell;
     }
 
-    Array3DMpi<ParticleBin>& cells() {
+    CellArray<ParticleBin>& cells() {
         return cells_;
     }
 
-    const Array3DMpi<ParticleBin>& cells() const {
+    const CellArray<ParticleBin>& cells() const {
         return cells_;
     }
 
@@ -132,8 +132,8 @@ class ParticlesArray {
         return cells_(i, j, k);
     }
 
-    int size() const {
-        return cells_.capacity();
+    int64_t size() const {
+        return cells_.size();
     }
 
     ParticleMoments diagnostic_moments() const;
@@ -157,7 +157,7 @@ class ParticlesArray {
         for (int cell = 0; cell < cells_.local_size(); ++cell) {
             count += std::ssize(cells_.data()[cell]);
         }
-        Mpi::allreduce_sum(count);
+        Mpi::allreduce(count, Mpi::Op::Sum);
         return count;
     }
 
@@ -166,7 +166,7 @@ class ParticlesArray {
     }
 
     int omp_granularity(const int nthr = omp_get_max_threads()) const {
-        return std::min(512, std::max(cells_.local_size() / std::max(1, nthr), 1));
+        return std::min(512, std::max(static_cast<int>(cells_.local_size()) / std::max(1, nthr), 1));
     }
 };
 

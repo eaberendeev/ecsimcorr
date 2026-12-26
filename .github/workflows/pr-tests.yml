@@ -27,6 +27,26 @@ jobs:
       - name: Build and run tests
         run: cmake --build build --parallel 2 --target run_tests
 
+  mpi-tests:
+    name: MPI multi-rank consistency tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install MPICH
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpich libmpich-dev
+
+      - name: Configure CMake with MPI and timers
+        run: cmake -S srcBeren -B build-mpi -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DUSE_MPI=ON -DUSE_TIMERS=ON
+
+      - name: Build beren3d and run MPI consistency tests
+        run: |
+          cmake --build build-mpi --parallel 2 --target beren3d
+          ctest --test-dir build-mpi --output-on-failure -V -R "^mpi_consistency$"
+
   cpu-benchmarks:
     name: CPU performance comparison
     runs-on: ubuntu-24.04
@@ -69,7 +89,7 @@ jobs:
 
   pr-report:
     name: Post PR check results
-    needs: [cpu-tests, cpu-benchmarks]
+    needs: [cpu-tests, mpi-tests, cpu-benchmarks]
     # Fork and Dependabot runs report through the Checks tab.
     if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
@@ -80,6 +100,7 @@ jobs:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TEST_RESULT: ${{ needs.cpu-tests.result }}
+          MPI_TEST_RESULT: ${{ needs.mpi-tests.result }}
           BENCHMARK_RESULT: ${{ needs.cpu-benchmarks.result }}
           BENCHMARK_REPORT: ${{ needs.cpu-benchmarks.outputs.report }}
         with:
@@ -107,6 +128,7 @@ jobs:
               '## PR checks',
               '',
               `- CPU unit and regression tests · ${status[process.env.TEST_RESULT]}`,
+              `- MPI multi-rank consistency tests · ${status[process.env.MPI_TEST_RESULT]}`,
               `- CPU performance comparison · ${status[process.env.BENCHMARK_RESULT]}`,
               '',
               `[Workflow run and logs](${runUrl}) · \`${eventPR.head.sha.slice(0, 7)}\``,

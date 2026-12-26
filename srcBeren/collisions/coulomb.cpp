@@ -16,9 +16,9 @@
 #include "core/vector3.h"
 #include "runtime/env_options.h"
 #include "runtime/logger.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "runtime/random.h"
-#include "utils/mpi_comm.h"
 #include "utils/sgs.h"
 
 static inline double get_reduced_mass(double m1, double m2) {
@@ -93,15 +93,16 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
     double tMax = times.back();
     const double tMedian = (nthreads % 2) ? times[nthreads / 2] : 0.5 * (times[nthreads / 2 - 1] + times[nthreads / 2]);
 
-    Mpi::allreduce_sum(total.pairs);
-    Mpi::allreduce_sum(total.variance_ge1);
-    Mpi::allreduce_sum(total.modu_small);
-    Mpi::allreduce_sum(total.sum_var);
-    Mpi::allreduce_max(total.max_var);
-    Mpi::allreduce_max(total.max_pairs_per_cell);
-    Mpi::allreduce_sum(total.cells_skipped);
-    Mpi::allreduce_min(tMin);
-    Mpi::allreduce_max(tMax);
+    // Note: COLLISION_STATS env var must be identical across all MPI ranks.
+    Mpi::allreduce(total.pairs, Mpi::Op::Sum);
+    Mpi::allreduce(total.variance_ge1, Mpi::Op::Sum);
+    Mpi::allreduce(total.modu_small, Mpi::Op::Sum);
+    Mpi::allreduce(total.sum_var, Mpi::Op::Sum);
+    Mpi::allreduce(total.max_var, Mpi::Op::Max);
+    Mpi::allreduce(total.max_pairs_per_cell, Mpi::Op::Max);
+    Mpi::allreduce(total.cells_skipped, Mpi::Op::Sum);
+    Mpi::allreduce(tMin, Mpi::Op::Min);
+    Mpi::allreduce(tMax, Mpi::Op::Max);
 
     std::ostringstream os;
     os << std::scientific << std::setprecision(3);

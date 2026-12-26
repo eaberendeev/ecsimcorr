@@ -16,8 +16,8 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
 
     field_system.sum_padded(fieldB, fieldBInit, fieldBFull);
 
-    for (Species::value_type& kv : species) {
-        ParticlesArray& sp = *kv.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         //  +++ x_{n-1/2} -> x_{n+1/2}
         sp.move(dt);
 
@@ -66,12 +66,12 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
 
     // calculate fieldEn = 2*fieldEp - fieldE on padded box (both Ep and E have synced halos).
     if (fieldEn.is_local()) {
-        const int n = fieldEn.capacity();
+        const int64_t n = fieldEn.size();
         const double* __restrict__ ep = fieldEp.data().data();
         const double* __restrict__ e0 = fieldE.data().data();
         double* __restrict__ en = fieldEn.data().data();
 #pragma omp parallel for simd schedule(static) if (n >= 16384)
-        for (int i = 0; i < n; ++i) {
+        for (int64_t i = 0; i < n; ++i) {
             en[i] = 2.0 * ep[i] - e0[i];
         }
     } else {
@@ -100,15 +100,15 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
     // Secondaries did not contribute to this step's current/response.
     // Make them visible to endpoint diagnostics and the next step.
     bc_handler.flush_species(species);
-    for (Species::value_type& kv : species) {
-        kv.second->exchange_pending();
-        kv.second->reduce_step_state();
+    for (ParticlesArray* sp : ordered_species) {
+        sp->exchange_pending();
+        sp->reduce_step_state();
     }
 }
 
 void SimulationEcsim::prepare_diagnostic_currents() {
-    for (Species::value_type& kv : species) {
-        ParticlesArray& sp = *kv.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         sp.currentOnGrid.setZero();
         coupling::deposit_point_current(sp, sp.currentOnGrid);
         field_system.exchange_add_current(sp.currentOnGrid);
@@ -123,7 +123,7 @@ void SimulationEcsim::diagnostic_values(Diagnostics& diagnostic) const {
     Field3d response;
     field_system.allocate_field(response, 3);
     response.setZero();
-    field_system.prolong_local(field_system.apply_response_local(e_sum), response);
+    field_system.prolong_owned(field_system.apply_response_local(e_sum), response);
     measure_ecsim_energy(diagnostic, species, energy_fields(), response, bc_handler.active_range(domain.grid), dt_,
                          dampingEnergy_, filtered_current_power_);
 }

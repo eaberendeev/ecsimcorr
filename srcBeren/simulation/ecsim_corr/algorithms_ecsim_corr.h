@@ -231,7 +231,11 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
     const double inv_hx = 1.0 / h.x();
     const double inv_hy = 1.0 / h.y();
     const double inv_hz = 1.0 / h.z();
-    const bool exact_inv = (h.x() * inv_hx == 1.0) && (h.y() * inv_hy == 1.0) && (h.z() * inv_hz == 1.0);
+    const auto is_pow2 = [](double v) noexcept {
+        int exp = 0;
+        return v > 0.0 && std::frexp(v, &exp) == 0.5;
+    };
+    const bool exact_inv = is_pow2(h.x()) && is_pow2(h.y()) && is_pow2(h.z());
 
     const double qx = charge * h.x() / (6 * half_dt) * mpw;
     const double qy = charge * h.y() / (6 * half_dt) * mpw;
@@ -453,8 +457,8 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     const Domain& domain = sp.get_domain();
     require_gather_grid(fieldE, domain.grid);
     require_gather_grid(fieldB, domain.grid);
-    const Array3DMpi<ParticleBin>& particlesData = sp.cells();
-    const CellTiles tiles(particlesData.size(), domain.num_cells(), 3, omp_get_max_threads());
+    const CellArray<ParticleBin>& particlesData = sp.cells();
+    const CellTiles tiles(particlesData.sizes(), domain.num_cells(), 3, omp_get_max_threads());
 
     auto deposit_cell = [&](const Vector3I& cell) {
         if (!particlesData.contains(cell.x(), cell.y(), cell.z())) {

@@ -5,8 +5,8 @@
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "io/field_io.h"
 #include "io/recovery.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 #include "utils/util.h"
 
 // ============================================================

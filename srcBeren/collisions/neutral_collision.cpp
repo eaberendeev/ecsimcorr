@@ -48,7 +48,7 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
     const int nthr = omp_get_max_threads();
     std::vector<std::vector<Particle>> spawned_electrons(nthr);
     std::vector<std::vector<Particle>> spawned_ions(nthr);
-    const Array3DMpi<ParticleBin>& charged_cells = charged->cells();
+    const CellArray<ParticleBin>& charged_cells = charged->cells();
     const int local_cells = charged_cells.local_size();
 
 #pragma omp parallel num_threads(nthr)

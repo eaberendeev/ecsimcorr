@@ -439,7 +439,11 @@ void accumulate_bin_response(const ParticleBin& bin, const Domain& domain, const
     const double inv_hx = 1.0 / h.x();
     const double inv_hy = 1.0 / h.y();
     const double inv_hz = 1.0 / h.z();
-    const bool exact_inv = (h.x() * inv_hx == 1.0) && (h.y() * inv_hy == 1.0) && (h.z() * inv_hz == 1.0);
+    const auto is_pow2 = [](double v) noexcept {
+        int exp = 0;
+        return v > 0.0 && std::frexp(v, &exp) == 0.5;
+    };
+    const bool exact_inv = is_pow2(h.x()) && is_pow2(h.y()) && is_pow2(h.z());
 
     const double* __restrict__ px = bin.x();
     const double* __restrict__ py = bin.y();

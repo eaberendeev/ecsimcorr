@@ -9,7 +9,7 @@
 
 // For understand algorithm. Slow version
 template <ShapeFunction ShapeFn, int ShapeSize>
-inline void move_and_calc_current_impl_original(Array3DMpi<ParticleBin>& particlesData, const Domain& domain,
+inline void move_and_calc_current_impl_original(CellArray<ParticleBin>& particlesData, const Domain& domain,
                                                 double charge, double mpw, const double dt, Field3d& fieldJ,
                                                 const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -20,7 +20,7 @@ inline void move_and_calc_current_impl_original(Array3DMpi<ParticleBin>& particl
     const double conz = domain.cell_size().z() / (6 * dt) * mpw;
 
 #pragma omp parallel for schedule(dynamic, 64)
-    for (auto pk = 0; pk < particlesData.capacity(); ++pk) {
+    for (auto pk = 0; pk < particlesData.size(); ++pk) {
         double arg;
         alignas(64) double sx[SMAX], sy[SMAX], sz[SMAX];
         alignas(64) double sx_n[SMAX], sy_n[SMAX], sz_n[SMAX];
@@ -134,7 +134,7 @@ inline void move_and_calc_current_impl_original(Array3DMpi<ParticleBin>& particl
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current_original(Array3DMpi<ParticleBin>& particlesData, const Domain& domain, double charge,
+inline void move_and_calc_current_original(CellArray<ParticleBin>& particlesData, const Domain& domain, double charge,
                                            double mpw, const double dt, Field3d& fieldJ,
                                            const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;

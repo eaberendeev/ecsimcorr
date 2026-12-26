@@ -263,7 +263,7 @@ static Dict assemble_response_directly_from_particles(const ParticlesArray& sp, 
 
     // Iterate particlesData the same way fill_matrixL_impl_linear2 does
     // Each particle contributes at its own coordinate within the cell.
-    for (int pk = 0; pk < sp.cells().capacity(); ++pk) {
+    for (int64_t pk = 0; pk < sp.cells().size(); ++pk) {
         const ParticleBin& cell = sp(pk);
         if (cell.empty()) {
             continue;
@@ -566,7 +566,7 @@ static void run_particle_configuration(const std::string& scenario, void (*popul
         // move particles a little, regroup and re-assemble
         // into the SAME Operator/buffers to catch stale state.
         std::mt19937 gen(20260707);
-        for (int i = 0; i < sp.cells().capacity(); ++i) {
+        for (int64_t i = 0; i < sp.cells().size(); ++i) {
             ParticleBin& bin = sp(i);
             for (int p = 0; p < static_cast<int>(bin.size()); ++p) {
                 Vector3R c = bin.coord(p) + randomDisplacement(gen);

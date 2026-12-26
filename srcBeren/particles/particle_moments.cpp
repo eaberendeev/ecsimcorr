@@ -4,8 +4,8 @@
 #include <vector>
 
 #include "particle_array.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 
 ParticleMoments ParticlesArray::diagnostic_moments() const {
     RECORD_TIMER;
@@ -59,8 +59,8 @@ ParticleMoments ParticlesArray::diagnostic_moments() const {
     }
 
     Vector3R res(ex, ey, ez);
-    Mpi::allreduce_sum(&res.x(), 3);
-    Mpi::allreduce_sum(count);
+    Mpi::allreduce(&res.x(), 3, Mpi::Op::Sum);
+    Mpi::allreduce(count, Mpi::Op::Sum);
 
     return {res, count};
 }
@@ -86,7 +86,7 @@ double ParticlesArray::get_kinetic_energy() const {
         sum_v2 += local;
     }
     double energy = 0.5 * mpw() * mass() * sum_v2;
-    Mpi::allreduce_sum(energy);
+    Mpi::allreduce(energy, Mpi::Op::Sum);
     return energy;
 }
 
@@ -109,7 +109,7 @@ double ParticlesArray::get_kinetic_energy(int dim) const {
         sum_v2 += local;
     }
     double energy = 0.5 * mpw() * mass() * sum_v2;
-    Mpi::allreduce_sum(energy);
+    Mpi::allreduce(energy, Mpi::Op::Sum);
     return energy;
 }
 
@@ -139,7 +139,7 @@ Vector3R ParticlesArray::get_kinetic_energy_component() const {
     }
     const double factor = 0.5 * mpw() * mass();
     double values[3] = {factor * enx, factor * eny, factor * enz};
-    Mpi::allreduce_sum(values, 3);
+    Mpi::allreduce(values, 3, Mpi::Op::Sum);
     return Vector3R(values[0], values[1], values[2]);
 }
 
@@ -163,7 +163,7 @@ double ParticlesArray::get_kinetic_energy(int dim1, int dim2) const {
         sum_v2 += local;
     }
     double energy = 0.5 * mpw() * mass() * sum_v2;
-    Mpi::allreduce_sum(energy);
+    Mpi::allreduce(energy, Mpi::Op::Sum);
     return energy;
 }
 
@@ -191,8 +191,8 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
             }
         }
     }
-    Mpi::allreduce_min(min_energy);
-    Mpi::allreduce_max(max_energy);
+    Mpi::allreduce(min_energy, Mpi::Op::Min);
+    Mpi::allreduce(max_energy, Mpi::Op::Max);
 
     if (min_energy == max_energy) {
         min_energy -= 0.1;
@@ -225,6 +225,6 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
             }
         }
     }
-    Mpi::allreduce_sum(counts.data(), num_bins);
+    Mpi::allreduce(counts.data(), num_bins, Mpi::Op::Sum);
     return EnergySpectrum(counts, min_energy, max_energy);
 }

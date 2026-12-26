@@ -11,7 +11,7 @@ void deposit_point_current(const ParticlesArray& particles, Field3d& fieldJ) {
     const double mpw = particles.mpw();
     const Domain& domain = particles.get_domain();
 
-    const Array3DMpi<ParticleBin>& cells = particles.cells();
+    const CellArray<ParticleBin>& cells = particles.cells();
 #pragma omp parallel for schedule(dynamic, particles.omp_granularity())
     for (int lc = 0; lc < cells.local_size(); ++lc) {
         const ParticleBin& bin = cells.data()[lc];

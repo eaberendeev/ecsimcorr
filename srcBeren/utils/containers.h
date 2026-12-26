@@ -2,6 +2,7 @@
 #define CONTAINERS_H_
 #include <assert.h>
 #include <math.h>
+#include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -19,8 +20,8 @@
 #include "core/indexing.h"
 #include "core/vector3.h"
 #include "include/types.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 #include "vector2.h"
 
 // #define NDEBUG 0
@@ -137,12 +138,12 @@ class Array3D {
         return data_;
     }
 
-    Vector3I size() const {
+    Vector3I sizes() const {
         return size_;
     }
 
-    int capacity() const {
-        return size_.prod();
+    int64_t size() const {
+        return static_cast<int64_t>(size_.prod());
     }
 
    private:
@@ -158,27 +159,27 @@ class Array3D {
 };
 
 template <typename T>
-class Array3DMpi {
+class CellArray {
    public:
-    Array3DMpi() = default;
+    CellArray() = default;
 
-    Array3DMpi(int n1, int n2, int n3) {
+    CellArray(int n1, int n2, int n3) {
         resize(n1, n2, n3);
     }
 
-    explicit Array3DMpi(const Vector3I& nn) {
+    explicit CellArray(const Vector3I& nn) {
         resize(nn);
     }
 
-    Array3DMpi(const Array3DMpi&) = default;
+    CellArray(const CellArray&) = default;
 
-    Array3DMpi(Array3DMpi&& other) noexcept : decomp_(other.decomp_), data_(std::move(other.data_)) {
+    CellArray(CellArray&& other) noexcept : decomp_(other.decomp_), data_(std::move(other.data_)) {
         other.decomp_ = Mpi::DomainDecomp{};
     }
 
-    Array3DMpi& operator=(const Array3DMpi&) = default;
+    CellArray& operator=(const CellArray&) = default;
 
-    Array3DMpi& operator=(Array3DMpi&& other) noexcept {
+    CellArray& operator=(CellArray&& other) noexcept {
         if (this == &other) {
             return *this;
         }
@@ -282,16 +283,16 @@ class Array3DMpi {
         return data_;
     }
 
-    Vector3I size() const {
+    Vector3I sizes() const {
         return decomp_.global_size;
     }
 
-    int capacity() const {
-        return decomp_.global_size.prod();
+    int64_t size() const {
+        return static_cast<int64_t>(decomp_.global_size.prod());
     }
 
-    int local_size() const {
-        return decomp_.local_extent().prod();
+    int64_t local_size() const {
+        return static_cast<int64_t>(decomp_.local_extent().prod());
     }
 
     Vector3I local_begin() const {
@@ -399,12 +400,12 @@ class Array2D {
         return data_;
     }
 
-    int2 size() const {
+    int2 sizes() const {
         return size_;
     }
 
-    int capacity() const {
-        return size_.total_size();
+    int64_t size() const {
+        return static_cast<int64_t>(size_.total_size());
     }
 
    private:
@@ -647,16 +648,12 @@ class Field3dBase {
         return origin_ != Vector3I(0, 0, 0) || alloc_size_ != size_;
     }
 
-    int capacity() const {
-        return nd_ * alloc_size_.prod();
+    int64_t rows() const {
+        return static_cast<int64_t>(nd_) * alloc_size_.prod();
     }
 
-    int rows() const {
-        return nd_ * alloc_size_.prod();
-    }
-
-    size_t size() const {
-        return static_cast<size_t>(nd_) * alloc_size_.prod();
+    int64_t size() const {
+        return static_cast<int64_t>(nd_) * alloc_size_.prod();
     }
 
     Eigen::VectorX<T>& data() {
@@ -675,7 +672,7 @@ class Field3dBase {
 
     Field3dBase& operator+=(const Field3dBase& other) {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity()) {
+        if (size() != other.size()) {
             fatalDimensionMismatch("operator+=");
         }
         blas::axpby(T{1}, other.data_, T{1}, data_);
@@ -684,7 +681,7 @@ class Field3dBase {
 
     Field3dBase& operator-=(const Field3dBase& other) {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity()) {
+        if (size() != other.size()) {
             fatalDimensionMismatch("operator-=");
         }
         blas::axpby(T{-1}, other.data_, T{1}, data_);
@@ -693,7 +690,7 @@ class Field3dBase {
 
     double dot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity()) {
+        if (size() != other.size()) {
             fatalDimensionMismatch("dot");
         }
         return blas::dot(data_, other.data_);
@@ -701,7 +698,7 @@ class Field3dBase {
 
     double normalizedDot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (capacity() != other.capacity()) {
+        if (size() != other.size()) {
             fatalDimensionMismatch("dot");
         }
         return blas::normalizedDot(data_, other.data_);
@@ -744,7 +741,7 @@ class Field3dBase {
         RECORD_TIMER;
         int rows = A.rows();
         // A rectangular operator, like a restriction, gives a flat result.
-        Field3dBase res = rows == field.capacity() ? Field3dBase(field.sizes(), field.nd()) : Field3dBase(rows);
+        Field3dBase res = rows == field.size() ? Field3dBase(field.sizes(), field.nd()) : Field3dBase(rows);
 #pragma omp parallel for schedule(dynamic, 16 * 1024)
         for (int row = 0; row < rows; ++row) {
             double res_row = 0.0;
@@ -879,12 +876,6 @@ void copy(const Field3dBase<T1>& x, Field3dBase<T2>& y) {
     blas::copy(x.data(), y.data());
 }
 
-// y = alpha * x + beta * y
-// template <typename T, typename inner_t = double>
-// void axpby(T alpha, const Field3dBase<T>& x, T beta, Field3dBase<T>& y) {
-//     axpby<T, inner_t>(alpha, x.data(), beta, y.data());
-// }
-
 }   // namespace blas
 
 using Field3d = Field3dBase<double>;
@@ -902,8 +893,12 @@ inline IndexRange owned_subbox(const Vector3I& global_size, const IndexRange& ra
     return out;
 }
 
+// Collective inner product over owned nodes inside `range` (must be identical
+// across ranks and called outside any OpenMP parallel region; `range` should
+// exclude periodic ghost copies, e.g. bc_handler.active_range(domain.grid)).
 static inline double dot_product_sum(const Field3d& f, const Field3d& g, const IndexRange& range) {
     RECORD_TIMER_PARAMS(range.size() * sizeof(double));
+    assert(!omp_in_parallel() && "dot_product_sum is an MPI collective");
 
     const IndexRange sub = owned_subbox(f.sizes(), range);
     const Vector3I b = sub.start;
@@ -931,7 +926,7 @@ static inline double dot_product_sum(const Field3d& f, const Field3d& g, const I
             }
         }
     }
-    Mpi::allreduce_sum(res);
+    Mpi::allreduce(res, Mpi::Op::Sum);
     return res;
 }
 
@@ -941,7 +936,7 @@ inline void allreduce_fields(Field3d& fields) {
     if (fields.size() == 0) {
         return;
     }
-    Mpi::allreduce_sum(fields.data().data(), static_cast<int>(fields.size()));
+    Mpi::allreduce(fields.data().data(), static_cast<int>(fields.size()), Mpi::Op::Sum);
 }
 
 #endif

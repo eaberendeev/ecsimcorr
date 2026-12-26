@@ -265,7 +265,7 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
 
 void mark_occupied_cells(const ParticlesArray& species, Array3D<int8_t>& occupied) {
     RECORD_TIMER;
-    assert(occupied.size() == species.cells().size() && "one flag per storage cell");
+    assert(occupied.sizes() == species.cells().sizes() && "one flag per storage cell");
 #pragma omp parallel for schedule(static)
     for (int cell = 0; cell < species.size(); ++cell) {
         if (species.contains(cell) && !species(cell).empty()) {
@@ -273,7 +273,7 @@ void mark_occupied_cells(const ParticlesArray& species, Array3D<int8_t>& occupie
         }
     }
 
-    Mpi::allreduce_max(occupied.data().data(), static_cast<int>(std::ssize(occupied.data())));
+    Mpi::allreduce(occupied.data().data(), static_cast<int>(std::ssize(occupied.data())), Mpi::Op::Max);
 }
 
 namespace {
@@ -486,7 +486,7 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
         return;
     }
 
-    const Vector3I cells = charged.front()->cells().size();
+    const Vector3I cells = charged.front()->cells().sizes();
     const Vector3I local_begin = charged.front()->cells().local_begin();
     const Vector3I local_end = local_begin + charged.front()->cells().local_extent();
     for ([[maybe_unused]] const ParticlesArray* sp : charged) {

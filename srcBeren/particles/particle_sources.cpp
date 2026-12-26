@@ -6,8 +6,8 @@
 #include <iterator>
 
 #include "particles/particle_array.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 #include "utils/util.h"
 
 InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDistribution& dist, LehmerEngine& rng_space,
@@ -108,7 +108,7 @@ double distribute_initial_particles(ParticlesArray& species,
             add_particles_from_distribution(species, *dist, randGenSpace, randGenPulse, domain, 0.0, true).energy;
     }
 
-    Mpi::allreduce_sum(total_energy);
+    Mpi::allreduce(total_energy, Mpi::Op::Sum);
     return total_energy;
 }
 

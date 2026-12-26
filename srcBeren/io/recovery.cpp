@@ -17,8 +17,8 @@
 #include <vector>
 
 #include "io/field_io.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 
 namespace {
 const std::filesystem::path source = "../Recovery";
@@ -37,8 +37,8 @@ std::string particle_header(const std::string& name) {
 
 void write_local_particles_to_stream(const ParticlesArray& particles, std::ofstream& file) {
     std::vector<Particle> buffer;
-    const Array3DMpi<ParticleBin>& cells = particles.cells();
-    for (int lc = 0; lc < cells.local_size(); ++lc) {
+    const CellArray<ParticleBin>& cells = particles.cells();
+    for (int64_t lc = 0; lc < cells.local_size(); ++lc) {
         const ParticleBin& bucket = cells.data()[lc];
         if (!bucket.empty()) {
             buffer.resize(bucket.size());
@@ -59,8 +59,21 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
     const int64_t count = particles.get_total_num_of_particles();
     const std::string header = particle_header(particles.name());
 
+    // Open on rank 0 first and broadcast status so peers never hang in Mpi::send
+    // if rank 0 cannot create the checkpoint file.
+    std::ofstream file;
+    int open_ok = 1;
+    if (rank == 0) {
+        file.open(filename, std::ios::binary);
+        open_ok = file ? 1 : 0;
+    }
+    Mpi::bcast(open_ok, 0);
+    if (open_ok == 0) {
+        throw std::runtime_error("Cannot open " + filename.string());
+    }
+
     if (rank != 0) {
-        const Array3DMpi<ParticleBin>& cells = particles.cells();
+        const CellArray<ParticleBin>& cells = particles.cells();
         std::vector<Particle> chunk;
         chunk.reserve(static_cast<size_t>(mpi_particle_chunk));
         auto flush_chunk = [&]() {
@@ -68,11 +81,11 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
                 return;
             }
             const int n = static_cast<int>(chunk.size());
-            Mpi::send_raw(&n, 1, 0, 610);
-            Mpi::send_bytes(chunk.data(), static_cast<int>(chunk.size() * sizeof(Particle)), 0, 611);
+            Mpi::send(&n, 1, 0, Mpi::Tag::RecoveryChunkSize);
+            Mpi::send(chunk.data(), n, 0, Mpi::Tag::RecoveryChunkData);
             chunk.clear();
         };
-        for (int lc = 0; lc < cells.local_size(); ++lc) {
+        for (int64_t lc = 0; lc < cells.local_size(); ++lc) {
             const ParticleBin& bucket = cells.data()[lc];
             for (size_t i = 0; i < bucket.size(); ++i) {
                 chunk.push_back(bucket.get(static_cast<int>(i)));
@@ -83,34 +96,50 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
         }
         flush_chunk();
         const int done = 0;
-        Mpi::send_raw(&done, 1, 0, 610);
-        return 0;
-    }
+        Mpi::send(&done, 1, 0, Mpi::Tag::RecoveryChunkSize);
 
-    std::ofstream file(filename, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Cannot open " + filename.string());
+        int write_ok = 1;
+        Mpi::bcast(write_ok, 0);
+        if (write_ok == 0) {
+            throw std::runtime_error("Failed writing recovery particles on rank 0: " + filename.string());
+        }
+        return 0;
     }
 
     file << header;
     file.write(reinterpret_cast<const char*>(&count), sizeof(count));
     write_local_particles_to_stream(particles, file);
 
+    // Always drain all peer chunks even if writing fails so peers cannot deadlock.
     std::vector<Particle> recv_chunk;
     for (int r = 1; r < nprocs; ++r) {
         while (true) {
             int n = 0;
-            Mpi::recv_raw(&n, 1, r, 610);
+            Mpi::recv(&n, 1, r, Mpi::Tag::RecoveryChunkSize);
             if (n <= 0) {
                 break;
             }
             recv_chunk.resize(static_cast<size_t>(n));
-            Mpi::recv_bytes(recv_chunk.data(), static_cast<int>(recv_chunk.size() * sizeof(Particle)), r, 611);
-            file.write(reinterpret_cast<const char*>(recv_chunk.data()),
-                       static_cast<std::streamsize>(recv_chunk.size() * sizeof(Particle)));
+            Mpi::recv(recv_chunk.data(), n, r, Mpi::Tag::RecoveryChunkData);
+            if (file) {
+                file.write(reinterpret_cast<const char*>(recv_chunk.data()),
+                           static_cast<std::streamsize>(recv_chunk.size() * sizeof(Particle)));
+            }
         }
     }
-    close_output(file, filename);
+
+    int write_ok = 1;
+    std::string write_error;
+    try {
+        close_output(file, filename);
+    } catch (const std::exception& e) {
+        write_ok = 0;
+        write_error = e.what();
+    }
+    Mpi::bcast(write_ok, 0);
+    if (write_ok == 0) {
+        throw std::runtime_error(write_error.empty() ? ("Cannot write " + filename.string()) : write_error);
+    }
 
     const int64_t bytes =
         static_cast<int64_t>(header.size() + sizeof(count)) + count * static_cast<int64_t>(sizeof(Particle));
@@ -259,10 +288,21 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
         names.insert(entry.first);
     }
 
+    int prep_ok = 1;
+    std::string root_error;
     if (is_root) {
-        std::filesystem::remove_all(staging);
-        std::filesystem::create_directories(staging / "Fields");
-        std::filesystem::create_directories(staging / "Particles");
+        try {
+            std::filesystem::remove_all(staging);
+            std::filesystem::create_directories(staging / "Fields");
+            std::filesystem::create_directories(staging / "Particles");
+        } catch (const std::exception& e) {
+            prep_ok = 0;
+            root_error = e.what();
+        }
+    }
+    Mpi::bcast(prep_ok, 0);
+    if (prep_ok == 0) {
+        throw std::runtime_error(root_error.empty() ? "Failed to prepare recovery staging directory" : root_error);
     }
 
     try {
@@ -271,15 +311,26 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
             bytes += write_particles(particles, staging / "Particles" / (particles.name() + ".backup"));
         }
 
+        int tail_ok = 1;
         if (is_root) {
-            write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
-            write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
+            try {
+                write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
+                write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
 
-            nlohmann::json checkpoint = {{"step", timestep}, {"species", names}, {"particle_format", particle_format}};
-            if (pending_dt) {
-                checkpoint["pending_dt"] = *pending_dt;
+                nlohmann::json checkpoint = {
+                    {"step", timestep}, {"species", names}, {"particle_format", particle_format}};
+                if (pending_dt) {
+                    checkpoint["pending_dt"] = *pending_dt;
+                }
+                bytes += write_manifest(staging / manifest, checkpoint);
+            } catch (const std::exception& e) {
+                tail_ok = 0;
+                root_error = e.what();
             }
-            bytes += write_manifest(staging / manifest, checkpoint);
+        }
+        Mpi::bcast(tail_ok, 0);
+        if (tail_ok == 0) {
+            throw std::runtime_error(root_error.empty() ? "Failed to write recovery fields/manifest" : root_error);
         }
     } catch (...) {
         if (is_root) {
@@ -289,16 +340,26 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
         throw;
     }
 
+    int commit_ok = 1;
     if (is_root) {
-        // Replace the previous checkpoint only after every new file is closed, then drop the old data.
-        std::filesystem::remove_all(previous);
-        if (std::filesystem::exists(destination)) {
-            std::filesystem::rename(destination, previous);
+        try {
+            // Replace the previous checkpoint only after every new file is closed, then drop the old data.
+            std::filesystem::remove_all(previous);
+            if (std::filesystem::exists(destination)) {
+                std::filesystem::rename(destination, previous);
+            }
+            std::filesystem::rename(staging, destination);
+            std::filesystem::remove_all(previous);
+        } catch (const std::exception& e) {
+            commit_ok = 0;
+            root_error = e.what();
         }
-        std::filesystem::rename(staging, destination);
-        std::filesystem::remove_all(previous);
+    }
+    Mpi::bcast(commit_ok, 0);
+    if (commit_ok == 0) {
+        throw std::runtime_error(root_error.empty() ? "Failed to commit recovery directory" : root_error);
     }
     Mpi::barrier();
 
-    timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (int64_t(fieldE.capacity()) + fieldB.capacity());
+    timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (fieldE.size() + fieldB.size());
 }

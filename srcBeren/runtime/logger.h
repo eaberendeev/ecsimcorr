@@ -3,15 +3,13 @@
 #ifndef LOGGER_H
 #define LOGGER_H
 
-#ifdef BEREN_USE_MPI
-#include <mpi.h>
-#endif
-
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
+
+#include "runtime/mpi_comm.h"
 
 // Logging is a serial-only facility: init/close and all messages are emitted
 // from the orchestration level, never from inside an OpenMP parallel region.
@@ -22,21 +20,8 @@ inline std::ofstream log_file;
 inline int current_timestep = 0;
 
 namespace detail {
-inline bool is_root() {
-#ifdef BEREN_USE_MPI
-    int init = 0;
-    MPI_Initialized(&init);
-    if (init != 0) {
-        int rank = 0;
-        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-        return rank == 0;
-    }
-#endif
-    return true;
-}
-
 inline void write(const std::string& prefix, const std::string& msg, bool flush) {
-    if (!is_root()) {
+    if (!Mpi::is_root()) {
         return;
     }
     const std::string step = current_timestep > 0 ? "[" + std::to_string(current_timestep) + "] " : "";
@@ -52,7 +37,7 @@ inline void write(const std::string& prefix, const std::string& msg, bool flush)
 }   // namespace detail
 
 inline void init(const std::string& path = "beren3d.log") {
-    if (!detail::is_root()) {
+    if (!Mpi::is_root()) {
         return;
     }
     log_file.open(path);
@@ -76,7 +61,7 @@ inline void error(const std::string& msg) {
 }
 
 inline void close() {
-    if (!detail::is_root()) {
+    if (!Mpi::is_root()) {
         return;
     }
     log_file.flush();

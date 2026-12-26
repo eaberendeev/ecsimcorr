@@ -4,8 +4,8 @@
 #include <stdexcept>
 
 #include "runtime/logger.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 #include "utils/util.h"
 
 // ============================================================

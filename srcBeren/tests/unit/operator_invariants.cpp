@@ -121,7 +121,7 @@ void yee_curl_and_divergence_match_known_fields() {
         }
         std::mt19937 engine(17);
         std::uniform_real_distribution<double> uniform(-1, 1);
-        for (int i = 0; i < e.capacity(); ++i) {
+        for (int64_t i = 0; i < e.size(); ++i) {
             e[i] = uniform(engine);
         }
         const Eigen::VectorXd identity = div * (curl_b * e.data());
@@ -151,7 +151,7 @@ void periodic_overlap_counts_each_deposit_once() {
             PeriodicBoundaryCondition boundary(faces[axis]);
             for (int components : {1, 3}) {
                 Field3d field(sizes, components);
-                for (int i = 0; i < field.capacity(); ++i) {
+                for (int64_t i = 0; i < field.size(); ++i) {
                     field[i] = 0.2 + std::sin(0.37 * i);
                 }
                 const Field3d before = field;
@@ -194,7 +194,7 @@ void periodic_corner_overlap_preserves_total() {
     }
     FieldBoundaryConditions boundaries(std::move(conditions), {true, true, true});
     Field3d density(domain.size(), 1);
-    for (int i = 0; i < density.capacity(); ++i) {
+    for (int64_t i = 0; i < density.size(); ++i) {
         density[i] = 0.2 + std::sin(0.37 * i);
     }
     const Field3d original = density;
@@ -248,7 +248,7 @@ void periodic_response_on_unknowns_sums_images() {
                                      Vector3R::Constant(0.0)));
         }
         Field3d b(domain.size(), 3);
-        for (int i = 0; i < b.capacity(); ++i) {
+        for (int64_t i = 0; i < b.size(); ++i) {
             b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
         }
 
@@ -302,7 +302,7 @@ void predictor_matrix_matches_pruned_sum() {
         sp.add_particle(Particle(Vector3R(1.0 + unit(gen), 1.5 + unit(gen), 1.0 + unit(gen)), Vector3R::Zero()));
     }
     Field3d b(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) {
+    for (int64_t i = 0; i < b.size(); ++i) {
         b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
     }
     Array3D<int8_t> occupied(domain.size());
@@ -355,7 +355,7 @@ static bool covered_response_matches_full(EcsimFieldSystem& system, const Domain
                      Vector3R::Constant(0.1)));
     }
     Field3d b(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) {
+    for (int64_t i = 0; i < b.size(); ++i) {
         b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
     }
 

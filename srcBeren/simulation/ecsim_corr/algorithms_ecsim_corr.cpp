@@ -29,7 +29,7 @@ double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt
         const double* __restrict__ e1 = fieldEn.data().data();
         const double* __restrict__ eex = fieldE_external.data().data();
         const double* __restrict__ jptr = currentOnGrid.data().data();
-        const bool has_eex = has_external_E_ && (fieldE_external.capacity() == fieldE.capacity());
+        const bool has_eex = has_external_E_ && (fieldE_external.size() == fieldE.size());
         const int len = 3 * (e.z() - b.z());
 #pragma omp parallel for collapse(2) reduction(+ : corrected_field_power) schedule(static)
         for (int i = b.x(); i < e.x(); ++i) {
@@ -54,7 +54,7 @@ double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt
             }
         }
     }
-    Mpi::allreduce_sum(corrected_field_power);
+    Mpi::allreduce(corrected_field_power, Mpi::Op::Sum);
 
     const double energyK = kinetic ? *kinetic : sort.get_kinetic_energy();
     if (energyK <= 0.0) {
@@ -101,7 +101,7 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
 
     const Field3d* cached = (curlB_cached_valid_ && &B == &fieldB) ? &curlB_cached_ : nullptr;
     curlB_cached_valid_ = false;
-    if (rhs_scratch_.capacity() != E.capacity() || rhs_scratch_.origin() != E.origin()) {
+    if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
         field_system.allocate_field(rhs_scratch_, E.nd());
     }
     if (cached) {
@@ -114,13 +114,9 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
         field_system.fused_predictor_rhs(E, B, J, dt, curlB_tmp, unused_rhs);
         field_system.fused_endpoint_rhs_into(E, curlB_tmp, J, dt, rhs_scratch_);
     }
-    impose_dirichlet_rhs(rhs_scratch_, bc_handler.electric_dirichlet(domain), domain);
-    if (field_system.has_fixed_columns()) {
-        field_system.exchange_halo(rhs_scratch_);
-    }
-    const Field3d rhs_local = field_system.restrict_rhs_local(rhs_scratch_);
+    const Field3d rhs_local = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
     Field3d solution = field_system.restrict_local(E);
-    const double err = field_system.solve_maxwell(rhs_local, solution, /*local_vectors=*/true);
+    const double err = field_system.solve_maxwell(rhs_local, solution);
     field_system.prolong_local(solution, rhs_scratch_, En);
     LOG_STEP("  corr solver error=" << err << "\n");
 }

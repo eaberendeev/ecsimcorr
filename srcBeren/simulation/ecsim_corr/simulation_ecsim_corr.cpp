@@ -63,8 +63,8 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         fused_push_and_deposit<SHAPE_CH>(sp, *fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
                                          bc_handler.path_policy(sp, domain, &result.boundary_events), &result.kinetic);
         field_system.exchange_add_current(sp.currentOnGrid);
-        Mpi::allreduce_sum(result.predictor_power);
-        Mpi::allreduce_sum(result.kinetic);
+        Mpi::allreduce(result.predictor_power, Mpi::Op::Sum);
+        Mpi::allreduce(result.kinetic, Mpi::Op::Sum);
         field_system.scale_owned(sp.currentOnGrid, 0.5);
         bc_handler.apply_nonperiodic_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
@@ -119,11 +119,7 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     field_system.allocate_field(storage_rhs, 3);
     storage_rhs.setZero();
     field_system.fused_predictor_rhs(fieldE, fieldB, current, dt, curlB_tmp, storage_rhs);
-    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
-    if (field_system.has_fixed_columns()) {
-        field_system.exchange_halo(storage_rhs);
-    }
-    const Field3d rhs_local = field_system.restrict_rhs_local(storage_rhs);
+    const Field3d rhs_local = field_system.restrict_dirichlet_rhs(storage_rhs, bc_handler);
     const Field3d im_ep = field_system.apply_IM_local(field_system.restrict_all(fieldEp));
     return rhs_local - im_ep;
 }
@@ -140,21 +136,17 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     field_system.allocate_field(endpoint_storage, 3);
     endpoint_storage.setZero();
     field_system.fused_endpoint_rhs_into(fieldE, curlB_cached_, fieldJe, dt_, endpoint_storage);
-    impose_dirichlet_rhs(endpoint_storage, bc_handler.electric_dirichlet(domain), domain);
-    if (field_system.has_fixed_columns()) {
-        field_system.exchange_halo(endpoint_storage);
-    }
-    const Field3d endpoint = field_system.restrict_rhs_local(endpoint_storage);
+    const Field3d endpoint = field_system.restrict_dirichlet_rhs(endpoint_storage, bc_handler);
     const Field3d diff_global = 0.5 * field_system.restrict_all(fieldE) - field_system.restrict_all(fieldEp);
     const Field3d rhs = field_system.apply_IM_local(diff_global) + 0.5 * endpoint;
     double rhs_sq = rhs.squaredNorm();
-    Mpi::allreduce_sum(rhs_sq);
+    Mpi::allreduce(rhs_sq, Mpi::Op::Sum);
     if (rhs_sq == 0.0) {
         return;
     }
     Field3d solution(field_system.local_unknowns());
     solution.setZero();
-    const double err = field_system.solve_predictor(A, rhs, solution, /*local_vectors=*/true);
+    const double err = field_system.solve_predictor(A, rhs, solution);
     LOG_STEP("  corrector pass: |(I-M)(E_mid-E')|=" << std::sqrt(rhs_sq) << " solver error=" << err << "\n");
     Field3d correction;
     field_system.allocate_field(correction, 3);
@@ -242,10 +234,10 @@ void SimulationEcsimCorr::make_step(const int timestep) {
         if (quadratic_point_predictor_) {
             const Field3d residual = quadratic_point_residual();
             double res_sq = residual.squaredNorm();
-            Mpi::allreduce_sum(res_sq);
+            Mpi::allreduce(res_sq, Mpi::Op::Sum);
             Field3d update(field_system.local_unknowns());
             update.setZero();
-            const double error = field_system.solve_predictor(A, residual, update, /*local_vectors=*/true);
+            const double error = field_system.solve_predictor(A, residual, update);
             Field3d correction;
             field_system.allocate_field(correction, 3);
             correction.setZero();
@@ -292,9 +284,9 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     // Make them visible to endpoint diagnostics and the next step.
     add_wall_birth_field();
     bc_handler.flush_species(species);
-    for (Species::value_type& kv : species) {
-        kv.second->exchange_pending();
-        kv.second->reduce_step_state();
+    for (ParticlesArray* sp : ordered_species) {
+        sp->exchange_pending();
+        sp->reduce_step_state();
     }
 }
 
@@ -306,7 +298,7 @@ void SimulationEcsimCorr::add_wall_birth_field() {
     RECORD_TIMER;
     birth_field_energy_ = 0.0;
     int any_births = has_wall_births(bc_handler.pending_secondaries()) ? 1 : 0;
-    Mpi::allreduce_max(any_births);
+    Mpi::allreduce(any_births, Mpi::Op::Max);
     if (any_births == 0) {
         return;
     }

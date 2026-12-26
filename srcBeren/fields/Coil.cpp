@@ -1,7 +1,7 @@
 #include "Coil.h"
 
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 
 #define EPS 1.e-10
 

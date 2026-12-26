@@ -58,7 +58,7 @@ std::unique_ptr<SimulationSymplectic> make_beam(const Vector3I& cells, const Vec
 }
 
 void fill_unique_nodes(const Domain& domain, Field3d& field, double amplitude, double frequency) {
-    for (int i = 0; i < field.capacity(); ++i) {
+    for (int64_t i = 0; i < field.size(); ++i) {
         field[i] = amplitude * std::sin(frequency * i);
     }
     symplectic_reference::fill_periodic_ghosts(domain, field);
@@ -344,7 +344,7 @@ void open_wall_paths() {
         check::equal(beam.step_state.boundary.size(), size_t{1}, "record only the first face");
         check::equal(beam.step_state.boundary.at(face).lost_count, 1, "correct face for the split trajectory");
         const int last_axis = reverse ? 0 : 2;
-        for (int edge = last_axis; edge < current.capacity(); edge += 3) {
+        for (int64_t edge = last_axis; edge < current.size(); edge += 3) {
             check::near(current[edge], 0, 0, "later kinetic subflow must not deposit current");
         }
     }
@@ -612,7 +612,7 @@ void fused_steps(double dt) {
         // The kick of one step stays well below a cell per step.
         fill_unique_nodes(domain, sim->electric, 0.08 / dt, 0.71);
         sim->magnetic = -1.0 * (sim->maxwell.curlE * sim->electric);
-        for (int i = 0; i < sim->magnetic.capacity(); ++i) {
+        for (int64_t i = 0; i < sim->magnetic.size(); ++i) {
             sim->magnetic[i] += 0.3;
         }
         ParticlesArray& beam = *sim->species.at("Beam");
@@ -730,7 +730,7 @@ void poisson_map(double dt) {
     State initial = model.save();
     fill_unique_nodes(domain, initial.e, 0.03, 0.71);
     initial.b = -1.0 * (sim.maxwell.curlE * initial.e);
-    for (int i = 0; i < initial.b.capacity(); ++i) {
+    for (int64_t i = 0; i < initial.b.size(); ++i) {
         initial.b[i] += 0.13;
     }
 

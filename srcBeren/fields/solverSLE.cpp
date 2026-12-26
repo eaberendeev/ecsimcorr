@@ -7,23 +7,33 @@
 #include <optional>
 #include <vector>
 
+#include "runtime/mpi_comm.h"
 #include "utils/containers.h"
-#include "utils/mpi_comm.h"
+#include "utils/memory.h"
 #include "utils/sparse.h"
 #include "utils/thread_partitioned_matrix.h"
 
 namespace mpi_solver {
 
 template <typename T>
+inline void resize_buffer(SmartPtr<T>& buf, int64_t count) {
+    if (buf.size == count) {
+        return;
+    }
+    buf = (count > 0) ? SmartPtr<T>(count) : SmartPtr<T>();
+}
+
+template <typename T>
 struct DistVector {
     using value_type = T;
     size_t n = 0;
     size_t halo = 0;
-    mutable std::vector<T> data;
+    SmartPtr<T> data;
 
     DistVector() = default;
 
-    explicit DistVector(size_t n_, size_t halo_ = 0) : n(n_), halo(halo_), data(n_ + halo_) {
+    explicit DistVector(size_t n_, size_t halo_ = 0)
+        : n(n_), halo(halo_), data((n_ + halo_ > 0) ? SmartPtr<T>(static_cast<int64_t>(n_ + halo_)) : SmartPtr<T>()) {
     }
 
     size_t size() const noexcept {
@@ -37,15 +47,15 @@ struct DistVector {
     void resize_local(size_t n_, size_t halo_ = 0) {
         n = n_;
         halo = halo_;
-        data.resize(n_ + halo_);
+        resize_buffer(data, static_cast<int64_t>(n_ + halo_));
     }
 
     T& operator[](size_t i) noexcept {
-        return data[i];
+        return data[static_cast<int64_t>(i)];
     }
 
     const T& operator[](size_t i) const noexcept {
-        return data[i];
+        return data[static_cast<int64_t>(i)];
     }
 
     T& operator()(int i) noexcept {
@@ -82,12 +92,6 @@ struct KrylovWorkspace {
     }
 };
 
-struct PeerSlice {
-    int peer = 0;
-    int offset = 0;
-    int count = 0;
-};
-
 struct MpiMatrixLayout {
     const Operator* A = nullptr;
     int n = 0;       // global number of columns / unknowns
@@ -102,29 +106,26 @@ struct MpiMatrixLayout {
     std::vector<int> counts;
     std::vector<int> displs;
     std::vector<int> halo_map;   // global col -> halo slot [0, halo_size), or -1 (kept for subpattern reuse)
-    std::vector<int> inner;      // local remapped columns: [0, local_n) or local_n + halo slot
-    std::vector<int> thread_row_starts;
-    std::vector<PeerSlice> recv_peers;
-    std::vector<PeerSlice> send_peers;
-    std::vector<int> serve_local;
-    std::vector<float> float_values;
+    SmartPtr<int> inner;         // local remapped columns: [0, local_n) or local_n + halo slot
+    SmartPtr<int> thread_row_starts;
+    std::vector<Mpi::PeerSlice> recv_peers;
+    std::vector<Mpi::PeerSlice> send_peers;
+    SmartPtr<int> serve_local;
+    SmartPtr<float> float_values;
 
     // Reusable solver scratch vectors to avoid per-solve allocations & page faults.
-    mutable DistVector<double> scratch_rhs;
-    mutable DistVector<double> scratch_x;
-    mutable DistVector<double> scratch_res;
-    mutable DistVector<float> scratch_corr_rhs;
-    mutable DistVector<float> scratch_corr;
-    mutable std::optional<KrylovWorkspace<DistVector<float>>> scratch_work_f;
-    mutable std::optional<KrylovWorkspace<DistVector<double>>> scratch_work_d;
-    mutable std::vector<double> scratch_send_d;
-    mutable std::vector<float> scratch_send_f;
-#ifdef BEREN_USE_MPI
-    mutable std::vector<MPI_Request> scratch_reqs;
-#endif
+    DistVector<double> scratch_rhs;
+    DistVector<double> scratch_x;
+    DistVector<double> scratch_res;
+    DistVector<float> scratch_corr_rhs;
+    DistVector<float> scratch_corr;
+    std::optional<KrylovWorkspace<DistVector<float>>> scratch_work_f;
+    std::optional<KrylovWorkspace<DistVector<double>>> scratch_work_d;
+    SmartPtr<double> scratch_send_d;
+    SmartPtr<float> scratch_send_f;
 
     template <typename T>
-    std::vector<T>& send_scratch() const {
+    SmartPtr<T>& send_scratch() {
         if constexpr (std::is_same_v<T, float>) {
             return scratch_send_f;
         } else {
@@ -132,7 +133,7 @@ struct MpiMatrixLayout {
         }
     }
 
-    KrylovWorkspace<DistVector<double>>& ensure_work_d() const {
+    KrylovWorkspace<DistVector<double>>& ensure_work_d() {
         const size_t ln = static_cast<size_t>(local_n);
         const size_t hn = static_cast<size_t>(halo_size);
         if (!scratch_work_d || scratch_work_d->r.size() != ln || scratch_work_d->r.halo != hn) {
@@ -141,7 +142,7 @@ struct MpiMatrixLayout {
         return *scratch_work_d;
     }
 
-    void ensure_scratch(bool mixed) const {
+    void ensure_scratch(bool mixed) {
         const size_t ln = static_cast<size_t>(local_n);
         const size_t hn = static_cast<size_t>(halo_size);
         if (scratch_rhs.size() != ln || scratch_rhs.halo != hn) {
@@ -149,15 +150,7 @@ struct MpiMatrixLayout {
             scratch_x.resize_local(ln, hn);
             scratch_res.resize_local(ln, hn);
         }
-        if (scratch_send_d.size() != static_cast<size_t>(serve_total)) {
-            scratch_send_d.resize(static_cast<size_t>(serve_total));
-        }
-#ifdef BEREN_USE_MPI
-        const size_t total_peers = recv_peers.size() + send_peers.size();
-        if (scratch_reqs.size() < total_peers) {
-            scratch_reqs.resize(total_peers);
-        }
-#endif
+        resize_buffer(scratch_send_d, serve_total);
         if (mixed) {
             if (scratch_corr_rhs.size() != ln || scratch_corr_rhs.halo != hn) {
                 scratch_corr_rhs.resize_local(ln, hn);
@@ -166,9 +159,7 @@ struct MpiMatrixLayout {
             if (!scratch_work_f || scratch_work_f->r.size() != ln || scratch_work_f->r.halo != hn) {
                 scratch_work_f.emplace(ln, hn);
             }
-            if (scratch_send_f.size() != static_cast<size_t>(serve_total)) {
-                scratch_send_f.resize(static_cast<size_t>(serve_total));
-            }
+            resize_buffer(scratch_send_f, serve_total);
         }
     }
 
@@ -253,7 +244,7 @@ struct MpiMatrixLayout {
             for (int r = 0; r < nprocs; ++r) {
                 req_displs[r + 1] = req_displs[r] + req_counts[r];
                 if (r != rank && req_counts[r] > 0) {
-                    recv_peers.push_back(PeerSlice{r, local_n + req_displs[r], req_counts[r]});
+                    recv_peers.push_back(Mpi::PeerSlice{r, local_n + req_displs[r], req_counts[r]});
                 }
             }
 
@@ -263,14 +254,14 @@ struct MpiMatrixLayout {
             for (int r = 0; r < nprocs; ++r) {
                 serve_displs[r + 1] = serve_displs[r] + serve_counts[r];
                 if (r != rank && serve_counts[r] > 0) {
-                    send_peers.push_back(PeerSlice{r, serve_displs[r], serve_counts[r]});
+                    send_peers.push_back(Mpi::PeerSlice{r, serve_displs[r], serve_counts[r]});
                 }
             }
             serve_total = serve_displs[nprocs];
-            std::vector<int> incoming(static_cast<size_t>(serve_total));
-            Mpi::alltoallv(halo_cols.data(), req_counts.data(), req_displs.data(), incoming.data(), serve_counts.data(),
+            SmartPtr<int> incoming = (serve_total > 0) ? SmartPtr<int>(serve_total) : SmartPtr<int>();
+            Mpi::alltoallv(halo_cols.data(), req_counts.data(), req_displs.data(), incoming.get(), serve_counts.data(),
                            serve_displs.data());
-            serve_local.resize(static_cast<size_t>(serve_total));
+            resize_buffer(serve_local, serve_total);
             for (int i = 0; i < serve_total; ++i) {
                 assert(incoming[i] >= start && incoming[i] < end);
                 serve_local[i] = incoming[i] - start;
@@ -294,14 +285,14 @@ struct MpiMatrixLayout {
         const int inner_start = outer[row_base];
         const int local_nnz = outer[row_base + local_n] - inner_start;
 
-        inner.resize(static_cast<size_t>(local_nnz));
+        resize_buffer(inner, local_nnz);
         if (mixed) {
-            float_values.resize(static_cast<size_t>(local_nnz));
+            resize_buffer(float_values, local_nnz);
         }
-        int* __restrict__ innerp = inner.data();
+        int* __restrict__ innerp = inner.get();
         const int* __restrict__ hmap = halo_map.data();
         const int ln = local_n;
-        float* __restrict__ fvals = float_values.data();
+        float* __restrict__ fvals = float_values.get();
 
         if (Mpi::num_procs() == 1) {
 #pragma omp parallel for schedule(static)
@@ -329,7 +320,7 @@ struct MpiMatrixLayout {
 
         // Precompute balanced per-thread row ranges by nnz once per matrix bind.
         nthr = std::max(1, omp_get_max_threads());
-        thread_row_starts.resize(static_cast<size_t>(nthr + 1));
+        resize_buffer(thread_row_starts, nthr + 1);
         thread_row_starts[0] = 0;
         thread_row_starts[nthr] = local_n;
         for (int t = 1; t < nthr; ++t) {
@@ -344,7 +335,7 @@ struct MpiMatrixLayout {
             local.resize_local(static_cast<size_t>(local_n), static_cast<size_t>(halo_size));
         }
         const double* __restrict__ src = full.data().data() + (local_vectors ? 0 : start);
-        double* __restrict__ dst = local.data.data();
+        double* __restrict__ dst = local.data.get();
 #pragma omp parallel for schedule(static) if (local_n >= 16384)
         for (int i = 0; i < local_n; ++i) {
             dst[i] = src[i];
@@ -353,7 +344,7 @@ struct MpiMatrixLayout {
 
     void copy_from_local(const DistVector<double>& local, Field3d& full, bool local_vectors) const {
         double* __restrict__ data = full.data().data();
-        const double* __restrict__ src = local.data.data();
+        const double* __restrict__ src = local.data.get();
         const int offset = local_vectors ? 0 : start;
 #pragma omp parallel for schedule(static) if (local_n >= 16384)
         for (int i = 0; i < local_n; ++i) {
@@ -362,47 +353,35 @@ struct MpiMatrixLayout {
         if (local_vectors) {
             return;
         }
-        Mpi::allgather_blocks(data, counts, displs, 201);
+        Mpi::allgather_blocks(data, counts, displs, Mpi::Tag::SolverGather);
     }
 };
 
 template <typename T>
 struct MpiMatrixView {
     const MpiMatrixLayout* L;
-    std::vector<T>& send_buf;
+    SmartPtr<T>& send_buf;
 
-    explicit MpiMatrixView(const MpiMatrixLayout& layout) : L(&layout), send_buf(layout.template send_scratch<T>()) {
+    explicit MpiMatrixView(MpiMatrixLayout& layout) : L(&layout), send_buf(layout.template send_scratch<T>()) {
     }
 
-    void spmv(const DistVector<T>& v, DistVector<T>& res) const {
+    void spmv(DistVector<T>& v, DistVector<T>& res) const {
         const int* outer = L->A->outerIndexPtr();
         const int row_base = L->row_base;
         const int inner_start = outer[row_base];
         const double* dvals = L->A->valuePtr();
-        const float* fvals = L->float_values.data();
-        T* xp = v.data.data();
-#ifdef BEREN_USE_MPI
+        const float* fvals = L->float_values.get();
+        T* xp = v.data.get();
         if (!L->recv_peers.empty() || !L->send_peers.empty()) {
             const int serve_total = L->serve_total;
-            const int* __restrict__ sloc = L->serve_local.data();
+            const int* __restrict__ sloc = L->serve_local.get();
+            T* __restrict__ sbuf = send_buf.get();
 #pragma omp parallel for schedule(static) if (serve_total >= 16384)
             for (int i = 0; i < serve_total; ++i) {
-                send_buf[i] = xp[sloc[i]];
+                sbuf[i] = xp[sloc[i]];
             }
-            MPI_Request* reqs = L->scratch_reqs.data();
-            int nreq = 0;
-            for (const PeerSlice& p : L->recv_peers) {
-                MPI_Irecv(xp + p.offset, p.count, Mpi::datatype<T>(), p.peer, 301, MPI_COMM_WORLD, &reqs[nreq++]);
-            }
-            for (const PeerSlice& p : L->send_peers) {
-                MPI_Isend(send_buf.data() + p.offset, p.count, Mpi::datatype<T>(), p.peer, 301, MPI_COMM_WORLD,
-                          &reqs[nreq++]);
-            }
-            if (nreq > 0) {
-                MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
-            }
+            Mpi::exchange_peers(xp, sbuf, L->recv_peers, L->send_peers, Mpi::Tag::SolverHalo);
         }
-#endif
         if (res.size() != static_cast<size_t>(L->local_n)) {
             res.resize_local(static_cast<size_t>(L->local_n), static_cast<size_t>(L->halo_size));
         }
@@ -413,10 +392,10 @@ struct MpiMatrixView {
             vals = dvals + inner_start;
         }
         const T* xconst = xp;
-        const int* innerp = L->inner.data();
-        T* resp = res.data.data();
+        const int* innerp = L->inner.get();
+        T* resp = res.data.get();
         const int nthr = L->nthr;
-        const int* rstarts = L->thread_row_starts.data();
+        const int* rstarts = L->thread_row_starts.get();
 #pragma omp parallel num_threads(nthr)
         {
             const int tid = omp_get_thread_num();
@@ -438,7 +417,7 @@ struct MpiMatrixView {
 };
 
 template <typename T>
-void spmv(const MpiMatrixView<T>& A, const DistVector<T>& v, DistVector<T>& res) {
+void spmv(const MpiMatrixView<T>& A, DistVector<T>& v, DistVector<T>& res) {
     RECORD_TIMER;
     A.spmv(v, res);
 }
@@ -447,15 +426,16 @@ template <typename V, typename T>
 inline void vec_fill(V& x, T value) {
     if constexpr (is_dist_vector<V>::value) {
         const int n = static_cast<int>(x.size());
+        T* __restrict__ xp = x.data.get();
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd schedule(static)
             for (int i = 0; i < n; ++i) {
-                x.data[i] = value;
+                xp[i] = value;
             }
         } else {
 #pragma omp simd
             for (int i = 0; i < n; ++i) {
-                x.data[i] = value;
+                xp[i] = value;
             }
         }
     } else {
@@ -468,15 +448,17 @@ inline void vec_copy(const VX& x, VY& y) {
     if constexpr (is_dist_vector<VX>::value && is_dist_vector<VY>::value) {
         assert(x.size() == y.size());
         const int n = static_cast<int>(x.size());
+        const auto* __restrict__ xp = x.data.get();
+        auto* __restrict__ yp = y.data.get();
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd schedule(static)
             for (int i = 0; i < n; ++i) {
-                y.data[i] = static_cast<typename VY::value_type>(x.data[i]);
+                yp[i] = static_cast<typename VY::value_type>(xp[i]);
             }
         } else {
 #pragma omp simd
             for (int i = 0; i < n; ++i) {
-                y.data[i] = static_cast<typename VY::value_type>(x.data[i]);
+                yp[i] = static_cast<typename VY::value_type>(xp[i]);
             }
         }
     } else {
@@ -488,15 +470,16 @@ template <typename V, typename T>
 inline void vec_scale(V& x, T coeff) {
     if constexpr (is_dist_vector<V>::value) {
         const int n = static_cast<int>(x.size());
+        auto* __restrict__ xp = x.data.get();
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd schedule(static)
             for (int i = 0; i < n; ++i) {
-                x.data[i] *= coeff;
+                xp[i] *= coeff;
             }
         } else {
 #pragma omp simd
             for (int i = 0; i < n; ++i) {
-                x.data[i] *= coeff;
+                xp[i] *= coeff;
             }
         }
     } else {
@@ -511,15 +494,17 @@ inline void vec_axpby(T alpha, const VX& x, T beta, VY& y) {
         const int n = static_cast<int>(x.size());
         const double a = static_cast<double>(alpha);
         const double b = static_cast<double>(beta);
+        const auto* __restrict__ xp = x.data.get();
+        auto* __restrict__ yp = y.data.get();
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd schedule(static)
             for (int i = 0; i < n; ++i) {
-                y.data[i] = static_cast<typename VY::value_type>(a * x.data[i] + b * y.data[i]);
+                yp[i] = static_cast<typename VY::value_type>(a * xp[i] + b * yp[i]);
             }
         } else {
 #pragma omp simd
             for (int i = 0; i < n; ++i) {
-                y.data[i] = static_cast<typename VY::value_type>(a * x.data[i] + b * y.data[i]);
+                yp[i] = static_cast<typename VY::value_type>(a * xp[i] + b * yp[i]);
             }
         }
     } else {
@@ -532,20 +517,21 @@ inline double vec_squaredNorm(const V& x) {
     if constexpr (is_dist_vector<V>::value) {
         double sum = 0.0;
         const int n = static_cast<int>(x.size());
+        const auto* __restrict__ xp = x.data.get();
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd reduction(+ : sum) schedule(static)
             for (int i = 0; i < n; ++i) {
-                const double v = static_cast<double>(x.data[i]);
+                const double v = static_cast<double>(xp[i]);
                 sum += v * v;
             }
         } else {
 #pragma omp simd reduction(+ : sum)
             for (int i = 0; i < n; ++i) {
-                const double v = static_cast<double>(x.data[i]);
+                const double v = static_cast<double>(xp[i]);
                 sum += v * v;
             }
         }
-        Mpi::allreduce_sum(sum);
+        Mpi::allreduce(sum, Mpi::Op::Sum);
         return sum;
     } else {
         return blas::squaredNorm(x);
@@ -558,18 +544,20 @@ inline double vec_dot(const VX& x, const VY& y) {
         assert(x.size() == y.size());
         double sum = 0.0;
         const int n = static_cast<int>(x.size());
+        const auto* __restrict__ xp = x.data.get();
+        const auto* __restrict__ yp = y.data.get();
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd reduction(+ : sum) schedule(static)
             for (int i = 0; i < n; ++i) {
-                sum += static_cast<double>(x.data[i]) * static_cast<double>(y.data[i]);
+                sum += static_cast<double>(xp[i]) * static_cast<double>(yp[i]);
             }
         } else {
 #pragma omp simd reduction(+ : sum)
             for (int i = 0; i < n; ++i) {
-                sum += static_cast<double>(x.data[i]) * static_cast<double>(y.data[i]);
+                sum += static_cast<double>(xp[i]) * static_cast<double>(yp[i]);
             }
         }
-        Mpi::allreduce_sum(sum);
+        Mpi::allreduce(sum, Mpi::Op::Sum);
         return sum;
     } else {
         return blas::dot(x, y);
@@ -583,25 +571,27 @@ inline double vec_normalizedDot(const VX& x, const VY& y) {
         double dot = 0.0;
         double norm = 0.0;
         const int n = static_cast<int>(x.size());
+        const auto* __restrict__ xp = x.data.get();
+        const auto* __restrict__ yp = y.data.get();
         if (n >= 16 * 1024) {
 #pragma omp parallel for simd reduction(+ : dot, norm) schedule(static)
             for (int i = 0; i < n; ++i) {
-                const double a = static_cast<double>(x.data[i]);
-                const double b = static_cast<double>(y.data[i]);
+                const double a = static_cast<double>(xp[i]);
+                const double b = static_cast<double>(yp[i]);
                 dot += a * b;
                 norm += a * a;
             }
         } else {
 #pragma omp simd reduction(+ : dot, norm)
             for (int i = 0; i < n; ++i) {
-                const double a = static_cast<double>(x.data[i]);
-                const double b = static_cast<double>(y.data[i]);
+                const double a = static_cast<double>(xp[i]);
+                const double b = static_cast<double>(yp[i]);
                 dot += a * b;
                 norm += a * a;
             }
         }
         double values[2] = {dot, norm};
-        Mpi::allreduce_sum(values, 2);
+        Mpi::allreduce(values, 2, Mpi::Op::Sum);
         return values[1] == 0.0 ? 0.0 : values[0] / values[1];
     } else {
         return blas::normalizedDot(x, y);
@@ -722,7 +712,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         }
         timerOmp1.finish();
 
-        const VectorType& p_precond = unit_diag ? p : y;
+        VectorType& p_precond = unit_diag ? p : y;
         spmv(A, p_precond, v);
 
         const double denominator = vec_dot(r0, v);
@@ -758,7 +748,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         }
         timerOmp2.finish();
         if constexpr (mpi_solver::is_dist_vector<VectorType>::value) {
-            Mpi::allreduce_sum(sSquared);
+            Mpi::allreduce(sSquared, Mpi::Op::Sum);
         }
 
         if (std::isfinite(sSquared) && sSquared <= tol2) {
@@ -772,7 +762,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         if (!std::isfinite(sSquared)) {
             break;
         }
-        const VectorType& s_precond = unit_diag ? s : z;
+        VectorType& s_precond = unit_diag ? s : z;
         spmv(A, s_precond, t);
 
         w = vec_normalizedDot(t, s);
@@ -797,7 +787,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
         timerOmp3.finish();
         if constexpr (mpi_solver::is_dist_vector<VectorType>::value) {
             double vals[2] = {local_r2, local_rho};
-            Mpi::allreduce_sum(vals, 2);
+            Mpi::allreduce(vals, 2, Mpi::Op::Sum);
             rSquared = vals[0];
             next_rho = vals[1];
         } else {
@@ -837,7 +827,7 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
     } else if (is_subpattern) {
         saved->bind_subpattern(A, mixed);
     }
-    const MpiMatrixLayout& layout = *saved;
+    MpiMatrixLayout& layout = *saved;
     timerLayout.finish();
 
     layout.ensure_scratch(mixed);

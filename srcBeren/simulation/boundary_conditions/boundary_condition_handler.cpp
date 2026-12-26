@@ -43,9 +43,9 @@ void BoundaryConditionHandler::apply_to_particles(
     const Domain& domain, ParticleBoundaryEvents* captured) {
     RECORD_TIMER;
 
-    Array3DMpi<ParticleBin>& data = particles.cells();
-    const int ny = data.size().y();
-    const int nz = data.size().z();
+    CellArray<ParticleBin>& data = particles.cells();
+    const int ny = data.sizes().y();
+    const int nz = data.sizes().z();
 
     // Двухфазный подход без #pragma omp critical:
     // 1) параллельная фаза — условия классифицируют частицы и пишут только в

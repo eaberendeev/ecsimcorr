@@ -19,6 +19,10 @@ class ProbeOutput : public IDiagnosticOutput {
     ProbeOutput(const std::vector<std::string>& species_names, const std::vector<Vector3R>& points, int interval);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
 
+    bool uses_global_fields() const override {
+        return true;
+    }
+
     bool needs_global_fields(int timestep) const override {
         return timestep % interval_ == 0;
     }

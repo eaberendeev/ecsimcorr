@@ -152,9 +152,9 @@ void SimulationSymplectic::init_fields() {
         const Vector3R e = initial_symplectic_vector(config, "initial_electric");
         const Vector3R m = initial_symplectic_vector(config, "initial_magnetic");
 #pragma omp parallel for schedule(static)
-        for (int i = 0; i < electric.capacity(); ++i) {
-            electric[i] = e[i % 3];
-            magnetic[i] = m[i % 3];
+        for (int64_t i = 0; i < electric.size(); ++i) {
+            electric[i] = e[static_cast<int>(i % 3)];
+            magnetic[i] = m[static_cast<int>(i % 3)];
         }
         // Self-consistent perturbation of a fresh run on top of the uniform fields, e.g. a wave.
         if (std::unique_ptr<ElectricFieldConfig> perturbation =
@@ -203,7 +203,7 @@ Field3d SimulationSymplectic::gauss_defect() const {
     defect -= measure_charge_density(species, domain, bc_handler, ShapeType::Linear);
     if (open_) {
 #pragma omp parallel for
-        for (int i = 0; i < defect.capacity(); ++i) {
+        for (int64_t i = 0; i < defect.size(); ++i) {
             if (!gauss_nodes_[i]) {
                 defect[i] = 0;
             }
@@ -216,8 +216,8 @@ void SimulationSymplectic::prepare_step(int timestep) {
     RECORD_TIMER;
     // A particle injected now joins the pass with the pending kick and flows of the
     // others: it enters half a step early, which a source does not notice.
-    for (const Species::value_type& entry : species) {
-        ParticlesArray& sp = *entry.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         // The energy before the step is not used: skip its pass over the particles.
         sp.step_state.begin_step(0);
         sp.currentOnGrid.setZero();
@@ -230,9 +230,9 @@ void SimulationSymplectic::prepare_step(int timestep) {
 void SimulationSymplectic::particle_pass(std::initializer_list<symplectic::AxisFlow> flows) {
     RECORD_TIMER;
     const Field3d* kick = pending_dt_ != 0 ? &kick_field_ : nullptr;
-    const Field3d* external = external_magnetic_.capacity() > 0 ? &external_magnetic_ : nullptr;
-    for (const Species::value_type& entry : species) {
-        ParticlesArray& sp = *entry.second;
+    const Field3d* external = external_magnetic_.size() > 0 ? &external_magnetic_ : nullptr;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         if (sp.is_neutral()) {
             continue;
         }
@@ -242,14 +242,14 @@ void SimulationSymplectic::particle_pass(std::initializer_list<symplectic::AxisF
         const bool ok_local = symplectic::advance_particles(sp, magnetic, external, kick, pending_dt_, flows,
                                                             bc_handler, bc_handler.path_policy(), current);
         int all_ok = ok_local ? 1 : 0;
-        Mpi::allreduce_min(all_ok);
+        Mpi::allreduce(all_ok, Mpi::Op::Min);
         if (all_ok == 0) [[unlikely]] {
             throw std::runtime_error("symplectic: " + sp.name() +
                                      " moves more than a cell per axis; restart with a smaller Dt");
         }
         Mpi::allreduce_sparse_sum(current.data().data(), static_cast<int>(current.size()));
         double delta_loss = sp.step_state.total_lost_energy() - previous_loss;
-        Mpi::allreduce_sum(delta_loss);
+        Mpi::allreduce(delta_loss, Mpi::Op::Sum);
         boundary_energy_ -= delta_loss;
         bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
 
@@ -295,11 +295,11 @@ void SimulationSymplectic::make_step([[maybe_unused]] int timestep) {
     advance_neutral_particles(dt_);
     field_flow();
     pending_dt_ = dt_;
-    for (const Species::value_type& entry : species) {
-        entry.second->reduce_step_state();
-        const SpeciesStepState& state = entry.second->step_state;
+    for (ParticlesArray* sp : ordered_species) {
+        sp->reduce_step_state();
+        const SpeciesStepState& state = sp->step_state;
         boundary_energy_ += state.injection_energy;
-        if (entry.second->is_neutral()) {
+        if (sp->is_neutral()) {
             boundary_energy_ -= state.total_lost_energy();
         }
     }
@@ -363,7 +363,7 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
     if (timestep == 0) {
         timestep = system_config.value("StartTimeStep", 0);
     }
-    const Field3d& imposed_B = external_magnetic_.capacity() > 0 ? external_magnetic_ : zero_field_;
+    const Field3d& imposed_B = external_magnetic_.size() > 0 ? external_magnetic_ : zero_field_;
     if (!diagnostic_) {
         diagnostic_ = std::make_unique<Diagnostics>(species);
         outputs_ = OutputFactory::create(system_config.value("diagnostics", nlohmann::json::object()), domain, species,

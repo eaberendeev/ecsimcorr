@@ -55,12 +55,12 @@ class PeriodicPlasma : public Scheme {
     void make_diagnostic(int step) override {
         Scheme::make_diagnostic(step);
         for (const auto* field : {&this->fieldEn, &this->fieldBn}) {
-            for (int i = 0; i < field->capacity(); ++i) {
+            for (int64_t i = 0; i < field->size(); ++i) {
                 observed_state.push_back((*field)[i]);
             }
         }
         for (const auto& [name, species] : this->species) {
-            for (int i = 0; i < species->currentOnGrid.capacity(); ++i) {
+            for (int64_t i = 0; i < species->currentOnGrid.size(); ++i) {
                 observed_state.push_back(species->currentOnGrid[i]);
             }
             for (int cell = 0; cell < species->size(); ++cell) {

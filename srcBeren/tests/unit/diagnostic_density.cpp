@@ -36,7 +36,7 @@ void requested_density_has_the_scheme_shape_and_current_particles() {
         check::near(measured.density("Beam").data().sum(), -2 * count, 1e-13, "requested charge density");
         check::near(measured.density("Gas").data().sum(), count, 1e-13, "neutral number density");
         int support = 0;
-        for (int i = 0; i < measured.density("Beam").capacity(); ++i) {
+        for (int64_t i = 0; i < measured.density("Beam").size(); ++i) {
             support += measured.density("Beam")[i] != 0;
         }
         check::near(support, shape == ShapeType::Linear ? 8 : 27, 0, "scheme density shape support");
@@ -160,7 +160,7 @@ void continuity_rejects_nonfinite_samples() {
     before.setZero();
     after.data().setConstant(2);
     current.setZero();
-    Operator divergence(before.capacity(), current.capacity());
+    Operator divergence(before.size(), current.size());
     const auto result = measure_charge_continuity(before, after, current, divergence, 0.5);
     check::near(result.linf, 4, 0, "continuity uses the full single-step dt");
     check::near(result.l2, 4 * std::sqrt(8), 1e-13, "continuity full-grid L2 norm");
@@ -178,8 +178,8 @@ void rectangular_divergence_and_nonfinite_reduction() {
     Field3d before(Vector3I(2, 2, 2), 1), after(Vector3I(2, 2, 2), 1), current(Vector3I(2, 2, 2), 3);
     before.setZero();
     current.setZero();
-    Operator divergence(before.capacity(), current.capacity());
-    for (int row = 0; row < before.capacity(); ++row) {
+    Operator divergence(before.size(), current.size());
+    for (int64_t row = 0; row < before.size(); ++row) {
         divergence.insert(row, 3 * row) = 2;
         divergence.insert(row, 3 * row + 1) = -1;
         current[3 * row] = row;
@@ -197,7 +197,7 @@ void rectangular_divergence_and_nonfinite_reduction() {
         for (double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
                            -std::numeric_limits<double>::infinity()}) {
             // The last node belongs to another worker when multiple threads run.
-            after[after.capacity() - 1] = bad;
+            after[after.size() - 1] = bad;
             bool rejected = false;
             try {
                 measure_charge_continuity(before, after, current, divergence, 0.5);

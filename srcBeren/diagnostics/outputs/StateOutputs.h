@@ -21,6 +21,10 @@ class RecoveryOutput : public IDiagnosticOutput {
     RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval,
                    int initial_step);
 
+    bool uses_global_fields() const override {
+        return true;
+    }
+
     bool needs_global_fields(int timestep) const override {
         const int effective = (timestep == 0) ? initial_step_ : timestep;
         return effective % interval_ == 0;
@@ -36,6 +40,10 @@ class Fields3DOutput : public IDiagnosticOutput {
 
    public:
     Fields3DOutput(const std::vector<OutputField>& fields, const std::vector<int>& timesteps);
+
+    bool uses_global_fields() const override {
+        return true;
+    }
 
     bool needs_global_fields(int timestep) const override {
         return std::find(timesteps_.begin(), timesteps_.end(), timestep) != timesteps_.end();
@@ -58,6 +66,10 @@ class Full3DAllOutput : public IDiagnosticOutput {
     Full3DAllOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Field3d& fieldE_external,
                     const Field3d& fieldBInit, const Species& species, const std::vector<int>& timesteps);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
+    bool uses_global_fields() const override {
+        return true;
+    }
 
     bool needs_global_fields(int timestep) const override {
         return std::find(timesteps_.begin(), timesteps_.end(), timestep) != timesteps_.end();

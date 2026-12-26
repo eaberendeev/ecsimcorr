@@ -46,6 +46,12 @@ if [ ! -x "$RUN_DIR/beren3d" ]; then
     exit 1
 fi
 
-cd $RUN_DIR
-echo "Running in $RUN_DIR with $np threads"
-OMP_NUM_THREADS=$np OMP_PLACES=cores OMP_PROC_BIND=true numactl --interleave=all  ./beren3d
+cd "$RUN_DIR"
+MPI_RANKS="${MPI_RANKS:-1}"
+if [ "$MPI_RANKS" -gt 1 ]; then
+    echo "Running in $RUN_DIR with $MPI_RANKS MPI ranks x $np OpenMP threads"
+    OMP_NUM_THREADS="$np" OMP_PLACES=cores OMP_PROC_BIND=true mpirun -np "$MPI_RANKS" ./beren3d
+else
+    echo "Running in $RUN_DIR with $np OpenMP threads"
+    OMP_NUM_THREADS="$np" OMP_PLACES=cores OMP_PROC_BIND=true ./beren3d
+fi

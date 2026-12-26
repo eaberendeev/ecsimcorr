@@ -88,7 +88,6 @@ class SimulationEcsimBase : public Simulation {
     Array3D<int8_t> occupied_cells_;
 
     void initialize_diagnostic_outputs();
-    bool has_global_field_outputs() const;
     std::unique_ptr<Diagnostics> diagnostic_ptr_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
     // Lazily allocated global field buffers used ONLY when global-field

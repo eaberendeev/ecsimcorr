@@ -227,7 +227,7 @@ void initial_density_uses_the_scheme_charge_shape(const std::string& scheme) {
     // Tensor-product support: Linear reaches 2^3 nodes, Quadratic 3^3.
     int support = 0;
     const auto density = measure_density(sp, sim->domain, sim->bc_handler, sim->diagnostic_density_shape());
-    for (int i = 0; i < density.capacity(); ++i) {
+    for (int64_t i = 0; i < density.size(); ++i) {
         support += std::abs(density[i]) > 0;
     }
     check::require(support == (scheme == "ecsim_corr" ? 27 : 8),

@@ -12,8 +12,8 @@
 
 #include "io/field_io.h"
 #include "runtime/logger.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
-#include "utils/mpi_comm.h"
 
 namespace {
 // Decimal places of dt, so step * dt prints exactly without rounding noise.

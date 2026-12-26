@@ -10,9 +10,9 @@
 
 #include "config/particle_config.h"
 #include "grid/domain.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "utils/containers.h"
-#include "utils/mpi_comm.h"
 #include "utils/util.h"
 
 ParticlesArray::ParticlesArray(const nlohmann::json& config, const Domain& domain)
@@ -110,7 +110,7 @@ void ParticlesArray::add_particles(const std::vector<Particle>& particles) {
 }
 
 namespace {
-void exchange_buffers(Array3DMpi<ParticleBin>& cells, const Domain& domain,
+void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
                       std::vector<std::vector<Particle>>& send_buffers) {
     const int nprocs = Mpi::num_procs();
     if (nprocs == 1) {
@@ -121,7 +121,7 @@ void exchange_buffers(Array3DMpi<ParticleBin>& cells, const Domain& domain,
         local_send += static_cast<int>(buffer.size());
     }
     int any_send = local_send;
-    Mpi::allreduce_max(any_send);
+    Mpi::allreduce(any_send, Mpi::Op::Max);
     if (any_send == 0) {
         return;
     }
@@ -138,29 +138,15 @@ void exchange_buffers(Array3DMpi<ParticleBin>& cells, const Domain& domain,
         send_displs[r + 1] = send_displs[r] + send_counts[r];
         recv_displs[r + 1] = recv_displs[r] + recv_counts[r];
     }
-    constexpr int particle_bytes = static_cast<int>(sizeof(Particle));
     const int64_t send_total = send_displs[nprocs];
     const int64_t recv_total = recv_displs[nprocs];
-    if (send_total > INT32_MAX / particle_bytes || recv_total > INT32_MAX / particle_bytes) {
-        throw std::runtime_error("particle exchange count exceeds int byte range");
-    }
     std::vector<Particle> send_flat(static_cast<size_t>(send_total));
     for (int r = 0; r < nprocs; ++r) {
         std::copy(send_buffers[r].begin(), send_buffers[r].end(), send_flat.begin() + send_displs[r]);
     }
     std::vector<Particle> recv_flat(static_cast<size_t>(recv_total));
-    std::vector<int> send_bytes(nprocs);
-    std::vector<int> recv_bytes(nprocs);
-    std::vector<int> send_byte_displs(nprocs);
-    std::vector<int> recv_byte_displs(nprocs);
-    for (int r = 0; r < nprocs; ++r) {
-        send_bytes[r] = send_counts[r] * particle_bytes;
-        recv_bytes[r] = recv_counts[r] * particle_bytes;
-        send_byte_displs[r] = send_displs[r] * particle_bytes;
-        recv_byte_displs[r] = recv_displs[r] * particle_bytes;
-    }
-    Mpi::alltoallv_bytes(send_flat.data(), send_bytes.data(), send_byte_displs.data(), recv_flat.data(),
-                         recv_bytes.data(), recv_byte_displs.data());
+    Mpi::alltoallv(send_flat.data(), send_counts.data(), send_displs.data(), recv_flat.data(), recv_counts.data(),
+                   recv_displs.data());
     for (const Particle& particle : recv_flat) {
         const Vector3I cell_id = domain.storage_cell_index(particle.coord);
         assert(domain.grid.contains_cell_index(cell_id));
@@ -373,8 +359,8 @@ void ParticlesArray::reduce_step_state() {
             ints[1 + 3 * f + 2] = it->second.emitted_count;
         }
     }
-    Mpi::allreduce_sum(doubles, 1 + 2 * num_faces);
-    Mpi::allreduce_sum(ints, 1 + 3 * num_faces);
+    Mpi::allreduce(doubles, 1 + 2 * num_faces, Mpi::Op::Sum);
+    Mpi::allreduce(ints, 1 + 3 * num_faces, Mpi::Op::Sum);
     step_state.injection_energy = doubles[0];
     step_state.injection_count = ints[0];
     for (int f = 0; f < num_faces; ++f) {

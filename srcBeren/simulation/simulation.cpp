@@ -139,7 +139,7 @@ void Simulation::calculate() {
 
         make_diagnostic(timestep);
         double wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
-        Mpi::allreduce_max(wall_seconds);
+        Mpi::allreduce(wall_seconds, Mpi::Op::Max);
         if (Mpi::is_root()) {
             LOG_STEP("Step wall time: " << std::setprecision(17) << wall_seconds << " s");
         }
@@ -196,19 +196,26 @@ void Simulation::init_particles(const nlohmann::json& j) {
         species.emplace(name, std::move(sp));
     }
 
-    charged_species.clear();
+    ordered_species.clear();
+    ordered_species.reserve(species.size());
     for (auto& kv : species) {
-        ParticlesArray& sp = *kv.second;
-        if (!sp.is_neutral()) {
-            charged_species.emplace(kv.first, std::ref(sp));
+        ordered_species.push_back(kv.second.get());
+    }
+    std::sort(ordered_species.begin(), ordered_species.end(),
+              [](const ParticlesArray* a, const ParticlesArray* b) { return a->name() < b->name(); });
+
+    charged_species.clear();
+    for (ParticlesArray* sp : ordered_species) {
+        if (!sp->is_neutral()) {
+            charged_species.emplace(sp->name(), std::ref(*sp));
         }
     }
 
-    for (auto& kv : species) {
-        ParticlesArray& sp = *kv.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         if (get_checked<double>(system_config, "k_particles_reservation") > 0.) {
             auto& cells = sp.cells();
-            for (int k = 0; k < cells.local_size(); ++k) {
+            for (int64_t k = 0; k < cells.local_size(); ++k) {
                 cells.data()[k].reserve(get_checked<double>(system_config, "k_particles_reservation") *
                                         sp.particles_per_cell());
             }
@@ -230,8 +237,8 @@ void Simulation::init_particles(const nlohmann::json& j) {
 }
 
 void Simulation::advance_neutral_particles(double dt) {
-    for (auto& entry : species) {
-        auto& sp = *entry.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         if (!sp.is_neutral()) {
             continue;
         }

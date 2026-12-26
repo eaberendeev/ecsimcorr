@@ -550,7 +550,7 @@ inline bool cell_envelope_strictly_inside(const Domain& domain, const Vector3I& 
 }
 
 template <ShapeFunction ShapeFn, int ShapeSize>
-inline void move_and_calc_current_impl_reference(Array3DMpi<ParticleBin>& particlesData, const Domain& domain,
+inline void move_and_calc_current_impl_reference(CellArray<ParticleBin>& particlesData, const Domain& domain,
                                                  double charge, double mpw, const double dt, Field3d& fieldJ,
                                                  const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -562,15 +562,14 @@ inline void move_and_calc_current_impl_reference(Array3DMpi<ParticleBin>& partic
     const double qy = charge * domain.cell_size().y() / (6 * dt) * mpw;
     const double qz = charge * domain.cell_size().z() / (6 * dt) * mpw;
 
+    const int local_cells = static_cast<int>(particlesData.local_size());
 #pragma omp parallel for schedule(dynamic, 64)
-    for (int pk = 0; pk < particlesData.capacity(); ++pk) {
-        if (!particlesData.contains(pk)) {
-            continue;
-        }
-        ParticleBin& particles = particlesData(pk);
+    for (int lc = 0; lc < local_cells; ++lc) {
+        ParticleBin& particles = particlesData.data()[lc];
         if (particles.empty()) {
             continue;
         }
+        const int pk = particlesData.global_index(lc);
 
         const Vector3I cell_origin = deposition_origin(domain.to_cell_coordinates(particles.front().coord));
         Stencil3D<SMAX> start_shape;
@@ -605,7 +604,7 @@ inline void move_and_calc_current_impl_reference(Array3DMpi<ParticleBin>& partic
 }
 
 template <ShapeFunction ShapeFn, int ShapeSize>
-inline void move_and_calc_current_impl(Array3DMpi<ParticleBin>& particlesData, const Domain& domain, double charge,
+inline void move_and_calc_current_impl(CellArray<ParticleBin>& particlesData, const Domain& domain, double charge,
                                        double mpw, const double dt, Field3d& fieldJ,
                                        const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -617,7 +616,11 @@ inline void move_and_calc_current_impl(Array3DMpi<ParticleBin>& particlesData, c
     const double inv_hx = 1.0 / h.x();
     const double inv_hy = 1.0 / h.y();
     const double inv_hz = 1.0 / h.z();
-    const bool exact_inv = (h.x() * inv_hx == 1.0) && (h.y() * inv_hy == 1.0) && (h.z() * inv_hz == 1.0);
+    const auto is_pow2 = [](double v) noexcept {
+        int exp = 0;
+        return v > 0.0 && std::frexp(v, &exp) == 0.5;
+    };
+    const bool exact_inv = is_pow2(h.x()) && is_pow2(h.y()) && is_pow2(h.z());
 
     const double qx = charge * h.x() / (6 * dt) * mpw;
     const double qy = charge * h.y() / (6 * dt) * mpw;
@@ -758,7 +761,7 @@ inline void move_and_calc_current_impl(Array3DMpi<ParticleBin>& particlesData, c
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current(Array3DMpi<ParticleBin>& particlesData, const Domain& domain, double charge,
+inline void move_and_calc_current(CellArray<ParticleBin>& particlesData, const Domain& domain, double charge,
                                   double mpw, const double dt, Field3d& fieldJ,
                                   const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
@@ -768,7 +771,7 @@ inline void move_and_calc_current(Array3DMpi<ParticleBin>& particlesData, const 
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current_reference(Array3DMpi<ParticleBin>& particlesData, const Domain& domain, double charge,
+inline void move_and_calc_current_reference(CellArray<ParticleBin>& particlesData, const Domain& domain, double charge,
                                             double mpw, const double dt, Field3d& fieldJ,
                                             const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;

@@ -243,7 +243,8 @@ class ParticleBin {
         using value_type = Particle;
         using pointer = void;
         using reference = Particle;
-        using iterator_category = std::random_access_iterator_tag;
+        using iterator_category = std::input_iterator_tag;
+        using iterator_concept = std::random_access_iterator_tag;
 
         const ParticleBin* bin = nullptr;
         uint32_t idx = 0;
