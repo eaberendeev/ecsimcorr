@@ -144,7 +144,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     }
 
     // L and the predicted current J(x_{n+1/2}, v_n) in one pass.
-    assembleLmat2(dt);
+    assembleLmat2(dt, ShapeType::Linear);
 
     // Discrete filtered-current power <E0,Jp_raw>, measured before the mask.
     filtered_current_power_ = dot_product_sum(fieldE0, fieldJp, bc_handler.active_range(domain.grid));

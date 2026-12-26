@@ -7,6 +7,11 @@
 #include "simulation_ecsim_base.h"
 
 // Ordinary ECSIM: x^{n-1/2} -> x^{n+1/2}, then v^n -> v^{n+1}.
+// "Scheme": "ecsim_whitney" takes the lowest Whitney forms for the gather, the
+// response and the current: piecewise constant along an E edge and across a B
+// face, linear otherwise. The force of a gradient field is then the gradient of
+// the CIC potential, and the point current is nearly continuity-consistent for
+// short paths. Charge is still not conserved exactly.
 class SimulationEcsim : public SimulationEcsimBase {
    public:
     using SimulationEcsimBase::SimulationEcsimBase;
@@ -17,4 +22,9 @@ class SimulationEcsim : public SimulationEcsimBase {
 
    protected:
     void prepare_diagnostic_currents() override;
+
+   private:
+    // Shape of the half-shifted gather factors: Linear (ECSIM) or NGP (Whitney).
+    const ShapeType shifted_shape_ =
+        system_config.value("Scheme", std::string("ecsim")) == "ecsim_whitney" ? ShapeType::NGP : ShapeType::Linear;
 };

@@ -247,7 +247,10 @@ def main():
         sys_cfg = json.load(f)
     scheme = sys_cfg.get("Scheme", "")
     is_symplectic = scheme == "symplectic"
-    tol = TOL["symplectic"] if is_symplectic else TOL["ecsim_corr"] if "corr" in scheme.lower() else TOL["nocorr"]
+    # ecsim_whitney keeps the force curl-free on gradient fields, so the Weibel
+    # benchmark of the corrected scheme applies to it.
+    corrected = "corr" in scheme.lower() or scheme == "ecsim_whitney"
+    tol = TOL["symplectic"] if is_symplectic else TOL["ecsim_corr"] if corrected else TOL["nocorr"]
     configure_snapshot_times(sys_cfg)
 
     outdir = args.outdir or os.path.join(wd, "Analysis")
