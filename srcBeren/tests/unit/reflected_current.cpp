@@ -148,15 +148,11 @@ void frozen_boundary_fates_survive_particle_removal() {
 #pragma omp parallel for schedule(dynamic, 1)
     for (int cell = 0; cell < sp.size(); ++cell) {
         for (size_t i = 0; i + 1 < sp(cell).size(); ++i) {
-            captured.record(sp(cell)[i], handler.classify_particle(sp(cell)[i], sp, domain));
+            captured.record(cell, static_cast<int>(i), handler.classify_particle(sp(cell)[i], sp, domain));
         }
     }
     require(captured.size() == 9, "snapshot stores three decisions per boundary cell");
-    for (int cell = 0; cell < sp.size(); ++cell) {
-        for (Particle& p : sp(cell)) {
-            p.velocity *= 100;
-        }
-    }
+    sp.scale_velocities(100);
     Species empty;
     handler.apply_to_particles(sp, empty, domain, &captured);
     require(captured.size() == 9, "boundary handling must not mutate the saved decisions");
@@ -209,11 +205,7 @@ void reflected_electron_obeys_continuity(const std::string& condition, Face face
     }
     require(fates.size() == 1, "deposit must save just the outgoing particle event");
     // Cross the reflection threshold after depositing: the stored fate must win.
-    for (int cell = 0; cell < sp.size(); ++cell) {
-        for (Particle& p : sp(cell)) {
-            p.velocity *= 100;
-        }
-    }
+    sp.scale_velocities(100);
     Species empty;
     handler.apply_to_particles(sp, empty, domain, &fates);
     sp.update_cells(domain);

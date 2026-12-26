@@ -47,8 +47,8 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
                                       std::array<FieldSlices, 6>& result) {
     RECORD_TIMER;
     const Domain& domain = species.get_domain();
-    const Array3D<std::vector<Particle>>& cells = species.cells();
-    const Vector3I layers = cells.size();
+    const CellArray<ParticleBin>& cells = species.cells();
+    const Vector3I layers = cells.sizes();
     const double weight = species.mass() * species.mpw();
     const Vector3R center = domain.cylindrical_axis();
     for (size_t plane = 0; plane < result[0].size(); ++plane) {
@@ -70,6 +70,10 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
                         cell[axis] = layer;
                         cell[across1] = a;
                         cell[across2] = b;
+                        if (!cells.contains(cell.x(), cell.y(), cell.z())) {
+                            continue;
+                        }
+
                         for (const Particle& particle : cells(cell.x(), cell.y(), cell.z())) {
                             const Stencil3D<2> stencil =
                                 make_point_stencil<ShapeType::Linear>(domain.to_cell_coordinates(particle.coord));
@@ -124,6 +128,12 @@ void deposit_second_moments_on_planes(const ParticlesArray& species, const Field
                         component[plane].values(source.x(), source.y(), source.z(), 0);
                 }
             }
+        }
+    }
+
+    for (auto& it1 : result) {
+        for (auto& it2 : it1) {
+            allreduce_fields(it2.values);
         }
     }
 }

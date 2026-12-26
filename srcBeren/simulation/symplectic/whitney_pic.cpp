@@ -238,34 +238,37 @@ void kick(const BucketFlow& flow, ParticleBatch<width>& batch, double impulse) {
 }
 
 template <int width>
-void load_batch(const Domain& domain, const std::vector<Particle>& bucket, int first, const Vector3I& bucket_cell,
+void load_batch(const Domain& domain, const ParticleBin& bucket, int first, const Vector3I& bucket_cell,
                 ParticleBatch<width>& batch) {
-    for (int lane = 0; lane < width; ++lane) {
-        const Particle& p = bucket[first + lane];
-        for (int d = 0; d < 3; ++d) {
-            const double u_d = domain.grid.to_cell_coordinate(p.coord[d], d);
-            batch.coord[d][lane] = p.coord[d];
-            batch.velocity[d][lane] = p.velocity[d];
-            batch.fraction[d][lane] = u_d - bucket_cell[d];
+    const double* xs[3] = {bucket.x(), bucket.y(), bucket.z()};
+    const double* vs[3] = {bucket.vx(), bucket.vy(), bucket.vz()};
+    for (int d = 0; d < 3; ++d) {
+        for (int lane = 0; lane < width; ++lane) {
+            const double c = xs[d][first + lane];
+            batch.coord[d][lane] = c;
+            batch.velocity[d][lane] = vs[d][first + lane];
+            batch.fraction[d][lane] = domain.grid.to_cell_coordinate(c, d) - bucket_cell[d];
             batch.node[d][lane] = 1;
         }
     }
 }
 
 template <int width>
-void store_batch(const ParticleBatch<width>& batch, int first, std::vector<Particle>& bucket) {
-    for (int lane = 0; lane < width; ++lane) {
-        for (int d = 0; d < 3; ++d) {
-            bucket[first + lane].coord[d] = batch.coord[d][lane];
-            bucket[first + lane].velocity[d] = batch.velocity[d][lane];
+void store_batch(const ParticleBatch<width>& batch, int first, ParticleBin& bucket) {
+    double* xs[3] = {bucket.x(), bucket.y(), bucket.z()};
+    double* vs[3] = {bucket.vx(), bucket.vy(), bucket.vz()};
+    for (int d = 0; d < 3; ++d) {
+        for (int lane = 0; lane < width; ++lane) {
+            xs[d][first + lane] = batch.coord[d][lane];
+            vs[d][first + lane] = batch.velocity[d][lane];
         }
     }
 }
 
 // One group of particles of a bucket: the kick, then the flows in order. Store only a completed batch.
 template <int width>
-bool advance_batch(BucketFlow& flow, const Domain& domain, std::vector<Particle>& bucket, int first,
-                   const Vector3I& bucket_cell, double impulse, std::span<const AxisFlow> flows) {
+bool advance_batch(BucketFlow& flow, const Domain& domain, ParticleBin& bucket, int first, const Vector3I& bucket_cell,
+                   double impulse, std::span<const AxisFlow> flows) {
     ParticleBatch<width> batch;
     load_batch(domain, bucket, first, bucket_cell, batch);
     if (impulse != 0) {
@@ -372,9 +375,9 @@ bool advance_open_axis(int axis, BucketFlow& flow, ParticleBatch<1>& batch, doub
 
 // A particle of a bucket near open walls, alone: the kick, then the flows in order
 // until a wall absorbs it.
-bool advance_open_particle(BucketFlow& flow, const Domain& domain, const PathPolicy& walls,
-                           std::vector<Particle>& bucket, int index, const Vector3I& bucket_cell, double impulse,
-                           std::span<const AxisFlow> flows, Field3d& current, Face& absorbed) {
+bool advance_open_particle(BucketFlow& flow, const Domain& domain, const PathPolicy& walls, ParticleBin& bucket,
+                           int index, const Vector3I& bucket_cell, double impulse, std::span<const AxisFlow> flows,
+                           Field3d& current, Face& absorbed) {
     ParticleBatch<1> batch;
     load_batch(domain, bucket, index, bucket_cell, batch);
     if (impulse != 0) {
@@ -413,7 +416,10 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
     for (int i = 0; i < size.x(); ++i) {
         for (int j = 0; j < size.y(); ++j) {
             for (int k = 0; k < size.z(); ++k) {
-                std::vector<Particle>& bucket = particles(i, j, k);
+                if (!particles.contains(i, j, k)) {
+                    continue;
+                }
+                ParticleBin& bucket = particles(i, j, k);
                 if (bucket.empty()) {
                     continue;
                 }
@@ -433,7 +439,7 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
 
                 if (reaches_wall(domain, boundaries, walls, bucket_cell)) {
                     SpeciesStepState& loss = losses[omp_get_thread_num()];
-                    for (int n = std::ssize(bucket) - 1; n >= 0 && valid; --n) {
+                    for (int n = static_cast<int>(bucket.size()) - 1; n >= 0 && valid; --n) {
                         Face absorbed = Face::UNAVAILABLE;
                         valid = advance_open_particle(flow, domain, walls, bucket, n, bucket_cell, impulse, flows,
                                                       current, absorbed);
@@ -441,19 +447,19 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                             continue;
                         }
                         loss.add_loss(absorbed,
-                                      get_energy_particle(bucket[n].velocity, particles.mass(), particles.mpw()));
-                        std::swap(bucket[n], bucket.back());
-                        bucket.pop_back();
+                                      get_energy_particle(bucket.velocity(n), particles.mass(), particles.mpw()));
+                        bucket.swap_and_pop(n);
                     }
                 } else {
                     int first = 0;
-                    if (std::ssize(bucket) >= BATCH_THRESHOLD) {
-                        for (; first + BATCH_WIDTH <= std::ssize(bucket) && valid; first += BATCH_WIDTH) {
+                    const int npart = static_cast<int>(bucket.size());
+                    if (npart >= BATCH_THRESHOLD) {
+                        for (; first + BATCH_WIDTH <= npart && valid; first += BATCH_WIDTH) {
                             valid =
                                 advance_batch<BATCH_WIDTH>(flow, domain, bucket, first, bucket_cell, impulse, flows);
                         }
                     }
-                    for (; first < std::ssize(bucket) && valid; ++first) {
+                    for (; first < npart && valid; ++first) {
                         valid = advance_batch<1>(flow, domain, bucket, first, bucket_cell, impulse, flows);
                     }
                 }
@@ -462,17 +468,17 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
                 // Particles that left the bucket cell, possibly through a periodic seam.
                 const int cell = domain.sind(i, j, k);
                 std::vector<Particle>& outbox = moved_particles[omp_get_thread_num()];
-                for (int n = std::ssize(bucket) - 1; n >= 0; --n) {
-                    Particle& p = bucket[n];
-                    if (!domain.contains(p.coord)) {
-                        p.coord = boundaries.wrap_periodic(p.coord, domain);
+                for (int n = static_cast<int>(bucket.size()) - 1; n >= 0; --n) {
+                    Vector3R c = bucket.coord(n);
+                    if (!domain.contains(c)) {
+                        c = boundaries.wrap_periodic(c, domain);
+                        bucket.set_coord(n, c);
                     }
-                    const Vector3I target = domain.storage_cell_index(p.coord);
+                    const Vector3I target = domain.storage_cell_index(c);
                     const int target_cell = domain.sind(target.x(), target.y(), target.z());
                     if (target_cell != cell) {
-                        outbox.push_back(p);
-                        std::swap(p, bucket.back());
-                        bucket.pop_back();
+                        outbox.push_back(bucket.get(n));
+                        bucket.swap_and_pop(n);
                     }
                 }
             }

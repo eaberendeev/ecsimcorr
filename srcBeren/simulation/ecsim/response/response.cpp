@@ -100,7 +100,7 @@ void fill_row_positions(const std::array<int, box_entries>& canonical, std::arra
 }   // namespace
 
 ResponseLayout response_layout(const Operator& response, const Domain& domain, const std::vector<int>& unknown_index,
-                               const std::vector<int>& storage_index) {
+                               const std::vector<int>& storage_index, const std::vector<int>& row_to_global) {
     RECORD_TIMER;
     const std::array<std::array<int, box_entries>, 3> canonical{canonical_positions(0), canonical_positions(1),
                                                                 canonical_positions(2)};
@@ -111,6 +111,7 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 
     const Grid& grid = domain.grid;
     const int n = response.rows();
+    assert(row_to_global.empty() || std::ssize(row_to_global) == n);
     int full_row = 0;
     for (int c2 = 0; c2 < 3; ++c2) {
         Vector3I lo, hi;
@@ -135,7 +136,8 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
             continue;
         }
 
-        const std::array<int, 4> node = grid.pos_vind_range(storage_index[row]);
+        const int global_row = row_to_global.empty() ? row : row_to_global[row];
+        const std::array<int, 4> node = grid.pos_vind_range(storage_index[global_row]);
         const int c1 = node[3];
         bool regular = true;
         for (int c2 = 0; c2 < 3 && regular; ++c2) {
@@ -167,15 +169,15 @@ namespace {
 // Sorted columns of one row of response_pattern(). The couplings come in the order
 // of a regular row, so only rows with periodic joins are sorted; the I-M row, also
 // sorted, is merged in.
-void pattern_row(int row, const Domain& domain, const std::array<bool, 3>& periodic,
+void pattern_row(int global_row, const Domain& domain, const std::array<bool, 3>& periodic,
                  const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
-                 const std::vector<int8_t>& active_rows, const Operator* united_with,
+                 const std::vector<int8_t>& active_rows, const Operator* united_with, int united_row_offset,
                  const std::array<std::vector<std::array<int, 4>>, 3>& couplings, std::vector<int>& columns,
                  std::vector<int>& merged) {
     const Grid& grid = domain.grid;
     columns.clear();
-    if (active_rows.empty() || active_rows[row]) {
-        const std::array<int, 4> node = grid.pos_vind_range(storage_index[row]);
+    if (active_rows.empty() || active_rows[global_row]) {
+        const std::array<int, 4> node = grid.pos_vind_range(storage_index[global_row]);
         bool sorted = true;
         for (const std::array<int, 4>& coupling : couplings[node[3]]) {
             Vector3I neighbor(node[0] + coupling[0], node[1] + coupling[1], node[2] + coupling[2]);
@@ -197,27 +199,32 @@ void pattern_row(int row, const Domain& domain, const std::array<bool, 3>& perio
         }
     }
     if (united_with != nullptr) {
-        const int begin = united_with->outerIndexPtr()[row];
-        const int end = united_with->outerIndexPtr()[row + 1];
-        merged.clear();
-        std::set_union(columns.begin(), columns.end(), united_with->innerIndexPtr() + begin,
-                       united_with->innerIndexPtr() + end, std::back_inserter(merged));
-        columns.swap(merged);
+        const int u_row = global_row - united_row_offset;
+        if (u_row >= 0 && u_row < united_with->rows()) {
+            const int begin = united_with->outerIndexPtr()[u_row];
+            const int end = united_with->outerIndexPtr()[u_row + 1];
+            merged.clear();
+            std::set_union(columns.begin(), columns.end(), united_with->innerIndexPtr() + begin,
+                           united_with->innerIndexPtr() + end, std::back_inserter(merged));
+            columns.swap(merged);
+        }
     }
 }
 }   // namespace
 
 Operator response_pattern(const Domain& domain, const std::array<bool, 3>& periodic,
                           const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
-                          const std::vector<int8_t>& active_rows, const Operator* united_with) {
+                          const std::vector<int8_t>& active_rows, const Operator* united_with,
+                          const std::vector<int>& row_to_global, int united_row_offset) {
     RECORD_TIMER;
     constexpr int chunk_rows = 1024;
-    const int n = std::ssize(storage_index);
-    assert((active_rows.empty() || std::ssize(active_rows) == n) && "one flag per unknown");
+    const int total_cols = std::ssize(storage_index);
+    const int n = row_to_global.empty() ? total_cols : std::ssize(row_to_global);
+    assert((active_rows.empty() || std::ssize(active_rows) == total_cols) && "one flag per unknown");
     const std::array<std::vector<std::array<int, 4>>, 3> couplings{ordered_couplings(0), ordered_couplings(1),
                                                                    ordered_couplings(2)};
 
-    Operator pattern(n, n);
+    Operator pattern(n, total_cols);
     const VectorView<int> starts(pattern.outerIndexPtr(), n + 1);
     // Rows are generated once into chunk buffers, then copied behind their row starts.
     const int chunks = (n + chunk_rows - 1) / chunk_rows;
@@ -228,8 +235,9 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
 #pragma omp for schedule(dynamic, 1)
         for (int chunk = 0; chunk < chunks; ++chunk) {
             for (int row = chunk * chunk_rows; row < std::min(n, (chunk + 1) * chunk_rows); ++row) {
-                pattern_row(row, domain, periodic, unknown_index, storage_index, active_rows, united_with, couplings,
-                            columns, merged);
+                const int global_row = row_to_global.empty() ? row : row_to_global[row];
+                pattern_row(global_row, domain, periodic, unknown_index, storage_index, active_rows, united_with,
+                            united_row_offset, couplings, columns, merged);
                 starts[row + 1] = std::ssize(columns);
                 chunk_columns[chunk].insert(chunk_columns[chunk].end(), columns.begin(), columns.end());
             }
@@ -257,13 +265,15 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
 
 void mark_occupied_cells(const ParticlesArray& species, Array3D<int8_t>& occupied) {
     RECORD_TIMER;
-    assert(occupied.size() == species.cells().size() && "one flag per storage cell");
+    assert(occupied.sizes() == species.cells().sizes() && "one flag per storage cell");
 #pragma omp parallel for schedule(static)
     for (int cell = 0; cell < species.size(); ++cell) {
-        if (!species(cell).empty()) {
+        if (species.contains(cell) && !species(cell).empty()) {
             occupied(cell) = 1;
         }
     }
+
+    Mpi::allreduce(occupied.data().data(), static_cast<int>(std::ssize(occupied.data())), Mpi::Op::Max);
 }
 
 namespace {
@@ -337,14 +347,18 @@ void add_regular_row(int row, int rowIdx, const Block_t& block, const ResponseLa
 template <typename RowIdx, int baseDir, typename Block_t>
 void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, const Domain& domain,
                     const std::vector<int>& unknown_index, const ResponseLayout& layout, double tolerance,
-                    Operator& response) {
+                    Operator& response, const std::vector<int>* local_row_of_unknown) {
     for (int x1 = 0; x1 < RowIdx::size_x; ++x1) {
         for (int y1 = 0; y1 < RowIdx::size_y; ++y1) {
             for (int z1 = 0; z1 < RowIdx::size_z; ++z1) {
-                const int row =
+                const int unknown =
                     unknown_index[domain.vind(i_cell + x1 + RowIdx::offset_x, j_cell + y1 + RowIdx::offset_y,
                                               k_cell + z1 + RowIdx::offset_z, RowIdx::dir)];
 
+                if (unknown < 0) {
+                    continue;
+                }
+                const int row = local_row_of_unknown ? (*local_row_of_unknown)[unknown] : unknown;
                 if (row < 0) {
                     continue;
                 }
@@ -377,86 +391,24 @@ void add_block_rows(int i_cell, int j_cell, int k_cell, const Block_t& block, co
 }
 
 // Response of the particles of one species in one cell, added to `tmpBlock`.
-void accumulate_cell_particles(const std::vector<Particle>& currVec, const ParticlesArray& species,
-                               const Field3d& fieldB, const Domain& domain, const double dt,
-                               [[maybe_unused]] const Vector3I& storage_cell, Block& tmpBlock,
+void accumulate_cell_particles(const ParticleBin& currBin, const ParticlesArray& species, const Field3d& fieldB,
+                               const Domain& domain, const double dt, const Vector3I& storage_cell, Block& tmpBlock,
                                PredictedCurrent* current) {
-    const Vector3R first_coord = domain.to_cell_coordinates(currVec.front().coord);
-    const Vector3I cell_origin = checked_floor_index(first_coord);
-
-    if (currVec.size() >= 64) {
-        constexpr int buffSize = 16;
-        std::array<std::array<Particle, buffSize>, 8> particleBuffers;
-        std::array<int, 8> accumulatedCount{};
-
-        for (const Particle& particle : currVec) {
-            const Vector3R& coord = particle.coord;
-            const Vector3R coordLoc = domain.to_cell_coordinates(coord);
-            const Vector3I shifted_origin = linear_half_shifted_origin(coordLoc, cell_origin);
-            const int kindX = cell_origin.x() - shifted_origin.x();
-            const int kindY = cell_origin.y() - shifted_origin.y();
-            const int kindZ = cell_origin.z() - shifted_origin.z();
-
-            const int currKind = (kindX * 2 + kindY) * 2 + kindZ;
-            assert(currKind >= 0 && currKind < 8);
-
-            particleBuffers[currKind][accumulatedCount[currKind]] = particle;
-            accumulatedCount[currKind] += 1;
-
-            if (accumulatedCount[currKind] == buffSize) {
-                update_Lmat2<buffSize>(VectorView<const Particle>(particleBuffers[currKind].data(), buffSize), domain,
-                                       species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                accumulatedCount[currKind] = 0;
-            }
-        }
-
-        for (int kind = 0; kind < 8; ++kind) {
-            const int accumulated = accumulatedCount[kind];
-            int offset = 0;
-            if (accumulated >= 8) {
-                update_Lmat2<8>(VectorView<const Particle>(&particleBuffers[kind][offset], 8), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                offset += 8;
-            }
-            if (accumulated - offset >= 4) {
-                update_Lmat2<4>(VectorView<const Particle>(&particleBuffers[kind][offset], 4), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                offset += 4;
-            }
-            if (accumulated - offset >= 2) {
-                update_Lmat2<2>(VectorView<const Particle>(&particleBuffers[kind][offset], 2), domain, species.charge(),
-                                species.mass(), species.mpw(), fieldB, dt, tmpBlock, current);
-                offset += 2;
-            }
-            if (accumulated - offset >= 1) {
-                update_Lmat2(particleBuffers[kind][offset], domain, species.charge(), species.mass(), species.mpw(),
-                             fieldB, dt, tmpBlock, current);
-                offset += 1;
-            }
-            assert(accumulated == offset);
-        }
-    } else {
-        for (const Particle& particle : currVec) {
-            update_Lmat2(particle, domain, species.charge(), species.mass(), species.mpw(), fieldB, dt, tmpBlock,
-                         current);
-        }
-    }
-
-    assert(to_storage_index(cell_origin) == storage_cell && "particles are grouped by their storage cell");
+    accumulate_bin_response(currBin, domain, storage_cell, species.charge(), species.mass(), species.mpw(), fieldB, dt,
+                            tmpBlock, current);
 }
 
 // Add the predicted current of a cell to `field`, the buffer starting one node
 // below the cell. Cells of one color never share a node, so no atomics.
 void add_predicted_current(const PredictedCurrent& buffer, const Vector3I& storage_cell, Field3d& field) {
     const Vector3I start = storage_cell - Vector3I::Constant(1);
-    const Vector3I sizes = field.sizes();
     for (int n = 0; n < 3; ++n) {
         const int ix = start.x() + n;
         for (int m = 0; m < 3; ++m) {
             const int iy = start.y() + m;
             for (int l = 0; l < 3; ++l) {
                 const int iz = start.z() + l;
-                if (ix < 0 || iy < 0 || iz < 0 || ix >= sizes.x() || iy >= sizes.y() || iz >= sizes.z()) {
+                if (!field.local_contains(ix, iy, iz)) {
                     continue;
                 }
 
@@ -473,13 +425,17 @@ void add_predicted_current(const PredictedCurrent& buffer, const Vector3I& stora
 // `current`, the predicted current of the cell is added to it.
 void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Field3d& fieldB, const Domain& domain,
                      const double dt, const std::vector<int>& unknown_index, const ResponseLayout& layout,
-                     const Vector3I& storage_cell, Block& tmpBlock, Operator& response, Field3d* current) {
+                     const Vector3I& storage_cell, Block& tmpBlock, Operator& response, Field3d* current,
+                     const std::vector<int>* local_row_of_unknown) {
     const auto [i, j, k] = storage_cell.split();
     PredictedCurrent cellCurrent;
     bool isEmpty = true;
     for (const ParticlesArray* species : charged) {
-        const std::vector<Particle>& currVec = (*species)(i, j, k);
-        if (currVec.empty()) {
+        if (!species->contains(i, j, k)) {
+            continue;
+        }
+        const ParticleBin& currBin = (*species)(i, j, k);
+        if (currBin.empty()) {
             continue;
         }
 
@@ -488,16 +444,19 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
             cellCurrent.zero();
         }
         isEmpty = false;
-        accumulate_cell_particles(currVec, *species, fieldB, domain, dt, storage_cell, tmpBlock,
+        accumulate_cell_particles(currBin, *species, fieldB, domain, dt, storage_cell, tmpBlock,
                                   current ? &cellCurrent : nullptr);
     }
     if (isEmpty) {
         return;
     }
 
-    add_block_rows<XIndexer, 0>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
-    add_block_rows<YIndexer, 3>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
-    add_block_rows<ZIndexer, 6>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response);
+    add_block_rows<XIndexer, 0>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response,
+                                local_row_of_unknown);
+    add_block_rows<YIndexer, 3>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response,
+                                local_row_of_unknown);
+    add_block_rows<ZIndexer, 6>(i, j, k, tmpBlock, domain, unknown_index, layout, response_value_tolerance, response,
+                                local_row_of_unknown);
     if (current) {
         add_predicted_current(cellCurrent, storage_cell, *current);
     }
@@ -514,7 +473,7 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
 template <ShapeType ST>
 void accumulate_species(const Species& species, const Field3d& fieldB, const Domain& domain, const double dt,
                         const std::vector<int>& unknown_index, const ResponseLayout& layout, Operator& response,
-                        Field3d* current) {
+                        Field3d* current, const std::vector<int>* local_row_of_unknown) {
     static_assert(ST == ShapeType::Linear, "ECSIM response supports Linear shape only");
     RECORD_TIMER;
     std::vector<const ParticlesArray*> charged;
@@ -527,23 +486,36 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
         return;
     }
 
-    const Vector3I cells = charged.front()->cells().size();
+    const Vector3I cells = charged.front()->cells().sizes();
+    const Vector3I local_begin = charged.front()->cells().local_begin();
+    const Vector3I local_end = local_begin + charged.front()->cells().local_extent();
     for ([[maybe_unused]] const ParticlesArray* sp : charged) {
         assert(sp->cells().size() == cells && "species share the cell grid");
     }
 
-    const CellTiles tiles(cells, domain.num_cells(), 2, omp_get_max_threads());
+    const CellTiles tiles(cells, domain.num_cells(), 2);
+    const auto local_colors = tiles.active_colors_in(local_begin, local_end, [&](int x, int y, int z) {
+        for (const ParticlesArray* sp : charged) {
+            if (!(*sp)(x, y, z).empty()) {
+                return true;
+            }
+        }
+        return false;
+    });
 
 #pragma omp parallel
     {
         timer::FlatTimer timerOMP("OMP section", -1, timer::MeasureUnit::byte);
         Block tmpBlock;
-        for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
+        for (const std::vector<Vector3I>& tiles_of_color : local_colors) {
+            if (tiles_of_color.empty()) {
+                continue;
+            }
 #pragma omp for schedule(dynamic, 1)
             for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
-                tiles.for_each_cell(tiles_of_color[t], [&](const Vector3I& cell) {
+                tiles.for_each_cell_in(tiles_of_color[t], local_begin, local_end, [&](const Vector3I& cell) {
                     accumulate_cell(charged, fieldB, domain, dt, unknown_index, layout, cell, tmpBlock, response,
-                                    current);
+                                    current, local_row_of_unknown);
                 });
             }
         }
@@ -551,6 +523,6 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
 }
 
 template void accumulate_species<ShapeType::Linear>(const Species&, const Field3d&, const Domain&, double,
-                                                    const std::vector<int>&, const ResponseLayout&, Operator&,
-                                                    Field3d*);
+                                                    const std::vector<int>&, const ResponseLayout&, Operator&, Field3d*,
+                                                    const std::vector<int>*);
 }   // namespace ecsim_response

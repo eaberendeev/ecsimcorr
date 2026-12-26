@@ -45,15 +45,25 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
     const double m1 = charged->mass();
     const double m2 = neutrals->mass();
 
-#pragma omp parallel
+    const int nthr = omp_get_max_threads();
+    std::vector<std::vector<Particle>> spawned_electrons(nthr);
+    std::vector<std::vector<Particle>> spawned_ions(nthr);
+    const CellArray<ParticleBin>& charged_cells = charged->cells();
+    const int local_cells = charged_cells.local_size();
+
+#pragma omp parallel num_threads(nthr)
     {
         timer::FlatTimer ompTimer("OMP section");
+        const int tid = omp_get_thread_num();
         ColliderWithNeutrals collider(n0_, scheme, opts);
 
-#pragma omp for schedule(static)
-        for (int pk = 0; pk < charged->size(); pk++) {
-            int pInCell = (*charged)(pk).size();
-            int nInCell = (*neutrals)(pk).size();
+#pragma omp for schedule(dynamic, 32)
+        for (int lc = 0; lc < local_cells; ++lc) {
+            const int pk = charged_cells.global_index(lc);
+            ParticleBin& charged_cell = charged->cells().data()[lc];
+            ParticleBin& neutrals_data = neutrals->cells().data()[lc];
+            const int pInCell = static_cast<int>(charged_cell.size());
+            const int nInCell = static_cast<int>(neutrals_data.size());
             if (pInCell == 0 || nInCell == 0) {
                 continue;
             }
@@ -62,41 +72,44 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
             rndEng.discard(static_cast<int64_t>(pk) * collisionStreamStride);
 
             double n_neutrals = nInCell / (double) neutrals->particles_per_cell();
-            std::vector<Particle>& neutrals_data = (*neutrals)(pk);
             int current_neutral_count = nInCell;
 
             for (int i = 0; i < pInCell && current_neutral_count > 0; i++) {
                 std::uniform_int_distribution<> dis(0, current_neutral_count - 1);
                 int randomIndex = dis(rndEng);
 
-                Vector3R v1 = (*charged)(pk)[i].velocity;
-                Vector3R v2 = neutrals_data[randomIndex].velocity;
+                Vector3R v1 = charged_cell.velocity(i);
+                Vector3R v2 = neutrals_data.velocity(randomIndex);
 
                 const auto [is_collided, ve, vi] =
                     collider.collision_with_neutral(v1, v2, m1, m2, n_neutrals, dt, 1.0 / dt);
 
                 if (is_collided) {
-                    Vector3R coord = neutrals_data[randomIndex].coord;
-                    Particle pe(coord, ve);
-                    Particle pi(coord, vi);
+                    Vector3R coord = neutrals_data.coord(randomIndex);
+                    spawned_electrons[tid].emplace_back(coord, ve);
+                    spawned_ions[tid].emplace_back(coord, vi);
 
-                    electrons->add_particle(pe);
-                    ions->add_particle(pi);
-
-                    (*charged)(pk)[i].velocity = v1;
-                    std::swap(neutrals_data[randomIndex], neutrals_data[current_neutral_count - 1]);
+                    charged_cell.set_velocity(i, v1);
+                    neutrals_data.swap_and_pop(randomIndex);
                     current_neutral_count--;
                 } else {
-                    (*charged)(pk)[i].velocity = v1;
-                    neutrals_data[randomIndex].velocity = v2;
+                    charged_cell.set_velocity(i, v1);
+                    neutrals_data.set_velocity(randomIndex, v2);
                 }
-            }
-
-            if (current_neutral_count < static_cast<int>(neutrals_data.size())) {
-                neutrals_data.resize(current_neutral_count);
             }
         }
     }
+
+    for (int t = 0; t < nthr; ++t) {
+        for (const Particle& pe : spawned_electrons[t]) {
+            electrons->add_particle(pe);
+        }
+        for (const Particle& pi : spawned_ions[t]) {
+            ions->add_particle(pi);
+        }
+    }
+    electrons->exchange_pending();
+    ions->exchange_pending();
 
     baseRndEng_.discard(charged->size() * collisionStreamStride);
 }

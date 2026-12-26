@@ -26,7 +26,8 @@ class OpenBoundaryConditionArray : public FieldBoundaryCondition, public Particl
         epss_[0] = 1e-10;
     }
 
-    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
+    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                           int row_offset = 0, int num_rows = -1) override;
     ParticleFateResult classify_particle(const Particle& p, const ParticlesArray& particles, const Domain& domain,
                                          Face hit_face = Face::UNAVAILABLE) const override;
 
@@ -40,6 +41,29 @@ class OpenBoundaryConditionArray : public FieldBoundaryCondition, public Particl
 
    private:
     struct Unavailable {};
+
+    struct FieldMaskCache {
+        Vector3I size{0, 0, 0};
+        Vector3I origin{0, 0, 0};
+        Vector3I alloc_size{0, 0, 0};
+        Vector3R cell_size{0.0, 0.0, 0.0};
+        bool has_cylinder = false;
+        double cyl_radius = 0.0;
+        std::vector<int> indices;
+    };
+
+    struct OperatorMaskCache {
+        Vector3I size{0, 0, 0};
+        Vector3R cell_size{0.0, 0.0, 0.0};
+        bool has_cylinder = false;
+        double cyl_radius = 0.0;
+        const int* storage_ptr = nullptr;
+        size_t storage_len = 0;
+        std::vector<char> outside;
+    };
+
+    FieldMaskCache field_cache_[3];   // 0: ELECTRIC/CURRENT, 1: MAGNETIC, 2: DENSITY
+    OperatorMaskCache op_cache_;
 
    public:
     std::array<double, maxBc> gaps_;
@@ -55,6 +79,10 @@ class PeriodicBoundaryCondition : public FieldBoundaryCondition {
     PeriodicBoundaryCondition(Face face) : FieldBoundaryCondition(face) {
     }
 
+    bool is_periodic_condition() const override {
+        return true;
+    }
+
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override;
 };
 
@@ -63,7 +91,8 @@ class OpenBoundaryCondition : public FieldBoundaryCondition, public ParticleBoun
     OpenBoundaryCondition(Face face, double gap = 0.0) : FieldBoundaryCondition(face), gap_(gap), eps_(1.e-10) {
     }
 
-    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
+    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                           int row_offset = 0, int num_rows = -1) override;
     ParticleFateResult classify_particle(const Particle& p, const ParticlesArray& particles, const Domain& domain,
                                          Face hit_face = Face::UNAVAILABLE) const override;
 
@@ -75,6 +104,19 @@ class OpenBoundaryCondition : public FieldBoundaryCondition, public ParticleBoun
 
     double gap_;
     double eps_;
+
+   private:
+    struct FieldMaskCache {
+        Vector3I size{0, 0, 0};
+        Vector3I origin{0, 0, 0};
+        Vector3I alloc_size{0, 0, 0};
+        Vector3R cell_size{0.0, 0.0, 0.0};
+        bool has_cylinder = false;
+        double cyl_radius = 0.0;
+        std::vector<int> indices;
+    };
+
+    FieldMaskCache field_cache_[3];
 };
 
 // Отражение электронов на Z-границе: если электрон внутри центрального круга
@@ -142,7 +184,8 @@ class Er0Condition : public OpenBoundaryCondition {
         }
     }
 
-    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
+    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                           int row_offset = 0, int num_rows = -1) override;
 
     void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& entries, const Domain& domain) const override {
         if (mode_ != Er0Mode::Solve) {

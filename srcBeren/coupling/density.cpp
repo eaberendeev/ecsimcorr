@@ -85,6 +85,7 @@ void flush_density_buffer(Field3d& density, const Buffer3d<Size>& buffer, const 
 template <ShapeFunction ShapeFn, int ShapeSize>
 void deposit_density_impl_reference(const ParticlesArray& species, Field3d& densityOnGrid) {
     RECORD_TIMER;
+    const CellArray<ParticleBin>& cells = species.cells();
     const double weight = species.is_neutral() ? species.mpw() : species.mpw() * species.charge();
     constexpr int N = 2 * ShapeSize;
     const Domain& domain = species.get_domain();
@@ -95,6 +96,9 @@ void deposit_density_impl_reference(const ParticlesArray& species, Field3d& dens
 
 #pragma omp parallel for schedule(dynamic, 64)
     for (int cell = 0; cell < species.size(); ++cell) {
+        if (!cells.contains(cell)) {
+            continue;
+        }
         for (const Particle& particle : species(cell)) {
             const Vector3R coord = domain.to_cell_coordinates(particle.coord);
             const Stencil3D<N> stencil = make_deposition_stencil<ShapeFn, N>(coord);
@@ -115,6 +119,7 @@ void deposit_density_impl_reference(const ParticlesArray& species, Field3d& dens
             }
         }
     }
+    allreduce_fields(densityOnGrid);
 }
 
 bool selected_cell(const CellLayers* selected, int i, int j, int k) {
@@ -124,7 +129,7 @@ bool selected_cell(const CellLayers* selected, int i, int j, int k) {
 template <ShapeType ST>
 void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid, const CellLayers* selected) {
     RECORD_TIMER;
-    const Array3D<std::vector<Particle>>& cells = species.cells();
+    const CellArray<ParticleBin>& cells = species.cells();
     const double weight = species.is_neutral() ? species.mpw() : species.mpw() * species.charge();
     // Linear density touches the two endpoints of its cell on each axis.
     // Quadratic density retains the shared four-node deposition envelope.
@@ -132,7 +137,7 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
     const Domain& domain = species.get_domain();
     const Grid& grid = domain.grid;
     (void) grid;
-    assert(cells.size() == grid.size());
+    assert(cells.sizes() == grid.size());
     assert(densityOnGrid.sizes() == grid.size() && densityOnGrid.nd() == 1);
     densityOnGrid.setZero();
 
@@ -142,7 +147,7 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
         constexpr int blockWidth = 2;
         constexpr int ompGranularity = std::max(1, 64 / blockWidth / blockWidth / blockWidth);
         constexpr int bufferSize = N + blockWidth - 1;
-        const Vector3I sizes = cells.size();
+        const Vector3I sizes = cells.sizes();
 
 #pragma omp for collapse(3) schedule(dynamic, ompGranularity)
         for (int i = 0; i < sizes.x(); i += blockWidth) {
@@ -160,6 +165,9 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
                         for (int y = 0; y < std::min(blockWidth, sizes.y() - j); ++y) {
                             for (int z = 0; z < std::min(blockWidth, sizes.z() - k); ++z) {
                                 if (!selected_cell(selected, i + x, j + y, k + z)) {
+                                    continue;
+                                }
+                                if (!cells.contains(i + x, j + y, k + z)) {
                                     continue;
                                 }
                                 const Vector3I cell_origin = origin + Vector3I(x, y, z);
@@ -200,6 +208,8 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
             }
         }
     }
+
+    allreduce_fields(densityOnGrid);
 }
 
 }   // namespace

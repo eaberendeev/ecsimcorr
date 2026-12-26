@@ -73,6 +73,8 @@ class Simulation {
 
     // Particles
     Species species;
+    // Deterministic name-sorted view of `species` for MPI-collective loops.
+    std::vector<ParticlesArray*> ordered_species;
     std::unordered_map<std::string, ParticleSources> particle_sources;
     std::map<std::string, std::reference_wrapper<ParticlesArray>> charged_species;
 

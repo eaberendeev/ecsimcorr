@@ -2,9 +2,11 @@
 
 #include <omp.h>
 
+#include <cstdint>
 #include <iterator>
 
 #include "particles/particle_array.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "utils/util.h"
 
@@ -20,21 +22,29 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
     constexpr int64_t largeNumber = 32;
 
     const bool useThreads = (count > parallelSpawnThreshold);
-
-    BucketLocks locks(useThreads);
-
-    // run-to run reproducible energy result
     const int nthr = useThreads ? omp_get_max_threads() : 1;
+    const int nprocs = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
+    const int begin_index = static_cast<int>(int64_t(count) * rank / nprocs);
+    const int end_index = static_cast<int>(int64_t(count) * (rank + 1) / nprocs);
+
     std::vector<double> energyArray(nthr, 0.0);
-    int accepted_count = 0;
-#pragma omp parallel if (useThreads) num_threads(nthr) reduction(+ : accepted_count)
+    std::vector<int> countArray(nthr, 0);
+    std::vector<std::vector<Particle>> particleBuffers(nthr);
+    for (int t = 0; t < nthr; ++t) {
+        particleBuffers[t].reserve(static_cast<size_t>((end_index - begin_index) / nthr + 1));
+    }
+
+#pragma omp parallel if (useThreads) num_threads(nthr)
     {
+        const int tid = omp_get_thread_num();
         timer::FlatTimer timer("OMP section");
-
         double threadLocalEnergy = 0.0;
+        int threadLocalCount = 0;
+        std::vector<Particle>& buffer = particleBuffers[tid];
 
-#pragma omp for
-        for (int i = 0; i < count; ++i) {
+#pragma omp for schedule(static)
+        for (int i = begin_index; i < end_index; ++i) {
             LehmerEngine engSpace = rng_space;
             LehmerEngine engMomentum = rng_momentum;
 
@@ -48,29 +58,30 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
             }
 
             if (!check_boundaries || domain.contains(particle.coord)) {
-                const Vector3I cell_id = species.get_domain().storage_cell_index(particle.coord);
-                assert(species.get_domain().grid.contains_cell_index(cell_id));
-                ++accepted_count;
+                ++threadLocalCount;
                 threadLocalEnergy += dist.get_energy(particle.velocity);
-
-                if (useThreads) {
-                    const int cell = species.get_domain().sind(cell_id.x(), cell_id.y(), cell_id.z());
-                    locks.lock(cell);
-                    species(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
-                    locks.unlock(cell);
-                } else {
-                    species.add_particle(particle);
-                }
+                buffer.push_back(particle);
             }
         }
 
-        energyArray[omp_get_thread_num()] = threadLocalEnergy;
+        energyArray[tid] = threadLocalEnergy;
+        countArray[tid] = threadLocalCount;
     }
 
     double energy = 0.0;
+    int accepted_count = 0;
+    size_t produced_count = 0;
     for (int i = 0; i < nthr; ++i) {
         energy += energyArray[i];
+        accepted_count += countArray[i];
+        produced_count += particleBuffers[i].size();
     }
+    std::vector<Particle> produced;
+    produced.reserve(produced_count);
+    for (auto& buffer : particleBuffers) {
+        produced.insert(produced.end(), buffer.begin(), buffer.end());
+    }
+    species.distribute_external_particles(produced);
 
     // update number generators
     rng_space.discard(largeNumber * count);
@@ -97,6 +108,7 @@ double distribute_initial_particles(ParticlesArray& species,
             add_particles_from_distribution(species, *dist, randGenSpace, randGenPulse, domain, 0.0, true).energy;
     }
 
+    Mpi::allreduce(total_energy, Mpi::Op::Sum);
     return total_energy;
 }
 
@@ -115,8 +127,6 @@ double inject_particles_step(ParticlesArray& species, std::vector<std::unique_pt
     LehmerEngine randGenPulse(hash(species.name(), 20) + 3 * timestep);
 
     for (const std::unique_ptr<IDistribution>& dist : distributions) {
-        // Advance the fractional rate once; count and energy describe the same
-        // particles after boundary clipping, including bound-injection drift.
         const InjectedParticles injected =
             add_particles_from_distribution(species, *dist, randGenSpace, randGenPulse, domain, dt, true);
         step_count += injected.count;

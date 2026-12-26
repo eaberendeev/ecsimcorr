@@ -29,6 +29,7 @@ class SimulationEcsimBase : public Simulation {
                         char** argv);
     ~SimulationEcsimBase();
     void init_fields() override;
+    void init_particles(const nlohmann::json& j) override;
     void prepare_step(const int timestep) override;
     void make_step(const int timestep) override = 0;
     virtual void diagnostic_values(Diagnostics& diagnostic) const = 0;
@@ -62,6 +63,14 @@ class SimulationEcsimBase : public Simulation {
     // энергия полей, поглощённая damping-слоями на текущем шаге
     double dampingEnergy_ = 0;
 
+    // Cached curl(B) from predict_electric_field, reused in endpoint_rhs within the same step.
+    Field3d curlB_cached_;
+    bool curlB_cached_valid_ = false;
+    // Reusable storage-sized scratch for predictor/endpoint RHS and E_full (zero per-step allocs).
+    Field3d rhs_scratch_;
+    Field3d fieldE_full_scratch_;
+    bool has_external_E_ = false;
+
    protected:
     bool charge_continuity_requested(int timestep);
     virtual void prepare_diagnostic_currents() = 0;
@@ -81,6 +90,13 @@ class SimulationEcsimBase : public Simulation {
     void initialize_diagnostic_outputs();
     std::unique_ptr<Diagnostics> diagnostic_ptr_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
+    // Lazily allocated global field buffers used ONLY when global-field
+    // diagnostics/recovery are configured alongside local padded fields.
+    Field3d diag_fieldEn_;
+    Field3d diag_fieldBn_;
+    Field3d diag_fieldE_external_;
+    Field3d diag_fieldBInit_;
+    bool diag_uses_global_buffers_ = false;
 };
 
 #endif

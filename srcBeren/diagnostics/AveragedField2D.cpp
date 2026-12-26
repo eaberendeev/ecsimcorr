@@ -16,7 +16,7 @@ void AveragedField2D::set_planes(const std::vector<double>& px, const std::vecto
 
 void AveragedField2D::add(const std::string& key, const Field3d& field, const Field3d* extra) {
     RECORD_TIMER;
-    if (field.capacity() == 0) {
+    if (field.size() == 0) {
         return;
     }
     auto [it, inserted] = accum_.try_emplace(key);
@@ -90,7 +90,7 @@ size_t AveragedField2D::stored_values() const {
     size_t result = 0;
     for (const auto& [key, planes] : accum_) {
         for (const auto& plane : planes) {
-            result += plane.values.capacity();
+            result += static_cast<size_t>(plane.values.size());
         }
     }
     return result;

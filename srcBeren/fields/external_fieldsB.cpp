@@ -6,10 +6,11 @@
 
 static void add_uniform_field(Field3d& field, double bx, double by, double bz) {
     RECORD_TIMER_PARAMS(sizeof(double) * field.data().size(), timer::MeasureUnit::byte);
-    auto sz = field.sizes();
-    for (int i = 0; i < sz.x(); ++i) {
-        for (int j = 0; j < sz.y(); ++j) {
-            for (int k = 0; k < sz.z(); ++k) {
+    const Vector3I b = field.storage_begin();
+    const Vector3I e = field.storage_end();
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            for (int k = b.z(); k < e.z(); ++k) {
                 field(i, j, k, Axis::X) += bx;
                 field(i, j, k, Axis::Y) += by;
                 field(i, j, k, Axis::Z) += bz;
@@ -26,22 +27,22 @@ void MagneticCosineFieldConfig::apply(Field3d& fieldB, const Domain& domain) con
 // Прототип локальной утилиты задания вихревого поля Bphi
 void set_Bphi(Field3d& fieldB, double Jz, double radius, double startz, double endz, const Domain& domain) {
     RECORD_TIMER_PARAMS(sizeof(double) * fieldB.data().size(), timer::MeasureUnit::byte);
-    const auto size_x = fieldB.sizes().x();
-    const auto size_y = fieldB.sizes().y();
-    const auto size_z = fieldB.sizes().z();
+    const Vector3I b = fieldB.storage_begin();
+    const Vector3I e = fieldB.storage_end();
     const Vector3R center = 0.5 * (domain.geom.box_min + domain.geom.box_max);
-    const double center_x = center.x(), center_y = center.y();
+    const double center_x = center.x();
+    const double center_y = center.y();
     const double eps_r = 1e-12;
 
     // Compare physical nodes directly: conversion with ceil can misclassify an
     // endpoint that was itself computed as a Yee-node coordinate.
-    for (int k = 0; k < size_z; ++k) {
+    for (int k = b.z(); k < e.z(); ++k) {
         const double z = domain.storage_node_position(0, 0, k, FieldType::MAGNETIC, 0).z();
         if (z < startz || z >= endz) {
             continue;
         }
-        for (int i = 0; i < size_x; ++i) {
-            for (int j = 0; j < size_y; ++j) {
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
                 // X-face node
                 const Vector3R bx_node = domain.storage_node_position(i, j, k, FieldType::MAGNETIC, 0);
                 double xx = bx_node.x() - center_x;

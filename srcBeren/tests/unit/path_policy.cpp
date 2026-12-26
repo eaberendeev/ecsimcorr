@@ -415,7 +415,7 @@ void particle_binning_checks_storage_before_access() {
         particles.add_particle(Particle(Vector3R((1.25 - ghost) * 0.5, 1.5, 3), Vector3R(0.0, 0.0, 0.0)));
         // A neighboring-bin move reaches raw zero for every ghost width,
         // including the lower halo when present.
-        particles(start.x(), start.y(), start.z()).front().coord.x() = (0.25 - ghost) * 0.5;
+        particles(start.x(), start.y(), start.z()).x()[0] = (0.25 - ghost) * 0.5;
         particles.update_cells(domain);
         check::equal(particles(0, ghost + 1, ghost + 1).size(), size_t(1),
                      "rebinning into lower allocated cell preserves the particle");

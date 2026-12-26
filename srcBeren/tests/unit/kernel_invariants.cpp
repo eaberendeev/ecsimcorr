@@ -454,9 +454,9 @@ void ecsim_response_matches_midpoint_current_and_work(bool varying_fields) {
     sp.add_particle(Particle(Vector3R(2.4, 3.2, 2.3), Vector3R(-0.01, 0.05, -0.03)));
     Field3d e(domain.size(), 3), b(domain.size(), 3), j0(domain.size(), 3), j1(domain.size(), 3), jp(domain.size(), 3);
     const Vector3R electric(0.02, -0.03, 0.01), magnetic(-0.2, 0.3, 0.1);
-    for (int i = 0; i < e.capacity(); ++i) {
-        e[i] = electric[i % 3] + (varying_fields ? 0.007 * std::sin(0.37 * i) : 0.0);
-        b[i] = magnetic[i % 3] + (varying_fields ? 0.03 * std::cos(0.23 * i) : 0.0);
+    for (int64_t i = 0; i < e.size(); ++i) {
+        e[i] = electric[static_cast<int>(i % 3)] + (varying_fields ? 0.007 * std::sin(0.37 * i) : 0.0);
+        b[i] = magnetic[static_cast<int>(i % 3)] + (varying_fields ? 0.03 * std::cos(0.23 * i) : 0.0);
     }
     j0.setZero();
     j1.setZero();
@@ -508,7 +508,7 @@ void response_pass_predicted_current_matches_reference() {
         }
     }
     Field3d b(domain.size(), 3), expected(domain.size(), 3), fused(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) {
+    for (int64_t i = 0; i < b.size(); ++i) {
         b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
     }
     expected.setZero();

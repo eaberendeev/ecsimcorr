@@ -16,6 +16,7 @@
 #include "core/vector3.h"
 #include "runtime/env_options.h"
 #include "runtime/logger.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "runtime/random.h"
 #include "utils/sgs.h"
@@ -88,9 +89,20 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
 
     std::vector<double> times(threadTimes.begin(), threadTimes.begin() + nthreads);
     std::sort(times.begin(), times.end());
-    const double tMin = times.front();
-    const double tMax = times.back();
+    double tMin = times.front();
+    double tMax = times.back();
     const double tMedian = (nthreads % 2) ? times[nthreads / 2] : 0.5 * (times[nthreads / 2 - 1] + times[nthreads / 2]);
+
+    // Note: COLLISION_STATS env var must be identical across all MPI ranks.
+    Mpi::allreduce(total.pairs, Mpi::Op::Sum);
+    Mpi::allreduce(total.variance_ge1, Mpi::Op::Sum);
+    Mpi::allreduce(total.modu_small, Mpi::Op::Sum);
+    Mpi::allreduce(total.sum_var, Mpi::Op::Sum);
+    Mpi::allreduce(total.max_var, Mpi::Op::Max);
+    Mpi::allreduce(total.max_pairs_per_cell, Mpi::Op::Max);
+    Mpi::allreduce(total.cells_skipped, Mpi::Op::Sum);
+    Mpi::allreduce(tMin, Mpi::Op::Min);
+    Mpi::allreduce(tMax, Mpi::Op::Max);
 
     std::ostringstream os;
     os << std::scientific << std::setprecision(3);
@@ -246,10 +258,11 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
         std::normal_distribution<double> normalDistr;
         std::vector<int> indices;
 
-#pragma omp for schedule(static) nowait
-        for (int pk = 0; pk < num_cells; pk++) {
-            std::vector<Particle>& cell = sp(pk);
-            const int N = cell.size();
+#pragma omp for schedule(dynamic, 32) nowait
+        for (int lc = 0; lc < sp.cells().local_size(); lc++) {
+            const int pk = sp.cells().global_index(lc);
+            ParticleBin& cell = sp.cells().data()[lc];
+            const int N = static_cast<int>(cell.size());
             if (N < 2) {
                 if (statsOn) {
                     ++threadStat.cells_skipped;
@@ -272,6 +285,15 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
                 threadStat.max_pairs_per_cell = std::max(threadStat.max_pairs_per_cell, cellPairs);
             }
 
+            auto do_collide = [&](int i1, int i2, double variance_factor) {
+                Vector3R v1 = cell.velocity(i1);
+                Vector3R v2 = cell.velocity(i2);
+                bin_collide(v1, v2, variance_numerator, plasma_factor, denominator_const, variance_factor, mu_over_m1,
+                            mu_over_m2, uniformDistr, normalDistr, rndEng, statsPtr);
+                cell.set_velocity(i1, v1);
+                cell.set_velocity(i2, v2);
+            };
+
             if (is_odd) {
                 // Case 1b: first 3 particles form 3 pairs with variance_factor=0.5
                 // Lazy Fisher-Yates for first 3 elements
@@ -279,12 +301,6 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
                     std::uniform_int_distribution<int> dist(k, N - 1);
                     std::swap(indices[k], indices[dist(rndEng)]);
                 }
-
-                auto do_collide = [&](int i1, int i2, double variance_factor) {
-                    bin_collide(cell[i1].velocity, cell[i2].velocity, variance_numerator, plasma_factor,
-                                denominator_const, variance_factor, mu_over_m1, mu_over_m2, uniformDistr, normalDistr,
-                                rndEng, statsPtr);
-                };
 
                 do_collide(indices[0], indices[1], 0.5);
                 do_collide(indices[1], indices[2], 0.5);
@@ -306,10 +322,7 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
                     std::swap(indices[k], indices[dist1(rndEng)]);
                     std::uniform_int_distribution<int> dist2(k + 1, N - 1);
                     std::swap(indices[k + 1], indices[dist2(rndEng)]);
-
-                    bin_collide(cell[indices[k]].velocity, cell[indices[k + 1]].velocity, variance_numerator,
-                                plasma_factor, denominator_const, 1.0, mu_over_m1, mu_over_m2, uniformDistr,
-                                normalDistr, rndEng, statsPtr);
+                    do_collide(indices[k], indices[k + 1], 1.0);
                 }
             }
         }
@@ -385,12 +398,13 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
         std::vector<int> indices_large;
         std::vector<int> indices_small;
 
-#pragma omp for schedule(static) nowait
-        for (int pk = 0; pk < num_cells; pk++) {
-            std::vector<Particle>& cell1 = sp1(pk);
-            std::vector<Particle>& cell2 = sp2(pk);
-            const int N1 = cell1.size();
-            const int N2 = cell2.size();
+#pragma omp for schedule(dynamic, 32) nowait
+        for (int lc = 0; lc < sp1.cells().local_size(); lc++) {
+            const int pk = sp1.cells().global_index(lc);
+            ParticleBin& cell1 = sp1.cells().data()[lc];
+            ParticleBin& cell2 = sp2.cells().data()[lc];
+            const int N1 = static_cast<int>(cell1.size());
+            const int N2 = static_cast<int>(cell2.size());
             if (N1 == 0 || N2 == 0) {
                 if (statsOn) {
                     ++threadStat.cells_skipped;
@@ -454,9 +468,12 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
                     idx2 = indices_large[first_ind];
                 }
 
-                bin_collide(cell1[idx1].velocity, cell2[idx2].velocity, variance_numerator, plasma_factor,
-                            denominator_const, 1.0, mu_over_m1, mu_over_m2, uniformDistr, normalDistr, rndEng,
-                            statsPtr);
+                Vector3R v1 = cell1.velocity(idx1);
+                Vector3R v2 = cell2.velocity(idx2);
+                bin_collide(v1, v2, variance_numerator, plasma_factor, denominator_const, 1.0, mu_over_m1, mu_over_m2,
+                            uniformDistr, normalDistr, rndEng, statsPtr);
+                cell1.set_velocity(idx1, v1);
+                cell2.set_velocity(idx2, v2);
             }
         }
 

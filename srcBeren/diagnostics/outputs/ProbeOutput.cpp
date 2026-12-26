@@ -6,6 +6,7 @@
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "io/field_io.h"
 #include "runtime/logger.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "utils/util.h"
 
@@ -16,6 +17,9 @@ ProbeOutput::ProbeOutput(const std::vector<std::string>& species_names, const st
                          int interval)
     : species_names_(species_names), points_(points), interval_(interval), header_written_(false) {
     RECORD_TIMER;
+    if (!Mpi::is_root()) {
+        return;
+    }
     ensure_directory(".//Probes");
     fProbes_.open(".//Probes//probes.txt");
     if (!fProbes_.is_open()) {
@@ -35,10 +39,7 @@ void ProbeOutput::request_measurements(int timestep, DiagnosticMeasurements& mea
 
 void ProbeOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
-    if (timestep % interval_ != 0) {
-        return;
-    }
-    if (points_.empty()) {
+    if (timestep % interval_ != 0 || points_.empty() || !Mpi::is_root()) {
         return;
     }
 

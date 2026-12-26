@@ -32,46 +32,53 @@ struct BoundaryCrossing {
 
 // Sparse snapshots: only particles touching a wall consume entries. Each deposit
 // thread owns its vector; lookup happens after the deposit's OpenMP barrier.
-// sort_for_lookup() must be called once before the first find() of a step; it
-// orders each thread vector by particle pointer so find() can use binary search.
-// Do not call record() between sort_for_lookup() and the last find(): find()
-// returns a pointer into a per-thread vector, which push_back may reallocate.
-// The deposit classifies the exact wall hit, while the boundary handler only sees
-// the trial endpoint, so the fate must be looked up by particle pointer. The
-// lookup is sparse and only consulted for out-of-domain particles.
-// Particle addresses stay valid until apply_to_particles, before update_cells.
+// Keys are (storage cell index, slot within cell) so events are completely
+// independent of particle memory layout (AoS vs SoA).
+// sort_for_lookup() must be called once before the first find() of a step.
 class ParticleBoundaryEvents {
     struct Entry {
-        const Particle* particle;
+        uint64_t key;
         ParticleFateResult fate;
     };
 
+    static uint64_t make_key(int cell, int index) noexcept {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(cell)) << 32) | static_cast<uint32_t>(index);
+    }
+
     std::vector<std::vector<Entry>> threads_;
+    bool outside_ = false;
 
    public:
     ParticleBoundaryEvents() : threads_(omp_get_max_threads()) {
     }
 
-    void record(const Particle& p, ParticleFateResult fate) {
-        threads_[omp_get_thread_num()].push_back({&p, fate});
+    // Also track periodic exits, which need wrapping but have no clipped hit.
+    void mark_outside() {
+#pragma omp atomic write
+        outside_ = true;
+    }
+
+    bool has_outside() const {
+        return outside_;   // read only after the deposition barrier
+    }
+
+    void record(int cell, int index, ParticleFateResult fate) {
+        threads_[omp_get_thread_num()].push_back({make_key(cell, index), fate});
     }
 
     void sort_for_lookup() {
         RECORD_TIMER;
         for (auto& entries : threads_) {
-            std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
-                return std::less<const Particle*>{}(a.particle, b.particle);
-            });
+            std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
         }
     }
 
-    const ParticleFateResult* find(const Particle& p) const {
-        const Particle* key = &p;
+    const ParticleFateResult* find(int cell, int index) const {
+        const uint64_t key = make_key(cell, index);
         for (const auto& entries : threads_) {
-            const auto it = std::lower_bound(
-                entries.begin(), entries.end(), key,
-                [](const Entry& entry, const Particle* q) { return std::less<const Particle*>{}(entry.particle, q); });
-            if (it != entries.end() && it->particle == key) {
+            const auto it = std::lower_bound(entries.begin(), entries.end(), key,
+                                             [](const Entry& entry, uint64_t q) { return entry.key < q; });
+            if (it != entries.end() && it->key == key) {
                 return &it->fate;
             }
         }

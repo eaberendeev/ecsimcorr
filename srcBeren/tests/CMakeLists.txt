@@ -175,6 +175,17 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME python_checks COMMAND ${Python3_EXECUTABLE} -m unittest discover
         -s "${CMAKE_SOURCE_DIR}/../tests/integration" -p "test_*.py")
     set_tests_properties(python_checks PROPERTIES LABELS unit TIMEOUT 30)
+
+    if(BEREN_MPI_ENABLED AND MPIEXEC_EXECUTABLE)
+        set(MPI_TEST_ARGS --binary $<TARGET_FILE:beren3d> --mpirun "${MPIEXEC_EXECUTABLE}" --threads 1 --timeout 60)
+        if(USE_TIMERS)
+            list(APPEND MPI_TEST_ARGS --check-profiler)
+        endif()
+        add_test(NAME mpi_consistency
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../tests/integration/check_mpi_consistency.py"
+                ${MPI_TEST_ARGS})
+        set_tests_properties(mpi_consistency PROPERTIES LABELS "unit;mpi;integration" TIMEOUT 180 PROCESSORS 4)
+    endif()
 endif()
 
 add_custom_target(run_tests

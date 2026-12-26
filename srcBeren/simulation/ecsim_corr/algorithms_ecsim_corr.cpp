@@ -8,25 +8,57 @@
 #include "runtime/log_macros.h"
 #include "simulation_ecsim_corr.h"
 
-void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
-                                                                double predictor_power) {
+double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt, double predictor_power,
+                                           std::optional<double> kinetic) const {
     RECORD_TIMER;
     if (sort.is_neutral()) {
-        return;
+        return 1.0;
     }
-
-    const Field3d fieldEp_corr_full = 0.5 * (fieldE + fieldEn) + fieldE_external;
 
     const auto& currentOnGrid = sort.currentOnGrid;
     const auto& domain = sort.get_domain();
-
     const IndexRange irange = bc_handler.active_range(domain.grid);
 
-    const double corrected_field_power = dot_product_sum(fieldEp_corr_full, currentOnGrid, irange);
+    // Fused <0.5*(E + En) + E_ext, J> over owned [lo, hi) ∩ active_range (zero temporaries).
+    double corrected_field_power = 0.0;
+    const IndexRange sub = owned_subbox(domain.size(), irange);
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
+    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
+        const double* __restrict__ e0 = fieldE.data().data();
+        const double* __restrict__ e1 = fieldEn.data().data();
+        const double* __restrict__ eex = fieldE_external.data().data();
+        const double* __restrict__ jptr = currentOnGrid.data().data();
+        const bool has_eex = has_external_E_ && (fieldE_external.size() == fieldE.size());
+        const int len = 3 * (e.z() - b.z());
+#pragma omp parallel for collapse(2) reduction(+ : corrected_field_power) schedule(static)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                const int e0_off = fieldE.local_flat_index(i, j, b.z(), 0);
+                const int e1_off = fieldEn.local_flat_index(i, j, b.z(), 0);
+                const int j_off = currentOnGrid.local_flat_index(i, j, b.z(), 0);
+                double local_sum = 0.0;
+                if (has_eex) {
+                    const int ex_off = fieldE_external.local_flat_index(i, j, b.z(), 0);
+#pragma omp simd reduction(+ : local_sum)
+                    for (int k = 0; k < len; ++k) {
+                        local_sum += (0.5 * (e0[e0_off + k] + e1[e1_off + k]) + eex[ex_off + k]) * jptr[j_off + k];
+                    }
+                } else {
+#pragma omp simd reduction(+ : local_sum)
+                    for (int k = 0; k < len; ++k) {
+                        local_sum += 0.5 * (e0[e0_off + k] + e1[e1_off + k]) * jptr[j_off + k];
+                    }
+                }
+                corrected_field_power += local_sum;
+            }
+        }
+    }
+    Mpi::allreduce(corrected_field_power, Mpi::Op::Sum);
 
-    const double energyK = sort.get_kinetic_energy();
+    const double energyK = kinetic ? *kinetic : sort.get_kinetic_energy();
     if (energyK <= 0.0) {
-        return;
+        return 1.0;
     }
     // K' is the kinetic energy after the Boris predictor, including particles
     // whose saved wall fate has not yet been applied. Both P values are powers
@@ -42,31 +74,22 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 
     LOG_STEP("  lambda " << sort.name() << "=" << lambda << "\n");
 
-    int64_t totalParticles = 0;
-    timer::FlatTimer timerWrap("OMP section wrap");
-#pragma omp parallel reduction(+ : totalParticles)
-    {
-        timer::FlatTimer timerOMP("OMP section", sort.size());
-#pragma omp for schedule(dynamic, sort.omp_granularity())
-        for (auto pk = 0; pk < sort.size(); ++pk) {
-            std::vector<Particle>& currVec = sort(pk);
-            totalParticles += currVec.size();
-            for (auto& particle : currVec) {
-                particle.velocity = lambda * particle.velocity;
-            }
-        }
-
-        timerOMP.m = sizeof(double) * 3 * totalParticles;
-        timerOMP.unit = timer::MeasureUnit::byte;
-    }
-    timerWrap.m = sizeof(double) * 3 * totalParticles;
-    timerWrap.unit = timer::MeasureUnit::byte;
-    timerWrap.finish();
+    return lambda;
 }
 
-Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt) {
+void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
+                                                                double predictor_power, std::optional<double> kinetic) {
     RECORD_TIMER;
-    Field3d rhs = E + dt * (maxwell.curlB * B - J) + field_system.M * E;
+    const double lambda = velocity_scale(sort, dt, predictor_power, kinetic);
+    sort.scale_velocities(lambda);
+}
+
+Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt,
+                                          const Field3d* precomputed_curlB) {
+    RECORD_TIMER;
+    const Field3d curlB_owned = precomputed_curlB ? Field3d() : (maxwell.curlB * B);
+    const Field3d& curlB = precomputed_curlB ? *precomputed_curlB : curlB_owned;
+    Field3d rhs = field_system.fused_endpoint_rhs(E, curlB, J, dt);
     // Единая Дирихле-маска er0 (mode "solv") в правой части
     impose_dirichlet_rhs(rhs, bc_handler.electric_dirichlet(domain), domain);
     return rhs;
@@ -76,11 +99,25 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
                                                                       const Field3d& J, const double dt) {
     RECORD_TIMER;
 
-    const Field3d rhs = endpoint_rhs(E, B, J, dt);
-    Field3d solution = field_system.restrict(E);
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(field_system.IM, field_system.restrict_rhs(rhs),
-                                                                    solution, solution);
-    field_system.prolong(solution, rhs, En);
+    const Field3d* cached = (curlB_cached_valid_ && &B == &fieldB) ? &curlB_cached_ : nullptr;
+    curlB_cached_valid_ = false;
+    if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
+        field_system.allocate_field(rhs_scratch_, E.nd());
+    }
+    if (cached) {
+        field_system.fused_endpoint_rhs_into(E, *cached, J, dt, rhs_scratch_);
+    } else {
+        Field3d curlB_tmp;
+        field_system.allocate_field(curlB_tmp, B.nd());
+        Field3d unused_rhs;
+        field_system.allocate_field(unused_rhs, E.nd());
+        field_system.fused_predictor_rhs(E, B, J, dt, curlB_tmp, unused_rhs);
+        field_system.fused_endpoint_rhs_into(E, curlB_tmp, J, dt, rhs_scratch_);
+    }
+    const Field3d rhs_local = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
+    Field3d solution = field_system.restrict_local(E);
+    const double err = field_system.solve_maxwell(rhs_local, solution);
+    field_system.prolong_local(solution, rhs_scratch_, En);
     LOG_STEP("  corr solver error=" << err << "\n");
 }
 

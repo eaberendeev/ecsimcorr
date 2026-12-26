@@ -43,8 +43,9 @@ void BoundaryConditionHandler::apply_to_particles(
     const Domain& domain, ParticleBoundaryEvents* captured) {
     RECORD_TIMER;
 
-    Array3D<std::vector<Particle>>& data = particles.cells();
-    int nx = data.size().x(), ny = data.size().y(), nz = data.size().z();
+    CellArray<ParticleBin>& data = particles.cells();
+    const int ny = data.sizes().y();
+    const int nz = data.sizes().z();
 
     // Двухфазный подход без #pragma omp critical:
     // 1) параллельная фаза — условия классифицируют частицы и пишут только в
@@ -69,7 +70,8 @@ void BoundaryConditionHandler::apply_to_particles(
         // Классификатор частицы: возвращает true, если частица должна быть
         // удалена из ячейки. Не содержит никакого разделяемого состояния — все
         // записи идут в поточные буферы local_*[tid].
-        const auto classifyAndRecord = [&](const Particle& p, int ix, int iy, int iz) -> bool {
+        const auto classifyAndRecord = [&](const Particle& p, int cell_id, int slot_idx, int ix, int iy,
+                                           int iz) -> bool {
             if (domain.contains(p.coord)) {
                 return false;
             }
@@ -84,7 +86,7 @@ void BoundaryConditionHandler::apply_to_particles(
                 }
             }
 
-            const ParticleFateResult* saved = captured ? captured->find(p) : nullptr;
+            const ParticleFateResult* saved = captured ? captured->find(cell_id, slot_idx) : nullptr;
             const ParticleFateResult res = saved ? *saved : classify_particle(p, particles, domain);
             if (res.fate == ParticleFate::Removed) {
                 local_diag[tid].add_loss(res.face, get_energy_particle(p.velocity, particles.mass(), particles.mpw()));
@@ -101,18 +103,26 @@ void BoundaryConditionHandler::apply_to_particles(
             return true;
         };
 
+        const Vector3I begin = data.local_begin();
+        const Vector3I extent = data.local_extent();
 #pragma omp for collapse(3) schedule(dynamic, 32)
-        for (int ix = 0; ix < nx; ++ix) {
-            for (int iy = 0; iy < ny; ++iy) {
-                for (int iz = 0; iz < nz; ++iz) {
-                    std::vector<Particle>& cell = data(ix, iy, iz);
+        for (int li = 0; li < extent.x(); ++li) {
+            for (int lj = 0; lj < extent.y(); ++lj) {
+                for (int lk = 0; lk < extent.z(); ++lk) {
+                    const int ix = begin.x() + li;
+                    const int iy = begin.y() + lj;
+                    const int iz = begin.z() + lk;
+                    ParticleBin& cell = data(ix, iy, iz);
+                    if (cell.empty()) {
+                        continue;
+                    }
+                    const int cell_id = domain.sind(ix, iy, iz);
 
                     // Walk backwards: a swapped survivor was already processed.
-                    // Its saved event need not move with the particle's storage address.
-                    for (int i = std::ssize(cell) - 1; i >= 0; --i) {
-                        if (classifyAndRecord(cell[i], ix, iy, iz)) {
-                            std::swap(cell[i], cell.back());
-                            cell.pop_back();
+                    // Unvisited particles j < i keep their original (cell_id, j) key.
+                    for (int i = static_cast<int>(cell.size()) - 1; i >= 0; --i) {
+                        if (classifyAndRecord(cell.get(i), cell_id, i, ix, iy, iz)) {
+                            cell.swap_and_pop(i);
                         }
                     }
                 }

@@ -6,6 +6,7 @@ project(beren3d LANGUAGES CXX)
 option(BUILD_TESTS "Build test executables" OFF)
 option(USE_TIMERS "Build with flat and tree timers" OFF)
 option(ENABLE_COVERAGE "Instrument project for GCC gcov coverage" OFF)
+set(USE_MPI "AUTO" CACHE STRING "MPI support: AUTO, ON, OFF")
 set(MEMORY_TIMERS_LEVEL 0 CACHE STRING "Level of memory profiling: 0(disable), 1 (*llocators), 2 (+ memcpy, memset)")
 set(BEREN_GHOST_CELLS 1 CACHE STRING "Storage ghost layers for the entire simulation")
 if(NOT BEREN_GHOST_CELLS MATCHES "^[1-9][0-9]*$" OR BEREN_GHOST_CELLS GREATER 2147483647)
@@ -18,6 +19,30 @@ if(NOT USE_TIMERS AND MEMORY_TIMERS_LEVEL GREATER 0)
 endif()
 
 find_package(OpenMP REQUIRED)
+
+add_library(beren_mpi INTERFACE)
+set(BEREN_MPI_ENABLED OFF)
+if(USE_MPI STREQUAL "ON")
+    find_package(MPI REQUIRED COMPONENTS CXX)
+    target_link_libraries(beren_mpi INTERFACE MPI::MPI_CXX)
+    target_compile_definitions(beren_mpi INTERFACE BEREN_USE_MPI=1)
+    set(BEREN_MPI_ENABLED ON)
+elseif(USE_MPI STREQUAL "AUTO")
+    find_package(MPI QUIET COMPONENTS CXX)
+    if(MPI_CXX_FOUND)
+        target_link_libraries(beren_mpi INTERFACE MPI::MPI_CXX)
+        target_compile_definitions(beren_mpi INTERFACE BEREN_USE_MPI=1)
+        set(BEREN_MPI_ENABLED ON)
+        message(STATUS "MPI found: building with MPI support")
+    else()
+        message(STATUS "MPI not found: building single-rank version")
+    endif()
+elseif(USE_MPI STREQUAL "OFF")
+    message(STATUS "USE_MPI=OFF: building single-rank version")
+else()
+    message(FATAL_ERROR "USE_MPI must be AUTO, ON, or OFF (got '${USE_MPI}')")
+endif()
+
 
 # These settings apply to every project target, including new tests and tools.
 set(CMAKE_CXX_STANDARD 20)
@@ -56,7 +81,7 @@ add_executable(beren3d app/main.cpp)
 # OBJECT dependencies supply usage requirements transitively, but their object
 # files must be named directly by each executable. Preserve the existing archives.
 target_link_libraries(beren3d PRIVATE simulation diagnostics fields particles coupling utils
-    simulation_boundaries collisions beren_io beren_runtime configuration)
+    simulation_boundaries collisions beren_io beren_runtime configuration beren_mpi)
 install(TARGETS beren3d DESTINATION ${BIN_PATH})
 
 if(BUILD_TESTS)

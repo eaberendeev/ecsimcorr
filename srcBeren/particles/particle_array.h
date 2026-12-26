@@ -11,6 +11,7 @@
 #include "grid/domain.h"
 #include "include/config.h"
 #include "nlohmann/json.hpp"
+#include "particle_bin.h"
 #include "species_state.h"
 #include "utils/containers.h"
 
@@ -19,7 +20,16 @@ class ParticlesArray {
     const SpeciesParameters parameters_;
     // One shared simulation domain; its address and grid layout outlive this species.
     const Domain& domain_;
-    Array3D<std::vector<Particle>> cells_;
+    CellArray<ParticleBin> cells_;
+    std::vector<Particle> pending_;
+
+    struct LocalMigrant {
+        int dst_local;
+        Particle particle;
+    };
+
+    std::vector<std::vector<std::vector<LocalMigrant>>> update_local_out_;
+    std::vector<std::vector<std::vector<Particle>>> update_remote_out_;
 
    public:
     ParticlesArray(const nlohmann::json& config, const Domain& domain);
@@ -36,6 +46,11 @@ class ParticlesArray {
     SpeciesStepState step_state;
     void add_particle(const Particle& particle);
     void add_particles(const std::vector<Particle>& particles);
+    void exchange_pending();
+    void distribute_external_particles(std::vector<Particle>& particles);
+    void reduce_step_state();
+    // Scale all particle velocities in-place (SoA SIMD over velocity planes only).
+    void scale_velocities(double scale);
     // Drift and boundary handling must already have placed particles in their
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
     void update_cells(const Domain& domain);
@@ -49,6 +64,14 @@ class ParticlesArray {
 
     bool is_neutral() const noexcept {
         return charge() == 0 || name() == "Neutrals";
+    }
+
+    bool contains(int i, int j, int k) const {
+        return cells_.contains(i, j, k);
+    }
+
+    bool contains(int ix) const {
+        return cells_.contains(ix);
     }
 
     const SpeciesParameters& parameters() const noexcept {
@@ -67,11 +90,11 @@ class ParticlesArray {
         return parameters_.particles_per_cell;
     }
 
-    Array3D<std::vector<Particle>>& cells() {
+    CellArray<ParticleBin>& cells() {
         return cells_;
     }
 
-    const Array3D<std::vector<Particle>>& cells() const {
+    const CellArray<ParticleBin>& cells() const {
         return cells_;
     }
 
@@ -80,9 +103,7 @@ class ParticlesArray {
     }
 
     void swap_and_pop_particle(int cell, int index) {
-        std::vector<Particle>& particles = cells_(cell);
-        std::swap(particles[index], particles.back());
-        particles.pop_back();
+        cells_(cell).swap_and_pop(index);
     }
 
     virtual ~ParticlesArray() = default;
@@ -95,24 +116,24 @@ class ParticlesArray {
         return parameters_.macro_weight;
     }
 
-    std::vector<Particle>& operator()(int i) {
+    ParticleBin& operator()(int i) {
         return cells_(i);
     }
 
-    const std::vector<Particle>& operator()(int i) const {
+    const ParticleBin& operator()(int i) const {
         return cells_(i);
     }
 
-    std::vector<Particle>& operator()(int i, int j, int k) {
+    ParticleBin& operator()(int i, int j, int k) {
         return cells_(i, j, k);
     }
 
-    const std::vector<Particle>& operator()(int i, int j, int k) const {
+    const ParticleBin& operator()(int i, int j, int k) const {
         return cells_(i, j, k);
     }
 
-    int size() const {
-        return cells_.capacity();
+    int64_t size() const {
+        return cells_.size();
     }
 
     ParticleMoments diagnostic_moments() const;
@@ -133,9 +154,10 @@ class ParticlesArray {
     int64_t get_total_num_of_particles() const {
         int64_t count = 0;
 #pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : count)
-        for (int cell = 0; cell < size(); ++cell) {
-            count += std::ssize(cells_(cell));
+        for (int cell = 0; cell < cells_.local_size(); ++cell) {
+            count += std::ssize(cells_.data()[cell]);
         }
+        Mpi::allreduce(count, Mpi::Op::Sum);
         return count;
     }
 
@@ -144,7 +166,7 @@ class ParticlesArray {
     }
 
     int omp_granularity(const int nthr = omp_get_max_threads()) const {
-        return std::min(512, std::max(size() / nthr, 1));
+        return std::min(512, std::max(static_cast<int>(cells_.local_size()) / std::max(1, nthr), 1));
     }
 };
 
