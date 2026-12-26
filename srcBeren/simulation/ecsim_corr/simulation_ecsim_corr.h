@@ -33,11 +33,8 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     void rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt, double predictor_power,
                                                std::optional<double> kinetic = std::nullopt);
     void diagnostic_values(Diagnostics& diagnostic) const override;
-    // Storage right-hand side b of (I-M) E^{n+1} = b for the deposited current J.
-    Field3d endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt,
-                         const Field3d* precomputed_curlB = nullptr);
     void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, const Field3d& J,
-                                                     const double dt);
+                                                     const double dt, const Field3d* precomputed_curlB = nullptr);
 
    private:
     double velocity_scale(const ParticlesArray& sort, double dt, double predictor_power,

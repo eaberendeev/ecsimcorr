@@ -12,64 +12,53 @@ struct alignas(64) CellBrickB {
     double by[3][2][3];
     double bz[3][3][2];
 
+    template <bool Interior>
+    void load_impl(const Field3d& fieldB, const Vector3I& b, const Vector3I& e, int ix, int iy, int iz) noexcept {
+        const int x0 = ix - 1;
+        const int y0 = iy - 1;
+        const int z0 = iz - 1;
+        auto sample = [&](int gx, int gy, int gz, int comp) noexcept -> double {
+            if constexpr (!Interior) {
+                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
+                    return 0.0;
+                }
+            }
+            return fieldB(gx, gy, gz, comp);
+        };
+        for (int a = 0; a < 2; ++a) {
+            for (int bb = 0; bb < 3; ++bb) {
+                for (int c = 0; c < 3; ++c) {
+                    bx[a][bb][c] = sample(ix + a, y0 + bb, z0 + c, 0);
+                }
+            }
+        }
+        for (int a = 0; a < 3; ++a) {
+            for (int bb = 0; bb < 2; ++bb) {
+                for (int c = 0; c < 3; ++c) {
+                    by[a][bb][c] = sample(x0 + a, iy + bb, z0 + c, 1);
+                }
+            }
+        }
+        for (int a = 0; a < 3; ++a) {
+            for (int bb = 0; bb < 3; ++bb) {
+                for (int c = 0; c < 2; ++c) {
+                    bz[a][bb][c] = sample(x0 + a, y0 + bb, iz + c, 2);
+                }
+            }
+        }
+    }
+
     void load(const Field3d& fieldB, int ix, int iy, int iz) noexcept {
         const Vector3I b = fieldB.storage_begin();
         const Vector3I e = fieldB.storage_end();
         const int x0 = ix - 1;
         const int y0 = iy - 1;
         const int z0 = iz - 1;
-        const bool interior =
-            (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 3 <= e.x() && y0 + 3 <= e.y() && z0 + 3 <= e.z());
-        if (interior) [[likely]] {
-            for (int a = 0; a < 2; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        bx[a][bb][c] = fieldB(ix + a, y0 + bb, z0 + c, 0);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 2; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        by[a][bb][c] = fieldB(x0 + a, iy + bb, z0 + c, 1);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 2; ++c) {
-                        bz[a][bb][c] = fieldB(x0 + a, y0 + bb, iz + c, 2);
-                    }
-                }
-            }
+        if (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 3 <= e.x() && y0 + 3 <= e.y() && z0 + 3 <= e.z())
+            [[likely]] {
+            load_impl<true>(fieldB, b, e, ix, iy, iz);
         } else {
-            auto safe = [&](int gx, int gy, int gz, int comp) noexcept -> double {
-                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
-                    return 0.0;
-                }
-                return fieldB(gx, gy, gz, comp);
-            };
-            for (int a = 0; a < 2; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        bx[a][bb][c] = safe(ix + a, y0 + bb, z0 + c, 0);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 2; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        by[a][bb][c] = safe(x0 + a, iy + bb, z0 + c, 1);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 2; ++c) {
-                        bz[a][bb][c] = safe(x0 + a, y0 + bb, iz + c, 2);
-                    }
-                }
-            }
+            load_impl<false>(fieldB, b, e, ix, iy, iz);
         }
     }
 };
@@ -313,112 +302,6 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
 }
 }   // namespace
 
-void update_Lmat2(const Particle& particle, const Domain& domain, double charge, double mass, double mpw,
-                  const Field3d& fieldB, const double dt, Block& currentBlock, PredictedCurrent* current) {
-    const int SMAX = 2;
-    const Vector3R coordLoc = domain.to_cell_coordinates(particle.coord);
-    const Vector3I no_origin = checked_floor_index(coordLoc);
-    const Vector3I sh_origin = linear_half_shifted_origin(coordLoc, no_origin);
-    const Stencil3D<2> no = make_linear_stencil_at(coordLoc, no_origin);
-    const Stencil3D<2> sh = make_linear_stencil_at(coordLoc, sh_origin, Vector3R::Constant(0.5));
-    const Vector3I cell = to_storage_index(no.origin);
-    const Vector3I cell05 = to_storage_index(sh.origin);
-    const int cellLocX = cell.x(), cellLocY = cell.y(), cellLocZ = cell.z();
-    const int cellLocX05 = cell05.x(), cellLocY05 = cell05.y(), cellLocZ05 = cell05.z();
-
-    Vector3R B = Vector3R::Zero();
-    for (int i = 0; i < SMAX; ++i) {
-        const int indx = cellLocX + i;
-        const int indx05 = cellLocX05 + i;
-        for (int j = 0; j < SMAX; ++j) {
-            const int indy = cellLocY + j;
-            const int indy05 = cellLocY05 + j;
-            for (int k = 0; k < SMAX; ++k) {
-                const int indz = cellLocZ + k;
-                const int indz05 = cellLocZ05 + k;
-                const double wx = no(i, Axis::X) * sh(j, Axis::Y) * sh(k, Axis::Z);
-                const double wy = sh(i, Axis::X) * no(j, Axis::Y) * sh(k, Axis::Z);
-                const double wz = sh(i, Axis::X) * sh(j, Axis::Y) * no(k, Axis::Z);
-                B.x() += (wx * fieldB(indx, indy05, indz05, 0));
-                B.y() += (wy * fieldB(indx05, indy, indz05, 1));
-                B.z() += (wz * fieldB(indx05, indy05, indz, 2));
-            }
-        }
-    }
-    const double q_m = charge / mass;
-    const Vector3R b = 0.5 * dt * q_m * B;
-
-    const double betaI = mpw * charge / (1.0 + b.squaredNorm());
-    const double betaL = 0.25 * dt * dt * q_m * betaI;
-
-    const int xOffset = sh.origin.x() - no.origin.x() - XIndexer::offset_x;
-    const int yOffset = sh.origin.y() - no.origin.y() - YIndexer::offset_y;
-    const int zOffset = sh.origin.z() - no.origin.z() - ZIndexer::offset_z;
-    const Vector3I currentOffset = sh.origin - no.origin + Vector3I::Constant(1);
-
-    double matB[3][3] = {{1.0 + b.x() * b.x(), +b.z() + b.x() * b.y(), -b.y() + b.x() * b.z()},
-                         {-b.z() + b.y() * b.x(), 1.0 + b.y() * b.y(), +b.x() + b.y() * b.z()},
-                         {+b.y() + b.z() * b.x(), -b.x() + b.z() * b.y(), 1.0 + b.z() * b.z()}};
-
-    Vector3R predicted = Vector3R::Zero();
-    if (current) {
-        const Vector3R& v = particle.velocity;
-        for (int c = 0; c < 3; ++c) {
-            predicted[c] = betaI * (matB[c][0] * v.x() + matB[c][1] * v.y() + matB[c][2] * v.z());
-        }
-    }
-
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            matB[i][j] *= betaL;
-        }
-    }
-
-    Vector3d sAll[SMAX * SMAX * SMAX];
-    Vector3i idxAll[SMAX * SMAX * SMAX];
-
-    for (int i = 0; i < SMAX; ++i) {
-        for (int j = 0; j < SMAX; ++j) {
-            for (int k = 0; k < SMAX; ++k) {
-                const int ix = (i * SMAX + j) * SMAX + k;
-                const Vector3d weights = {
-                    sh(i, Axis::X) * no(j, Axis::Y) * no(k, Axis::Z),
-                    no(i, Axis::X) * sh(j, Axis::Y) * no(k, Axis::Z),
-                    no(i, Axis::X) * no(j, Axis::Y) * sh(k, Axis::Z),
-                };
-                sAll[ix] = weights;
-
-                idxAll[ix] = {
-                    BlockDims::indX(xOffset + i, j, k),
-                    BlockDims::indY(i, yOffset + j, k),
-                    BlockDims::indZ(i, j, zOffset + k),
-                };
-                if (current) {
-                    (*current)(currentOffset.x() + i, 1 + j, 1 + k, 0) += predicted.x() * weights[0];
-                    (*current)(1 + i, currentOffset.y() + j, 1 + k, 1) += predicted.y() * weights[1];
-                    (*current)(1 + i, 1 + j, currentOffset.z() + k, 2) += predicted.z() * weights[2];
-                }
-            }
-        }
-    }
-    for (int c1 = 0; c1 < 3; ++c1) {
-        for (int c2 = 0; c2 < 3; ++c2) {
-            const int contiguous = 8 >> c2;
-            const double coupling = matB[c1][c2];
-            for (int i = 0; i < SMAX * SMAX * SMAX; ++i) {
-                const double weighted = sAll[i][c1] * coupling;
-                for (int j = 0; j < SMAX * SMAX * SMAX; j += contiguous) {
-                    double* row = &currentBlock(idxAll[i][c1], idxAll[j][c2], c1 * 3 + c2);
-#pragma omp simd
-                    for (int k = 0; k < contiguous; ++k) {
-                        row[k] += weighted * sAll[j + k][c2];
-                    }
-                }
-            }
-        }
-    }
-}
-
 void accumulate_bin_response(const ParticleBin& bin, const Domain& domain, const Vector3I& storage_cell, double charge,
                              double mass, double mpw, const Field3d& fieldB, double dt, Block& block,
                              PredictedCurrent* current) {
@@ -435,15 +318,7 @@ void accumulate_bin_response(const ParticleBin& bin, const Domain& domain, const
     const double ox = static_cast<double>(cell_origin.x());
     const double oy = static_cast<double>(cell_origin.y());
     const double oz = static_cast<double>(cell_origin.z());
-    const Vector3R h = domain.cell_size();
-    const double inv_hx = 1.0 / h.x();
-    const double inv_hy = 1.0 / h.y();
-    const double inv_hz = 1.0 / h.z();
-    const auto is_pow2 = [](double v) noexcept {
-        int exp = 0;
-        return v > 0.0 && std::frexp(v, &exp) == 0.5;
-    };
-    const bool exact_inv = is_pow2(h.x()) && is_pow2(h.y()) && is_pow2(h.z());
+    const CellCoordMapper coords(domain.cell_size());
 
     const double* __restrict__ px = bin.x();
     const double* __restrict__ py = bin.y();
@@ -455,9 +330,8 @@ void accumulate_bin_response(const ParticleBin& bin, const Domain& domain, const
     OctantBatch batches[8];
 
     for (int i = 0; i < npart; ++i) {
-        const double ux = exact_inv ? px[i] * inv_hx : px[i] / h.x();
-        const double uy = exact_inv ? py[i] * inv_hy : py[i] / h.y();
-        const double uz = exact_inv ? pz[i] * inv_hz : pz[i] / h.z();
+        double ux, uy, uz;
+        coords.to_cell(px[i], py[i], pz[i], ux, uy, uz);
         assert(checked_floor_index(Vector3R(ux, uy, uz)) == cell_origin);
 
         const double sx = ux - 0.5;

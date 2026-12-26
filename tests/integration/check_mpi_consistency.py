@@ -111,6 +111,12 @@ def run_beren(binary, mpirun, workdir, system_cfg, particles_cfg, ranks, threads
             f"Command failed (rc={res.returncode}): {' '.join(cmd)}\n"
             f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
         )
+    banners = res.stdout.count("=== beren3d ===")
+    if banners != 1:
+        raise RuntimeError(
+            f"MPI launcher/library mismatch: expected 1 root banner for -np {ranks}, "
+            f"saw {banners} (command: {' '.join(cmd)})"
+        )
 
 
 def parse_energy(path):

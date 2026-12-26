@@ -1,7 +1,39 @@
 #pragma once
 
+#include <cmath>
+
 #include "grid/geometry.h"
 #include "grid/grid.h"
+
+// Fast world -> cell coordinate converter: multiplies by 1/h when every
+// cell size is an exact power of two (bitwise identical to division),
+// otherwise divides by h.
+struct CellCoordMapper {
+    Vector3R h;
+    Vector3R inv_h;
+    bool exact_inv = false;
+
+    explicit CellCoordMapper(const Vector3R& cell_size) noexcept
+        : h(cell_size), inv_h(1.0 / cell_size.x(), 1.0 / cell_size.y(), 1.0 / cell_size.z()) {
+        const auto is_pow2 = [](double v) noexcept {
+            int exp = 0;
+            return v > 0.0 && std::frexp(v, &exp) == 0.5;
+        };
+        exact_inv = is_pow2(h.x()) && is_pow2(h.y()) && is_pow2(h.z());
+    }
+
+    inline void to_cell(double x, double y, double z, double& ux, double& uy, double& uz) const noexcept {
+        if (exact_inv) {
+            ux = x * inv_h.x();
+            uy = y * inv_h.y();
+            uz = z * inv_h.z();
+        } else {
+            ux = x / h.x();
+            uy = y / h.y();
+            uz = z / h.z();
+        }
+    }
+};
 
 // Couples the physical boundary with its mesh for node membership and wall handling.
 // Geometry alone cannot classify a Yee node; Grid alone does not know the physical boundary.

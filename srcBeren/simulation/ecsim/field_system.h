@@ -63,8 +63,6 @@ struct EcsimFieldSystem {
     void gather_field(const Field3d& local, Field3d& global) const;
 
     Field3d restrict(const Field3d& field) const;
-    // Right-hand side on the unknowns: owner rows less the I-M columns of fixed components.
-    Field3d restrict_rhs(const Field3d& rhs) const;
     // Local-rank versions operating ONLY on this rank's owned unknowns [0..local_n_).
     Field3d restrict_local(const Field3d& field) const;
     Field3d restrict_rhs_local(const Field3d& rhs) const;
@@ -72,31 +70,22 @@ struct EcsimFieldSystem {
     Field3d restrict_dirichlet_rhs(Field3d& storage_rhs, const FieldBoundaryConditions& boundaries);
     // Gather all ranks' owned unknowns from a local or global field into a global unknowns vector.
     Field3d restrict_all(const Field3d& field) const;
-    // Fixed components take their value from `fixed` (the storage right-hand side), or zero.
-    void prolong(const Field3d& unknowns, const Field3d& fixed, Field3d& field);
-    void prolong(const Field3d& unknowns, Field3d& field);
     // Write owned box from local_unknowns and synchronize 3-cell halo + periodic ghosts.
     void prolong_local(const Field3d& local_unknowns, const Field3d& fixed, Field3d& field);
     void prolong_local(const Field3d& local_unknowns, Field3d& field);
     // Write owned box from local_unknowns without halo synchronization (e.g. for owned-only dot products).
     void prolong_owned(const Field3d& local_unknowns, Field3d& field) const;
 
-    // Local-box padded field helpers (operate on [pad_lo, pad_hi) or [lo, hi) only).
-    void zero_padded(Field3d& field) const;
-    void copy_padded(const Field3d& src, Field3d& dst) const;
-    void sum_padded(const Field3d& a, const Field3d& b, Field3d& dst) const;
-    void scale_owned(Field3d& field, double alpha) const;
-    void add_owned(const Field3d& src, Field3d& dst) const;
-
     // Owned-row I-M * x_global product (returns local_n_ vector, zero MPI comm).
     Field3d apply_IM_local(const Field3d& x_global) const;
     // Apply field boundary zeroing to owned rows of L.
     void apply_boundaries_to_L(const FieldBoundaryConditions& boundaries);
+    // Owned-row curlB * B on local storage layout.
+    void compute_curlB(const Field3d& B, Field3d& curlB_out) const;
     // Fused local-box predictor RHS on owned rows: curlB_out = curlB * B, rhs_out = E + 0.5*dt*(curlB - J).
     void fused_predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt, Field3d& curlB_out,
                              Field3d& rhs_out) const;
     // Fused local-box endpoint RHS on owned rows: E + dt*(curlB - J) + M*E (zero temporaries).
-    Field3d fused_endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt) const;
     void fused_endpoint_rhs_into(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt,
                                  Field3d& rhs_out) const;
     // Fused local-box Faraday advance on owned rows: Bn = B - 0.5*dt*curlE*(E + En) + halo sync.

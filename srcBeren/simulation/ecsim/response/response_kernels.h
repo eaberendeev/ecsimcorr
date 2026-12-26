@@ -13,10 +13,6 @@ namespace ecsim_response {
 // the cell (deposition_origin).
 using PredictedCurrent = CurrentBuffer<3>;
 
-// Scalar reference kernel for a single particle.
-void update_Lmat2(const Particle& particle, const Domain& domain, double charge, double mass, double mpw,
-                  const Field3d& fieldB, double dt, Block& block, PredictedCurrent* current);
-
 // Vectorized SoA cell kernel: preloads the cell's 3x3x3 magnetic field brick
 // into L1 once, groups particles by shifted-stencil octant in SoA micro-batches,
 // and accumulates the cell response block and optional predicted current.

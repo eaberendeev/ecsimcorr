@@ -35,9 +35,6 @@ class SimulationEcsimBase : public Simulation {
     virtual void diagnostic_values(Diagnostics& diagnostic) const = 0;
     void make_diagnostic(const int timestep) override;
     void finalize() override;
-    // Right-hand side of (I-M) E = storage_rhs on the unknowns: imposes the er0
-    // Dirichlet rows on storage_rhs, whose fixed components then hold E there.
-    Field3d restrict_field_rhs(Field3d& storage_rhs) const;
     // Returns the predictor matrix I-M+L; it stays valid until the next predictor_matrix() call.
     const Operator& predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
                                            Field3d& J);
@@ -63,9 +60,8 @@ class SimulationEcsimBase : public Simulation {
     // энергия полей, поглощённая damping-слоями на текущем шаге
     double dampingEnergy_ = 0;
 
-    // Cached curl(B) from predict_electric_field, reused in endpoint_rhs within the same step.
-    Field3d curlB_cached_;
-    bool curlB_cached_valid_ = false;
+    // curl(B) computed during predict_electric_field, reused by Corr endpoint RHS in the same step.
+    Field3d step_curlB_;
     // Reusable storage-sized scratch for predictor/endpoint RHS and E_full (zero per-step allocs).
     Field3d rhs_scratch_;
     Field3d fieldE_full_scratch_;

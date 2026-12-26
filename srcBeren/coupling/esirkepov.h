@@ -185,39 +185,21 @@ inline void flush_cell_current4(Field3d& fieldJ, const CellCurrent4& buf, const 
         Vector3I lo;
         Vector3I hi;
         buffer_nodes_in_storage<4>(orig, aend, storage_origin, lo, hi);
-        const int nx_hi = std::min(3, hi.x());
-        for (int n = lo.x(); n < nx_hi; ++n) {
-            const int ix = storage_origin.x() + n;
-            for (int m = lo.y(); m < hi.y(); ++m) {
-                const int iy = storage_origin.y() + m;
-                for (int k = lo.z(); k < hi.z(); ++k) {
+        auto flush_comp = [&](int nx, int ny, int nz, Axis axis, auto&& elem) noexcept {
+            for (int n = lo.x(); n < nx; ++n) {
+                const int ix = storage_origin.x() + n;
+                for (int m = lo.y(); m < ny; ++m) {
+                    const int iy = storage_origin.y() + m;
+                    for (int k = lo.z(); k < nz; ++k) {
 #pragma omp atomic update
-                    fieldJ(ix, iy, storage_origin.z() + k, Axis::X) += buf.jx[n][m][k];
+                        fieldJ(ix, iy, storage_origin.z() + k, axis) += elem(n, m, k);
+                    }
                 }
             }
-        }
-        const int ny_hi = std::min(3, hi.y());
-        for (int n = lo.x(); n < hi.x(); ++n) {
-            const int ix = storage_origin.x() + n;
-            for (int m = lo.y(); m < ny_hi; ++m) {
-                const int iy = storage_origin.y() + m;
-                for (int k = lo.z(); k < hi.z(); ++k) {
-#pragma omp atomic update
-                    fieldJ(ix, iy, storage_origin.z() + k, Axis::Y) += buf.jy[n][m][k];
-                }
-            }
-        }
-        const int nz_hi = std::min(3, hi.z());
-        for (int n = lo.x(); n < hi.x(); ++n) {
-            const int ix = storage_origin.x() + n;
-            for (int m = lo.y(); m < hi.y(); ++m) {
-                const int iy = storage_origin.y() + m;
-                for (int k = lo.z(); k < nz_hi; ++k) {
-#pragma omp atomic update
-                    fieldJ(ix, iy, storage_origin.z() + k, Axis::Z) += buf.jz[n][m][k];
-                }
-            }
-        }
+        };
+        flush_comp(std::min(3, hi.x()), hi.y(), hi.z(), Axis::X, [&](int n, int m, int k) { return buf.jx[n][m][k]; });
+        flush_comp(hi.x(), std::min(3, hi.y()), hi.z(), Axis::Y, [&](int n, int m, int k) { return buf.jy[n][m][k]; });
+        flush_comp(hi.x(), hi.y(), std::min(3, hi.z()), Axis::Z, [&](int n, int m, int k) { return buf.jz[n][m][k]; });
         return;
     }
     for (int n = 0; n < 4; ++n) {
@@ -613,14 +595,7 @@ inline void move_and_calc_current_impl(CellArray<ParticleBin>& particlesData, co
     static_assert(SMAX == 4, "trajectory deposition uses a common four-node envelope");
 
     const Vector3R h = domain.cell_size();
-    const double inv_hx = 1.0 / h.x();
-    const double inv_hy = 1.0 / h.y();
-    const double inv_hz = 1.0 / h.z();
-    const auto is_pow2 = [](double v) noexcept {
-        int exp = 0;
-        return v > 0.0 && std::frexp(v, &exp) == 0.5;
-    };
-    const bool exact_inv = is_pow2(h.x()) && is_pow2(h.y()) && is_pow2(h.z());
+    const CellCoordMapper coords(h);
 
     const double qx = charge * h.x() / (6 * dt) * mpw;
     const double qy = charge * h.y() / (6 * dt) * mpw;
@@ -663,18 +638,6 @@ inline void move_and_calc_current_impl(CellArray<ParticleBin>& particlesData, co
             const double py0_d = static_cast<double>(point_origin.y());
             const double pz0_d = static_cast<double>(point_origin.z());
 
-            const auto to_cell = [&](double cx, double cy, double cz, double& ux, double& uy, double& uz) noexcept {
-                if (exact_inv) {
-                    ux = cx * inv_hx;
-                    uy = cy * inv_hy;
-                    uz = cz * inv_hz;
-                } else {
-                    ux = cx / h.x();
-                    uy = cy / h.y();
-                    uz = cz / h.z();
-                }
-            };
-
             if constexpr (ShapeFn == Shape2) {
                 for (int idx = 0; idx < npart; ++idx) {
                     const double sx_w = px[idx];
@@ -688,8 +651,8 @@ inline void move_and_calc_current_impl(CellArray<ParticleBin>& particlesData, co
                     pz[idx] = ez_w;
 
                     double u0x, u0y, u0z, u1x, u1y, u1z;
-                    to_cell(sx_w, sy_w, sz_w, u0x, u0y, u0z);
-                    to_cell(ex_w, ey_w, ez_w, u1x, u1y, u1z);
+                    coords.to_cell(sx_w, sy_w, sz_w, u0x, u0y, u0z);
+                    coords.to_cell(ex_w, ey_w, ez_w, u1x, u1y, u1z);
                     const double e_ox = u1x - ox;
                     const double e_oy = u1y - oy;
                     const double e_oz = u1z - oz;

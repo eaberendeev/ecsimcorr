@@ -43,37 +43,16 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
 
     // (I-M+L) Ep = E + dt/2 (curlB B - J) - L E_external.
     timer::commonTimer timerRhs("make rhs");
-    if (curlB_cached_.size() != B.size() || curlB_cached_.origin() != B.origin()) {
-        field_system.allocate_field(curlB_cached_, B.nd());
+    if (step_curlB_.size() != B.size() || step_curlB_.origin() != B.origin()) {
+        field_system.allocate_field(step_curlB_, B.nd());
     }
     if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
         field_system.allocate_field(rhs_scratch_, E.nd());
     }
-    field_system.fused_predictor_rhs(E, B, J, dt, curlB_cached_, rhs_scratch_);
-    curlB_cached_valid_ = (&B == &fieldB);
+    field_system.fused_predictor_rhs(E, B, J, dt, step_curlB_, rhs_scratch_);
 
     // Avoid a sparse product when external field is zero.
-    int nonzero = 0;
-    {
-        const Vector3I lo = field_system.halo().lo();
-        const Vector3I hi = field_system.halo().hi();
-        const int zlen = 3 * (hi.z() - lo.z());
-        const double* __restrict__ ex_ptr = E_ex.data().data();
-#pragma omp parallel for collapse(2) schedule(static) reduction(| : nonzero)
-        for (int i = lo.x(); i < hi.x(); ++i) {
-            for (int j = lo.y(); j < hi.y(); ++j) {
-                const int base = E_ex.local_flat_index(i, j, lo.z(), 0);
-                int loc = 0;
-#pragma omp simd reduction(| : loc)
-                for (int k = 0; k < zlen; ++k) {
-                    loc |= ex_ptr[base + k] != 0.0;
-                }
-                nonzero |= loc;
-            }
-        }
-    }
-    Mpi::allreduce(nonzero, Mpi::Op::Max);
-    const bool apply_ext = (nonzero != 0);
+    const bool apply_ext = has_nonzero_field(E_ex, {Vector3I(0, 0, 0), domain.size()});
     if (&E_ex == &fieldE_external) {
         has_external_E_ = apply_ext;
         if (apply_ext && (fieldE_full_scratch_.size() != E.size() || fieldE_full_scratch_.origin() != E.origin())) {
@@ -82,23 +61,9 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     }
     if (apply_ext) {
         const Field3d ext_resp = field_system.apply_response_local(E_ex);
+        Ep.setZero();
         field_system.prolong_local(ext_resp, Ep);
-        const Vector3I lo = field_system.halo().lo();
-        const Vector3I hi = field_system.halo().hi();
-        const int zlen = 3 * (hi.z() - lo.z());
-        double* __restrict__ rptr = rhs_scratch_.data().data();
-        const double* __restrict__ ep_ptr = Ep.data().data();
-#pragma omp parallel for collapse(2) schedule(static)
-        for (int i = lo.x(); i < hi.x(); ++i) {
-            for (int j = lo.y(); j < hi.y(); ++j) {
-                const int ro = rhs_scratch_.local_flat_index(i, j, lo.z(), 0);
-                const int eo = Ep.local_flat_index(i, j, lo.z(), 0);
-#pragma omp simd
-                for (int k = 0; k < zlen; ++k) {
-                    rptr[ro + k] -= ep_ptr[eo + k];
-                }
-            }
-        }
+        rhs_scratch_ -= Ep;
     }
     const Field3d rhs = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
     timerRhs.finish();
@@ -108,12 +73,6 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     field_system.prolong_local(solution, rhs_scratch_, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return A;
-}
-
-Field3d SimulationEcsimBase::restrict_field_rhs(Field3d& storage_rhs) const {
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
-    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
-    return field_system.restrict_rhs(storage_rhs);
 }
 
 void SimulationEcsimBase::init_fields() {
@@ -182,8 +141,8 @@ void SimulationEcsimBase::init_fields() {
             std::cout << "Electric field config: " << norm << std::endl;
         }
     }
-    field_system.allocate_field(curlB_cached_, 3);
-    curlB_cached_.setZero();
+    field_system.allocate_field(step_curlB_, 3);
+    step_curlB_.setZero();
     field_system.allocate_field(rhs_scratch_, 3);
     rhs_scratch_.setZero();
     if (has_external_E_) {
@@ -220,10 +179,9 @@ void SimulationEcsimBase::prepare_step(const int timestep) {
     // Damping applies pointwise across the entire padded box so halos stay
     // consistent with owners without a post-damping halo exchange.
     dampingEnergy_ = damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
-    field_system.copy_padded(fieldEn, fieldE);
-    field_system.copy_padded(fieldBn, fieldB);
-    field_system.zero_padded(fieldJp);
-    curlB_cached_valid_ = false;
+    fieldE = fieldEn;
+    fieldB = fieldBn;
+    fieldJp.setZero();
 }
 
 SimulationEcsimBase::~SimulationEcsimBase() = default;

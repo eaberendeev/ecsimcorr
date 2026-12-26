@@ -42,7 +42,7 @@ void SimulationEcsimCorr::init_fields() {
 
 void SimulationEcsimCorr::prepare_step(int timestep) {
     SimulationEcsimBase::prepare_step(timestep);
-    field_system.zero_padded(fieldJe);
+    fieldJe.setZero();
 }
 
 SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velocities_and_deposit_second_half_current() {
@@ -52,7 +52,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
     // fieldBFull is already computed on [pad_lo, pad_hi) in drift_half_step_and_assemble_response.
     const Field3d* fieldE_full = &fieldEp;
     if (has_external_E_) {
-        field_system.sum_padded(fieldEp, fieldE_external, fieldE_full_scratch_);
+        sum_fields(fieldEp, fieldE_external, fieldE_full_scratch_);
         fieldE_full = &fieldE_full_scratch_;
     }
 
@@ -65,7 +65,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         field_system.exchange_add_current(sp.currentOnGrid);
         Mpi::allreduce(result.predictor_power, Mpi::Op::Sum);
         Mpi::allreduce(result.kinetic, Mpi::Op::Sum);
-        field_system.scale_owned(sp.currentOnGrid, 0.5);
+        sp.currentOnGrid *= 0.5;
         bc_handler.apply_nonperiodic_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
 
@@ -78,22 +78,22 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
 // fieldJe receives the averaged current of both half-paths.
 void SimulationEcsimCorr::deposit_trial_current() {
     RECORD_TIMER;
-    field_system.sum_padded(fieldB, fieldBInit, fieldBFull);
+    sum_fields(fieldB, fieldBInit, fieldBFull);
     Field3d fieldE_full;
     field_system.allocate_field(fieldE_full, 3);
-    field_system.sum_padded(fieldEp, fieldE_external, fieldE_full);
+    sum_fields(fieldEp, fieldE_external, fieldE_full);
 
-    field_system.zero_padded(fieldJe);
+    fieldJe.setZero();
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
         const ParticlesArray& sp = kv.second.get();
         // Both half currents are local until exchange_add_current below.
-        field_system.copy_padded(sp.currentOnGrid, trial_current_);
+        trial_current_ = sp.currentOnGrid;
         trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, trial_current_,
                                          bc_handler.path_policy(sp, domain));
         field_system.exchange_add_current(trial_current_);
-        field_system.scale_owned(trial_current_, 0.5);
+        trial_current_ *= 0.5;
         bc_handler.apply_nonperiodic_to_fields(trial_current_, FieldType::CURRENT, domain);
-        field_system.add_owned(trial_current_, fieldJe);
+        fieldJe += trial_current_;
     }
 }
 
@@ -104,7 +104,7 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     const double dt = dt_;
     Field3d electric;
     field_system.allocate_field(electric, 3);
-    field_system.sum_padded(fieldEp, fieldE_external, electric);
+    sum_fields(fieldEp, fieldE_external, electric);
     Field3d current;
     field_system.allocate_field(current, 3);
     current.setZero();
@@ -135,7 +135,7 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     Field3d endpoint_storage;
     field_system.allocate_field(endpoint_storage, 3);
     endpoint_storage.setZero();
-    field_system.fused_endpoint_rhs_into(fieldE, curlB_cached_, fieldJe, dt_, endpoint_storage);
+    field_system.fused_endpoint_rhs_into(fieldE, step_curlB_, fieldJe, dt_, endpoint_storage);
     const Field3d endpoint = field_system.restrict_dirichlet_rhs(endpoint_storage, bc_handler);
     const Field3d diff_global = 0.5 * field_system.restrict_all(fieldE) - field_system.restrict_all(fieldEp);
     const Field3d rhs = field_system.apply_IM_local(diff_global) + 0.5 * endpoint;
@@ -161,7 +161,7 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
     RECORD_TIMER;
     const double dt = dt_;
 
-    field_system.sum_padded(fieldB, fieldBInit, fieldBFull);
+    sum_fields(fieldB, fieldBInit, fieldBFull);
 
     for (std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
         ParticlesArray& sp = kv.second.get();
@@ -258,12 +258,12 @@ void SimulationEcsimCorr::make_step(const int timestep) {
     SecondHalfStepResults second_half_step = advance_velocities_and_deposit_second_half_current();
     {
         timer::commonTimer timerCollect("collect_current_local");
-        field_system.zero_padded(fieldJe);
+        fieldJe.setZero();
         for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
-            field_system.add_owned(kv.second.get().currentOnGrid, fieldJe);
+            fieldJe += kv.second.get().currentOnGrid;
         }
     }
-    solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_);
+    solve_electric_field_from_deposited_current(fieldEn, fieldE, fieldB, fieldJe, dt_, &step_curlB_);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
 
     correct_particle_energy_and_apply_boundaries(second_half_step);
@@ -309,22 +309,7 @@ void SimulationEcsimCorr::add_wall_birth_field() {
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     const IndexRange irange = bc_handler.active_range(domain.grid);
     const double energy_before = 0.5 * dot_product_sum(fieldEn, fieldEn, irange);
-    const Vector3I b = fieldEn.storage_begin();
-    const Vector3I e = fieldEn.storage_end();
-    const int zlen = 3 * (e.z() - b.z());
-    double* __restrict__ en_ptr = fieldEn.data().data();
-    const double* __restrict__ j_ptr = current.data().data();
-#pragma omp parallel for collapse(2) schedule(static)
-    for (int i = b.x(); i < e.x(); ++i) {
-        for (int j = b.y(); j < e.y(); ++j) {
-            const int en_off = fieldEn.local_flat_index(i, j, b.z(), 0);
-            const int j_off = current.local_flat_index(i, j, b.z(), 0);
-#pragma omp simd
-            for (int k = 0; k < zlen; ++k) {
-                en_ptr[en_off + k] -= dt_ * j_ptr[j_off + k];
-            }
-        }
-    }
+    add_scaled_field(fieldEn, -dt_, current);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
     field_system.exchange_halo(fieldEn);
     birth_field_energy_ = 0.5 * dot_product_sum(fieldEn, fieldEn, irange) - energy_before;

@@ -25,106 +25,75 @@ struct alignas(64) CellFieldBrickQuad {
     alignas(64) double by[3][2][3];
     alignas(64) double bz[3][3][2];
 
+    template <bool Interior>
+    void load_impl(const Field3d& fieldE, const Field3d& fieldB, const Vector3I& b, const Vector3I& e, int ix, int iy,
+                   int iz) noexcept {
+        const int x0 = ix - 1;
+        const int y0 = iy - 1;
+        const int z0 = iz - 1;
+        auto sample = [&](const Field3d& f, int gx, int gy, int gz, int comp) noexcept -> double {
+            if constexpr (!Interior) {
+                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
+                    return 0.0;
+                }
+            }
+            return f(gx, gy, gz, comp);
+        };
+        for (int a = 0; a < 3; ++a) {
+            for (int bb = 0; bb < 4; ++bb) {
+                for (int c = 0; c < 4; ++c) {
+                    ex[a][bb][c] = sample(fieldE, x0 + a, y0 + bb, z0 + c, 0);
+                }
+            }
+        }
+        for (int a = 0; a < 4; ++a) {
+            for (int bb = 0; bb < 3; ++bb) {
+                for (int c = 0; c < 4; ++c) {
+                    ey[a][bb][c] = sample(fieldE, x0 + a, y0 + bb, z0 + c, 1);
+                }
+            }
+        }
+        for (int a = 0; a < 4; ++a) {
+            for (int bb = 0; bb < 4; ++bb) {
+                for (int c = 0; c < 3; ++c) {
+                    ez[a][bb][c] = sample(fieldE, x0 + a, y0 + bb, z0 + c, 2);
+                }
+            }
+        }
+        for (int a = 0; a < 2; ++a) {
+            for (int bb = 0; bb < 3; ++bb) {
+                for (int c = 0; c < 3; ++c) {
+                    bx[a][bb][c] = sample(fieldB, ix + a, y0 + bb, z0 + c, 0);
+                }
+            }
+        }
+        for (int a = 0; a < 3; ++a) {
+            for (int bb = 0; bb < 2; ++bb) {
+                for (int c = 0; c < 3; ++c) {
+                    by[a][bb][c] = sample(fieldB, x0 + a, iy + bb, z0 + c, 1);
+                }
+            }
+        }
+        for (int a = 0; a < 3; ++a) {
+            for (int bb = 0; bb < 3; ++bb) {
+                for (int c = 0; c < 2; ++c) {
+                    bz[a][bb][c] = sample(fieldB, x0 + a, y0 + bb, iz + c, 2);
+                }
+            }
+        }
+    }
+
     void load(const Field3d& fieldE, const Field3d& fieldB, int ix, int iy, int iz) noexcept {
         const Vector3I b = fieldE.storage_begin();
         const Vector3I e = fieldE.storage_end();
         const int x0 = ix - 1;
         const int y0 = iy - 1;
         const int z0 = iz - 1;
-        const bool interior =
-            (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 4 <= e.x() && y0 + 4 <= e.y() && z0 + 4 <= e.z());
-        if (interior) [[likely]] {
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 4; ++bb) {
-                    for (int c = 0; c < 4; ++c) {
-                        ex[a][bb][c] = fieldE(x0 + a, y0 + bb, z0 + c, 0);
-                    }
-                }
-            }
-            for (int a = 0; a < 4; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 4; ++c) {
-                        ey[a][bb][c] = fieldE(x0 + a, y0 + bb, z0 + c, 1);
-                    }
-                }
-            }
-            for (int a = 0; a < 4; ++a) {
-                for (int bb = 0; bb < 4; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        ez[a][bb][c] = fieldE(x0 + a, y0 + bb, z0 + c, 2);
-                    }
-                }
-            }
-            for (int a = 0; a < 2; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        bx[a][bb][c] = fieldB(ix + a, y0 + bb, z0 + c, 0);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 2; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        by[a][bb][c] = fieldB(x0 + a, iy + bb, z0 + c, 1);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 2; ++c) {
-                        bz[a][bb][c] = fieldB(x0 + a, y0 + bb, iz + c, 2);
-                    }
-                }
-            }
+        if (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 4 <= e.x() && y0 + 4 <= e.y() && z0 + 4 <= e.z())
+            [[likely]] {
+            load_impl<true>(fieldE, fieldB, b, e, ix, iy, iz);
         } else {
-            auto safe_load = [&](const Field3d& f, int gx, int gy, int gz, int comp) noexcept -> double {
-                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
-                    return 0.0;
-                }
-                return f(gx, gy, gz, comp);
-            };
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 4; ++bb) {
-                    for (int c = 0; c < 4; ++c) {
-                        ex[a][bb][c] = safe_load(fieldE, x0 + a, y0 + bb, z0 + c, 0);
-                    }
-                }
-            }
-            for (int a = 0; a < 4; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 4; ++c) {
-                        ey[a][bb][c] = safe_load(fieldE, x0 + a, y0 + bb, z0 + c, 1);
-                    }
-                }
-            }
-            for (int a = 0; a < 4; ++a) {
-                for (int bb = 0; bb < 4; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        ez[a][bb][c] = safe_load(fieldE, x0 + a, y0 + bb, z0 + c, 2);
-                    }
-                }
-            }
-            for (int a = 0; a < 2; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        bx[a][bb][c] = safe_load(fieldB, ix + a, y0 + bb, z0 + c, 0);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 2; ++bb) {
-                    for (int c = 0; c < 3; ++c) {
-                        by[a][bb][c] = safe_load(fieldB, x0 + a, iy + bb, z0 + c, 1);
-                    }
-                }
-            }
-            for (int a = 0; a < 3; ++a) {
-                for (int bb = 0; bb < 3; ++bb) {
-                    for (int c = 0; c < 2; ++c) {
-                        bz[a][bb][c] = safe_load(fieldB, x0 + a, y0 + bb, iz + c, 2);
-                    }
-                }
-            }
+            load_impl<false>(fieldE, fieldB, b, e, ix, iy, iz);
         }
     }
 
@@ -228,14 +197,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
     require_gather_grid(fieldB, domain.grid);
 
     const Vector3R h = domain.cell_size();
-    const double inv_hx = 1.0 / h.x();
-    const double inv_hy = 1.0 / h.y();
-    const double inv_hz = 1.0 / h.z();
-    const auto is_pow2 = [](double v) noexcept {
-        int exp = 0;
-        return v > 0.0 && std::frexp(v, &exp) == 0.5;
-    };
-    const bool exact_inv = is_pow2(h.x()) && is_pow2(h.y()) && is_pow2(h.z());
+    const CellCoordMapper coords(h);
 
     const double qx = charge * h.x() / (6 * half_dt) * mpw;
     const double qy = charge * h.y() / (6 * half_dt) * mpw;
@@ -268,18 +230,6 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
         const double py0_d = static_cast<double>(point_origin.y());
         const double pz0_d = static_cast<double>(point_origin.z());
 
-        const auto to_cell = [&](double cx, double cy, double cz, double& ux, double& uy, double& uz) noexcept {
-            if (exact_inv) {
-                ux = cx * inv_hx;
-                uy = cy * inv_hy;
-                uz = cz * inv_hz;
-            } else {
-                ux = cx / h.x();
-                uy = cy / h.y();
-                uz = cz / h.z();
-            }
-        };
-
         if constexpr (shapeFn == Shape2) {
             ecsim_corr_detail::CellFieldBrickQuad brick;
             brick.load(fieldE, fieldB, ix, iy, iz);
@@ -301,7 +251,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
                 const Vector3R old_v(rvx[idx], rvy[idx], rvz[idx]);
 
                 double u0x, u0y, u0z;
-                to_cell(sx_w, sy_w, sz_w, u0x, u0y, u0z);
+                coords.to_cell(sx_w, sy_w, sz_w, u0x, u0y, u0z);
                 const double fx = u0x - px0_d;
                 const double fy = u0y - py0_d;
                 const double fz = u0z - pz0_d;
@@ -325,7 +275,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
                 }
 
                 double u1x, u1y, u1z;
-                to_cell(trial.coord.x(), trial.coord.y(), trial.coord.z(), u1x, u1y, u1z);
+                coords.to_cell(trial.coord.x(), trial.coord.y(), trial.coord.z(), u1x, u1y, u1z);
                 const double e_ox = u1x - ox;
                 const double e_oy = u1y - oy;
                 const double e_oz = u1z - oz;

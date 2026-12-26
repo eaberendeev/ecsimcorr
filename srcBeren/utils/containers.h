@@ -930,6 +930,142 @@ static inline double dot_product_sum(const Field3d& f, const Field3d& g, const I
     return res;
 }
 
+// Collective sum_{owned ∩ range} |a + b|^2 without temporary field allocations.
+static inline double sum_squared_norm_sum(const Field3d& a, const Field3d& b_field, const IndexRange& range) {
+    assert(!omp_in_parallel() && "sum_squared_norm_sum is an MPI collective");
+    const IndexRange sub = owned_subbox(a.sizes(), range);
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
+    double res = 0.0;
+    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
+        const int zlen = (e.z() - b.z()) * a.nd();
+        const double* __restrict__ ap = a.data().data();
+        const double* __restrict__ bp = b_field.data().data();
+#pragma omp parallel for collapse(2) reduction(+ : res) schedule(static)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                const int a_off = a.local_flat_index(i, j, b.z(), 0);
+                const int b_off = b_field.local_flat_index(i, j, b.z(), 0);
+                double s = 0.0;
+#pragma omp simd reduction(+ : s)
+                for (int k = 0; k < zlen; ++k) {
+                    const double v = ap[a_off + k] + bp[b_off + k];
+                    s += v * v;
+                }
+                res += s;
+            }
+        }
+    }
+    Mpi::allreduce(res, Mpi::Op::Sum);
+    return res;
+}
+
+// Collective sum_{owned ∩ range} (0.5*(e0 + e1) [+ e_ext]) · j without temporaries.
+static inline double midpoint_dot_product_sum(const Field3d& e0, const Field3d& e1, const Field3d& j_field,
+                                              const IndexRange& range, const Field3d* e_ext = nullptr) {
+    assert(!omp_in_parallel() && "midpoint_dot_product_sum is an MPI collective");
+    const IndexRange sub = owned_subbox(e0.sizes(), range);
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
+    double res = 0.0;
+    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
+        const int zlen = (e.z() - b.z()) * e0.nd();
+        const double* __restrict__ p0 = e0.data().data();
+        const double* __restrict__ p1 = e1.data().data();
+        const double* __restrict__ pj = j_field.data().data();
+        const double* __restrict__ pex = e_ext ? e_ext->data().data() : nullptr;
+#pragma omp parallel for collapse(2) reduction(+ : res) schedule(static)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                const int o0 = e0.local_flat_index(i, j, b.z(), 0);
+                const int o1 = e1.local_flat_index(i, j, b.z(), 0);
+                const int oj = j_field.local_flat_index(i, j, b.z(), 0);
+                double s = 0.0;
+                if (pex) {
+                    const int oex = e_ext->local_flat_index(i, j, b.z(), 0);
+#pragma omp simd reduction(+ : s)
+                    for (int k = 0; k < zlen; ++k) {
+                        s += (0.5 * (p0[o0 + k] + p1[o1 + k]) + pex[oex + k]) * pj[oj + k];
+                    }
+                } else {
+#pragma omp simd reduction(+ : s)
+                    for (int k = 0; k < zlen; ++k) {
+                        s += 0.5 * (p0[o0 + k] + p1[o1 + k]) * pj[oj + k];
+                    }
+                }
+                res += s;
+            }
+        }
+    }
+    Mpi::allreduce(res, Mpi::Op::Sum);
+    return res;
+}
+
+// Collective check whether any owned node inside `range` has a nonzero component.
+static inline bool has_nonzero_field(const Field3d& field, const IndexRange& range) {
+    assert(!omp_in_parallel() && "has_nonzero_field is an MPI collective");
+    const IndexRange sub = owned_subbox(field.sizes(), range);
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
+    int nonzero = 0;
+    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
+        const int zlen = (e.z() - b.z()) * field.nd();
+        const double* __restrict__ fp = field.data().data();
+#pragma omp parallel for collapse(2) schedule(static) reduction(| : nonzero)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                const int base = field.local_flat_index(i, j, b.z(), 0);
+                int loc = 0;
+#pragma omp simd reduction(| : loc)
+                for (int k = 0; k < zlen; ++k) {
+                    loc |= fp[base + k] != 0.0;
+                }
+                nonzero |= loc;
+            }
+        }
+    }
+    Mpi::allreduce(nonzero, Mpi::Op::Max);
+    return nonzero != 0;
+}
+
+// dst = alpha * a + beta * b for fields sharing the same local/global storage layout.
+inline void linear_combine(double alpha, const Field3d& a, double beta, const Field3d& b, Field3d& dst) {
+    assert(a.origin() == b.origin() && a.origin() == dst.origin());
+    assert(a.alloc_size() == b.alloc_size() && a.alloc_size() == dst.alloc_size() && a.nd() == b.nd() &&
+           a.nd() == dst.nd());
+    blas::sum(alpha, a.data(), beta, b.data(), dst.data());
+}
+
+// dst = a + b for fields sharing the same local/global storage layout.
+inline void sum_fields(const Field3d& a, const Field3d& b, Field3d& dst) {
+    linear_combine(1.0, a, 1.0, b, dst);
+}
+
+// dst += alpha * src over dst's storage box (supports adding a global field into a local one).
+inline void add_scaled_field(Field3d& dst, double alpha, const Field3d& src) {
+    assert(dst.sizes() == src.sizes() && dst.nd() == src.nd());
+    if (dst.origin() == src.origin() && dst.alloc_size() == src.alloc_size()) {
+        blas::axpby(alpha, src.data(), 1.0, dst.data());
+        return;
+    }
+    const Vector3I b = dst.storage_begin();
+    const Vector3I e = dst.storage_end();
+    const int zlen = (e.z() - b.z()) * dst.nd();
+    double* __restrict__ dp = dst.data().data();
+    const double* __restrict__ sp = src.data().data();
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            const int d_off = dst.local_flat_index(i, j, b.z(), 0);
+            const int s_off = src.local_flat_index(i, j, b.z(), 0);
+#pragma omp simd
+            for (int k = 0; k < zlen; ++k) {
+                dp[d_off + k] += alpha * sp[s_off + k];
+            }
+        }
+    }
+}
+
 inline void allreduce_fields(Field3d& fields) {
     RECORD_TIMER;
     assert(!fields.is_local() && "allreduce_fields requires a global Field3d");

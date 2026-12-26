@@ -20,41 +20,8 @@ double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt
     const IndexRange irange = bc_handler.active_range(domain.grid);
 
     // Fused <0.5*(E + En) + E_ext, J> over owned [lo, hi) ∩ active_range (zero temporaries).
-    double corrected_field_power = 0.0;
-    const IndexRange sub = owned_subbox(domain.size(), irange);
-    const Vector3I b = sub.start;
-    const Vector3I e = sub.end;
-    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
-        const double* __restrict__ e0 = fieldE.data().data();
-        const double* __restrict__ e1 = fieldEn.data().data();
-        const double* __restrict__ eex = fieldE_external.data().data();
-        const double* __restrict__ jptr = currentOnGrid.data().data();
-        const bool has_eex = has_external_E_ && (fieldE_external.size() == fieldE.size());
-        const int len = 3 * (e.z() - b.z());
-#pragma omp parallel for collapse(2) reduction(+ : corrected_field_power) schedule(static)
-        for (int i = b.x(); i < e.x(); ++i) {
-            for (int j = b.y(); j < e.y(); ++j) {
-                const int e0_off = fieldE.local_flat_index(i, j, b.z(), 0);
-                const int e1_off = fieldEn.local_flat_index(i, j, b.z(), 0);
-                const int j_off = currentOnGrid.local_flat_index(i, j, b.z(), 0);
-                double local_sum = 0.0;
-                if (has_eex) {
-                    const int ex_off = fieldE_external.local_flat_index(i, j, b.z(), 0);
-#pragma omp simd reduction(+ : local_sum)
-                    for (int k = 0; k < len; ++k) {
-                        local_sum += (0.5 * (e0[e0_off + k] + e1[e1_off + k]) + eex[ex_off + k]) * jptr[j_off + k];
-                    }
-                } else {
-#pragma omp simd reduction(+ : local_sum)
-                    for (int k = 0; k < len; ++k) {
-                        local_sum += 0.5 * (e0[e0_off + k] + e1[e1_off + k]) * jptr[j_off + k];
-                    }
-                }
-                corrected_field_power += local_sum;
-            }
-        }
-    }
-    Mpi::allreduce(corrected_field_power, Mpi::Op::Sum);
+    const Field3d* e_ext = (has_external_E_ && fieldE_external.size() == fieldE.size()) ? &fieldE_external : nullptr;
+    const double corrected_field_power = midpoint_dot_product_sum(fieldE, fieldEn, currentOnGrid, irange, e_ext);
 
     const double energyK = kinetic ? *kinetic : sort.get_kinetic_energy();
     if (energyK <= 0.0) {
@@ -84,34 +51,20 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
     sort.scale_velocities(lambda);
 }
 
-Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt,
-                                          const Field3d* precomputed_curlB) {
-    RECORD_TIMER;
-    const Field3d curlB_owned = precomputed_curlB ? Field3d() : (maxwell.curlB * B);
-    const Field3d& curlB = precomputed_curlB ? *precomputed_curlB : curlB_owned;
-    Field3d rhs = field_system.fused_endpoint_rhs(E, curlB, J, dt);
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
-    impose_dirichlet_rhs(rhs, bc_handler.electric_dirichlet(domain), domain);
-    return rhs;
-}
-
 void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B,
-                                                                      const Field3d& J, const double dt) {
+                                                                      const Field3d& J, const double dt,
+                                                                      const Field3d* precomputed_curlB) {
     RECORD_TIMER;
 
-    const Field3d* cached = (curlB_cached_valid_ && &B == &fieldB) ? &curlB_cached_ : nullptr;
-    curlB_cached_valid_ = false;
     if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
         field_system.allocate_field(rhs_scratch_, E.nd());
     }
-    if (cached) {
-        field_system.fused_endpoint_rhs_into(E, *cached, J, dt, rhs_scratch_);
+    if (precomputed_curlB) {
+        field_system.fused_endpoint_rhs_into(E, *precomputed_curlB, J, dt, rhs_scratch_);
     } else {
         Field3d curlB_tmp;
         field_system.allocate_field(curlB_tmp, B.nd());
-        Field3d unused_rhs;
-        field_system.allocate_field(unused_rhs, E.nd());
-        field_system.fused_predictor_rhs(E, B, J, dt, curlB_tmp, unused_rhs);
+        field_system.compute_curlB(B, curlB_tmp);
         field_system.fused_endpoint_rhs_into(E, curlB_tmp, J, dt, rhs_scratch_);
     }
     const Field3d rhs_local = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);

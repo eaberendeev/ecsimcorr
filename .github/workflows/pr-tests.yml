@@ -36,13 +36,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install MPICH
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpich libmpich-dev
+      - name: Install OpenMPI
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openmpi-bin libopenmpi-dev
 
       - name: Configure CMake with MPI and timers
         run: cmake -S srcBeren -B build-mpi -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DUSE_MPI=ON -DUSE_TIMERS=ON
 
       - name: Build beren3d and run MPI consistency tests
+        env:
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+          OMPI_MCA_btl_vader_single_copy_mechanism: "none"
         run: |
           cmake --build build-mpi --parallel 2 --target beren3d
           ctest --test-dir build-mpi --output-on-failure -V -R "^mpi_consistency$"

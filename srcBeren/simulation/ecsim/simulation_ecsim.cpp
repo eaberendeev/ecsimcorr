@@ -14,7 +14,7 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
 
     const double dt = dt_;
 
-    field_system.sum_padded(fieldB, fieldBInit, fieldBFull);
+    sum_fields(fieldB, fieldBInit, fieldBFull);
 
     for (ParticlesArray* sp_ptr : ordered_species) {
         ParticlesArray& sp = *sp_ptr;
@@ -43,7 +43,7 @@ void SimulationEcsim::advance_particle_velocities() {
 
     const Field3d* e_full = &fieldEp;
     if (has_external_E_) {
-        field_system.sum_padded(fieldEp, fieldE_external, fieldE_full_scratch_);
+        sum_fields(fieldEp, fieldE_external, fieldE_full_scratch_);
         e_full = &fieldE_full_scratch_;
     }
     for (Species::value_type& kv : species) {
@@ -64,34 +64,8 @@ void SimulationEcsim::make_step([[maybe_unused]] const int timestep) {
 
     advance_particle_velocities();
 
-    // calculate fieldEn = 2*fieldEp - fieldE on padded box (both Ep and E have synced halos).
-    if (fieldEn.is_local()) {
-        const int64_t n = fieldEn.size();
-        const double* __restrict__ ep = fieldEp.data().data();
-        const double* __restrict__ e0 = fieldE.data().data();
-        double* __restrict__ en = fieldEn.data().data();
-#pragma omp parallel for simd schedule(static) if (n >= 16384)
-        for (int64_t i = 0; i < n; ++i) {
-            en[i] = 2.0 * ep[i] - e0[i];
-        }
-    } else {
-        const Vector3I b = field_system.halo().storage_pad_lo();
-        const Vector3I e = field_system.halo().storage_pad_hi();
-        const int zlen = 3 * (e.z() - b.z());
-        const double* __restrict__ ep = fieldEp.data().data();
-        const double* __restrict__ e0 = fieldE.data().data();
-        double* __restrict__ en = fieldEn.data().data();
-#pragma omp parallel for collapse(2) schedule(static)
-        for (int i = b.x(); i < e.x(); ++i) {
-            for (int j = b.y(); j < e.y(); ++j) {
-                const int base = fieldEn.local_flat_index(i, j, b.z(), 0);
-#pragma omp simd
-                for (int k = 0; k < zlen; ++k) {
-                    en[base + k] = 2.0 * ep[base + k] - e0[base + k];
-                }
-            }
-        }
-    }
+    // calculate fieldEn = 2*fieldEp - fieldE (both Ep and E have synced halos).
+    linear_combine(2.0, fieldEp, -1.0, fieldE, fieldEn);
     bc_handler.apply_to_fields(fieldEn, FieldType::ELECTRIC, domain);
 
     field_system.advance_magnetic_field_local(fieldBn, fieldB, fieldE, fieldEn, dt_);
@@ -119,7 +93,7 @@ void SimulationEcsim::prepare_diagnostic_currents() {
 void SimulationEcsim::diagnostic_values(Diagnostics& diagnostic) const {
     Field3d e_sum;
     field_system.allocate_field(e_sum, 3);
-    field_system.sum_padded(fieldE, fieldEn, e_sum);
+    sum_fields(fieldE, fieldEn, e_sum);
     Field3d response;
     field_system.allocate_field(response, 3);
     response.setZero();

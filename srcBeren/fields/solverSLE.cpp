@@ -67,12 +67,6 @@ struct DistVector {
     }
 };
 
-template <typename V>
-struct is_dist_vector : std::false_type {};
-
-template <typename T>
-struct is_dist_vector<DistVector<T>> : std::true_type {};
-
 template <class V>
 struct KrylovWorkspace {
     V r;
@@ -83,9 +77,6 @@ struct KrylovWorkspace {
     V z;
     V s;
     V t;
-
-    explicit KrylovWorkspace(size_t n) : r(n), r0(n), v(n), p(n), y(n), z(n), s(n), t(n) {
-    }
 
     KrylovWorkspace(size_t n, size_t halo)
         : r(n, halo), r0(n, halo), v(n, halo), p(n, halo), y(n, halo), z(n, halo), s(n, halo), t(n, halo) {
@@ -422,180 +413,99 @@ void spmv(const MpiMatrixView<T>& A, DistVector<T>& v, DistVector<T>& res) {
     A.spmv(v, res);
 }
 
-template <typename V, typename T>
-inline void vec_fill(V& x, T value) {
-    if constexpr (is_dist_vector<V>::value) {
-        const int n = static_cast<int>(x.size());
-        T* __restrict__ xp = x.data.get();
-        if (n >= 16 * 1024) {
-#pragma omp parallel for simd schedule(static)
-            for (int i = 0; i < n; ++i) {
-                xp[i] = value;
-            }
-        } else {
-#pragma omp simd
-            for (int i = 0; i < n; ++i) {
-                xp[i] = value;
-            }
-        }
-    } else {
-        blas::fill(x, value);
+template <typename T>
+inline void vec_fill(DistVector<T>& x, T value) {
+    const int n = static_cast<int>(x.size());
+    T* __restrict__ xp = x.data.get();
+#pragma omp parallel for simd schedule(static) if (n >= 16384)
+    for (int i = 0; i < n; ++i) {
+        xp[i] = value;
     }
 }
 
-template <typename VX, typename VY>
-inline void vec_copy(const VX& x, VY& y) {
-    if constexpr (is_dist_vector<VX>::value && is_dist_vector<VY>::value) {
-        assert(x.size() == y.size());
-        const int n = static_cast<int>(x.size());
-        const auto* __restrict__ xp = x.data.get();
-        auto* __restrict__ yp = y.data.get();
-        if (n >= 16 * 1024) {
-#pragma omp parallel for simd schedule(static)
-            for (int i = 0; i < n; ++i) {
-                yp[i] = static_cast<typename VY::value_type>(xp[i]);
-            }
-        } else {
-#pragma omp simd
-            for (int i = 0; i < n; ++i) {
-                yp[i] = static_cast<typename VY::value_type>(xp[i]);
-            }
-        }
-    } else {
-        blas::copy(x, y);
+template <typename TX, typename TY>
+inline void vec_copy(const DistVector<TX>& x, DistVector<TY>& y) {
+    assert(x.size() == y.size());
+    const int n = static_cast<int>(x.size());
+    const TX* __restrict__ xp = x.data.get();
+    TY* __restrict__ yp = y.data.get();
+#pragma omp parallel for simd schedule(static) if (n >= 16384)
+    for (int i = 0; i < n; ++i) {
+        yp[i] = static_cast<TY>(xp[i]);
     }
 }
 
-template <typename V, typename T>
-inline void vec_scale(V& x, T coeff) {
-    if constexpr (is_dist_vector<V>::value) {
-        const int n = static_cast<int>(x.size());
-        auto* __restrict__ xp = x.data.get();
-        if (n >= 16 * 1024) {
-#pragma omp parallel for simd schedule(static)
-            for (int i = 0; i < n; ++i) {
-                xp[i] *= coeff;
-            }
-        } else {
-#pragma omp simd
-            for (int i = 0; i < n; ++i) {
-                xp[i] *= coeff;
-            }
-        }
-    } else {
-        blas::scale(x, coeff);
+template <typename T>
+inline void vec_scale(DistVector<T>& x, T coeff) {
+    const int n = static_cast<int>(x.size());
+    T* __restrict__ xp = x.data.get();
+#pragma omp parallel for simd schedule(static) if (n >= 16384)
+    for (int i = 0; i < n; ++i) {
+        xp[i] *= coeff;
     }
 }
 
-template <typename T, typename VX, typename VY>
-inline void vec_axpby(T alpha, const VX& x, T beta, VY& y) {
-    if constexpr (is_dist_vector<VX>::value && is_dist_vector<VY>::value) {
-        assert(x.size() == y.size());
-        const int n = static_cast<int>(x.size());
-        const double a = static_cast<double>(alpha);
-        const double b = static_cast<double>(beta);
-        const auto* __restrict__ xp = x.data.get();
-        auto* __restrict__ yp = y.data.get();
-        if (n >= 16 * 1024) {
-#pragma omp parallel for simd schedule(static)
-            for (int i = 0; i < n; ++i) {
-                yp[i] = static_cast<typename VY::value_type>(a * xp[i] + b * yp[i]);
-            }
-        } else {
-#pragma omp simd
-            for (int i = 0; i < n; ++i) {
-                yp[i] = static_cast<typename VY::value_type>(a * xp[i] + b * yp[i]);
-            }
-        }
-    } else {
-        blas::axpby(alpha, x, beta, y);
+template <typename T, typename TX, typename TY>
+inline void vec_axpby(T alpha, const DistVector<TX>& x, T beta, DistVector<TY>& y) {
+    assert(x.size() == y.size());
+    const int n = static_cast<int>(x.size());
+    const double a = static_cast<double>(alpha);
+    const double b = static_cast<double>(beta);
+    const TX* __restrict__ xp = x.data.get();
+    TY* __restrict__ yp = y.data.get();
+#pragma omp parallel for simd schedule(static) if (n >= 16384)
+    for (int i = 0; i < n; ++i) {
+        yp[i] = static_cast<TY>(a * xp[i] + b * yp[i]);
     }
 }
 
-template <typename V>
-inline double vec_squaredNorm(const V& x) {
-    if constexpr (is_dist_vector<V>::value) {
-        double sum = 0.0;
-        const int n = static_cast<int>(x.size());
-        const auto* __restrict__ xp = x.data.get();
-        if (n >= 16 * 1024) {
-#pragma omp parallel for simd reduction(+ : sum) schedule(static)
-            for (int i = 0; i < n; ++i) {
-                const double v = static_cast<double>(xp[i]);
-                sum += v * v;
-            }
-        } else {
-#pragma omp simd reduction(+ : sum)
-            for (int i = 0; i < n; ++i) {
-                const double v = static_cast<double>(xp[i]);
-                sum += v * v;
-            }
-        }
-        Mpi::allreduce(sum, Mpi::Op::Sum);
-        return sum;
-    } else {
-        return blas::squaredNorm(x);
+template <typename T>
+inline double vec_squaredNorm(const DistVector<T>& x) {
+    double sum = 0.0;
+    const int n = static_cast<int>(x.size());
+    const T* __restrict__ xp = x.data.get();
+#pragma omp parallel for simd reduction(+ : sum) schedule(static) if (n >= 16384)
+    for (int i = 0; i < n; ++i) {
+        const double v = static_cast<double>(xp[i]);
+        sum += v * v;
     }
+    Mpi::allreduce(sum, Mpi::Op::Sum);
+    return sum;
 }
 
-template <typename VX, typename VY>
-inline double vec_dot(const VX& x, const VY& y) {
-    if constexpr (is_dist_vector<VX>::value && is_dist_vector<VY>::value) {
-        assert(x.size() == y.size());
-        double sum = 0.0;
-        const int n = static_cast<int>(x.size());
-        const auto* __restrict__ xp = x.data.get();
-        const auto* __restrict__ yp = y.data.get();
-        if (n >= 16 * 1024) {
-#pragma omp parallel for simd reduction(+ : sum) schedule(static)
-            for (int i = 0; i < n; ++i) {
-                sum += static_cast<double>(xp[i]) * static_cast<double>(yp[i]);
-            }
-        } else {
-#pragma omp simd reduction(+ : sum)
-            for (int i = 0; i < n; ++i) {
-                sum += static_cast<double>(xp[i]) * static_cast<double>(yp[i]);
-            }
-        }
-        Mpi::allreduce(sum, Mpi::Op::Sum);
-        return sum;
-    } else {
-        return blas::dot(x, y);
+template <typename TX, typename TY>
+inline double vec_dot(const DistVector<TX>& x, const DistVector<TY>& y) {
+    assert(x.size() == y.size());
+    double sum = 0.0;
+    const int n = static_cast<int>(x.size());
+    const TX* __restrict__ xp = x.data.get();
+    const TY* __restrict__ yp = y.data.get();
+#pragma omp parallel for simd reduction(+ : sum) schedule(static) if (n >= 16384)
+    for (int i = 0; i < n; ++i) {
+        sum += static_cast<double>(xp[i]) * static_cast<double>(yp[i]);
     }
+    Mpi::allreduce(sum, Mpi::Op::Sum);
+    return sum;
 }
 
-template <typename VX, typename VY>
-inline double vec_normalizedDot(const VX& x, const VY& y) {
-    if constexpr (is_dist_vector<VX>::value && is_dist_vector<VY>::value) {
-        assert(x.size() == y.size());
-        double dot = 0.0;
-        double norm = 0.0;
-        const int n = static_cast<int>(x.size());
-        const auto* __restrict__ xp = x.data.get();
-        const auto* __restrict__ yp = y.data.get();
-        if (n >= 16 * 1024) {
-#pragma omp parallel for simd reduction(+ : dot, norm) schedule(static)
-            for (int i = 0; i < n; ++i) {
-                const double a = static_cast<double>(xp[i]);
-                const double b = static_cast<double>(yp[i]);
-                dot += a * b;
-                norm += a * a;
-            }
-        } else {
-#pragma omp simd reduction(+ : dot, norm)
-            for (int i = 0; i < n; ++i) {
-                const double a = static_cast<double>(xp[i]);
-                const double b = static_cast<double>(yp[i]);
-                dot += a * b;
-                norm += a * a;
-            }
-        }
-        double values[2] = {dot, norm};
-        Mpi::allreduce(values, 2, Mpi::Op::Sum);
-        return values[1] == 0.0 ? 0.0 : values[0] / values[1];
-    } else {
-        return blas::normalizedDot(x, y);
+template <typename TX, typename TY>
+inline double vec_normalizedDot(const DistVector<TX>& x, const DistVector<TY>& y) {
+    assert(x.size() == y.size());
+    double dot = 0.0;
+    double norm = 0.0;
+    const int n = static_cast<int>(x.size());
+    const TX* __restrict__ xp = x.data.get();
+    const TY* __restrict__ yp = y.data.get();
+#pragma omp parallel for simd reduction(+ : dot, norm) schedule(static) if (n >= 16384)
+    for (int i = 0; i < n; ++i) {
+        const double a = static_cast<double>(xp[i]);
+        const double b = static_cast<double>(yp[i]);
+        dot += a * b;
+        norm += a * a;
     }
+    double values[2] = {dot, norm};
+    Mpi::allreduce(values, 2, Mpi::Op::Sum);
+    return values[1] == 0.0 ? 0.0 : values[0] / values[1];
 }
 
 }   // namespace mpi_solver
@@ -628,11 +538,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
     std::optional<KrylovWorkspace<VectorType>> own;
     if (!work) {
-        if constexpr (mpi_solver::is_dist_vector<VectorType>::value) {
-            work = &own.emplace(x.size(), x.halo);
-        } else {
-            work = &own.emplace(x.size());
-        }
+        work = &own.emplace(x.size(), x.halo);
     }
     VectorType& r = work->r;
     VectorType& r0 = work->r0;
@@ -747,9 +653,7 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             }
         }
         timerOmp2.finish();
-        if constexpr (mpi_solver::is_dist_vector<VectorType>::value) {
-            Mpi::allreduce(sSquared, Mpi::Op::Sum);
-        }
+        Mpi::allreduce(sSquared, Mpi::Op::Sum);
 
         if (std::isfinite(sSquared) && sSquared <= tol2) {
 #pragma omp parallel for simd if (n >= 16384)
@@ -785,15 +689,10 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             local_rho += static_cast<double>(r0(k)) * rd;
         }
         timerOmp3.finish();
-        if constexpr (mpi_solver::is_dist_vector<VectorType>::value) {
-            double vals[2] = {local_r2, local_rho};
-            Mpi::allreduce(vals, 2, Mpi::Op::Sum);
-            rSquared = vals[0];
-            next_rho = vals[1];
-        } else {
-            rSquared = local_r2;
-            next_rho = local_rho;
-        }
+        double vals[2] = {local_r2, local_rho};
+        Mpi::allreduce(vals, 2, Mpi::Op::Sum);
+        rSquared = vals[0];
+        next_rho = vals[1];
         have_next_rho = true;
         ++i;
     }

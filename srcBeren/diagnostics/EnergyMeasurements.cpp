@@ -76,33 +76,7 @@ void measure_field_energy_and_conservation(Diagnostics& diagnostic, const Energy
     diagnostic.addValue("energyFieldE", 0.5 * dot_product_sum(fields.En, fields.En, irange));
     diagnostic.addValue("energyFieldB", 0.5 * dot_product_sum(fields.Bn, fields.Bn, irange));
     // Distributed |Bn + B_prescribed|^2 with zero temporary Field3d allocation.
-    double bfull_sq = 0.0;
-    {
-        const IndexRange sub = owned_subbox(fields.Bn.sizes(), irange);
-        const Vector3I b = sub.start;
-        const Vector3I e = sub.end;
-        if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
-            const int zlen = 3 * (e.z() - b.z());
-            const double* __restrict__ bn = fields.Bn.data().data();
-            const double* __restrict__ bp = fields.B_prescribed.data().data();
-#pragma omp parallel for collapse(2) reduction(+ : bfull_sq) schedule(static)
-            for (int i = b.x(); i < e.x(); ++i) {
-                for (int j = b.y(); j < e.y(); ++j) {
-                    const int bn_off = fields.Bn.local_flat_index(i, j, b.z(), 0);
-                    const int bp_off = fields.B_prescribed.local_flat_index(i, j, b.z(), 0);
-                    double s = 0.0;
-#pragma omp simd reduction(+ : s)
-                    for (int k = 0; k < zlen; ++k) {
-                        const double v = bn[bn_off + k] + bp[bp_off + k];
-                        s += v * v;
-                    }
-                    bfull_sq += s;
-                }
-            }
-        }
-        Mpi::allreduce(bfull_sq, Mpi::Op::Sum);
-    }
-    diagnostic.addValue("energyFieldBFull", 0.5 * bfull_sq);
+    diagnostic.addValue("energyFieldBFull", 0.5 * sum_squared_norm_sum(fields.Bn, fields.B_prescribed, irange));
     double energyFieldEold = 0.5 * dot_product_sum(fields.E, fields.E, irange);
     double energyFieldBold = 0.5 * dot_product_sum(fields.B, fields.B, irange);
 
@@ -172,36 +146,10 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
 
     collect_per_species_diagnostics(diagnostic, species, kineticEnergy, kineticEnergyNew, totalLostEnergy);
 
-    const IndexRange sub = owned_subbox(fields.E.sizes(), irange);
-    const Vector3I b = sub.start;
-    const Vector3I e = sub.end;
-    const int zlen = (b.z() < e.z()) ? 3 * (e.z() - b.z()) : 0;
-    const double* __restrict__ e0 = fields.E.data().data();
-    const double* __restrict__ e1 = fields.En.data().data();
-
     for (const ParticlesArray* sp_ptr : sorted_species(species)) {
         const ParticlesArray& sp = *sp_ptr;
         external_field_power += dot_product_sum(fields.E_external, sp.currentOnGrid, irange);
-        double pcp = 0.0;
-        if (b.x() < e.x() && b.y() < e.y() && zlen > 0) {
-            const double* __restrict__ jp = sp.currentOnGrid.data().data();
-#pragma omp parallel for collapse(2) reduction(+ : pcp) schedule(static)
-            for (int i = b.x(); i < e.x(); ++i) {
-                for (int j = b.y(); j < e.y(); ++j) {
-                    const int e0_off = fields.E.local_flat_index(i, j, b.z(), 0);
-                    const int e1_off = fields.En.local_flat_index(i, j, b.z(), 0);
-                    const int jp_off = sp.currentOnGrid.local_flat_index(i, j, b.z(), 0);
-                    double s = 0.0;
-#pragma omp simd reduction(+ : s)
-                    for (int k = 0; k < zlen; ++k) {
-                        s += 0.5 * (e0[e0_off + k] + e1[e1_off + k]) * jp[jp_off + k];
-                    }
-                    pcp += s;
-                }
-            }
-        }
-        Mpi::allreduce(pcp, Mpi::Op::Sum);
-        particle_current_power += pcp;
+        particle_current_power += midpoint_dot_product_sum(fields.E, fields.En, sp.currentOnGrid, irange);
     }
 
     diagnostic.addValue("energyBirthField", birth_field_energy);
