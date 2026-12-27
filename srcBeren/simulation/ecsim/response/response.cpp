@@ -490,7 +490,7 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
     const Vector3I local_begin = charged.front()->cells().local_begin();
     const Vector3I local_end = local_begin + charged.front()->cells().local_extent();
     for ([[maybe_unused]] const ParticlesArray* sp : charged) {
-        assert(sp->cells().size() == cells && "species share the cell grid");
+        assert(sp->cells().sizes() == cells && "species share the cell grid");
     }
 
     const CellTiles tiles(cells, domain.num_cells(), 2);

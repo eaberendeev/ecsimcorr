@@ -20,8 +20,7 @@
 // Note: init() currently builds global M / storage_IM / coverage arrays per rank
 // (follow-up optimization for very large weak-scaling grids).
 struct EcsimFieldSystem {
-    void init(const MaxwellStencils& stencils, const Domain& domain, double dt,
-              const FieldBoundaryConditions& boundaries);
+    void init(const MaxwellStencils& stencils, const Domain& domain, double dt, FieldBoundaryConditions& boundaries);
 
     int unknowns() const {
         return std::ssize(storage_index);
@@ -67,7 +66,7 @@ struct EcsimFieldSystem {
     Field3d restrict_local(const Field3d& field) const;
     Field3d restrict_rhs_local(const Field3d& rhs) const;
     // Impose Dirichlet rows, exchange halo if any rank has fixed columns, and restrict to owned unknowns.
-    Field3d restrict_dirichlet_rhs(Field3d& storage_rhs, const FieldBoundaryConditions& boundaries);
+    Field3d restrict_dirichlet_rhs(Field3d& storage_rhs, FieldBoundaryConditions& boundaries);
     // Gather all ranks' owned unknowns from a local or global field into a global unknowns vector.
     Field3d restrict_all(const Field3d& field) const;
     // Write owned box from local_unknowns and synchronize 3-cell halo + periodic ghosts.

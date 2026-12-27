@@ -54,7 +54,7 @@ double Er0Condition::potential(double radius) const {
     return -potential_drop_ / width_ * cosine_ring_integral(radius, inf, r0_, width_);
 }
 
-void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) const {
+void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) {
     RECORD_TIMER;
 
     if (entriesReady_) {
@@ -114,7 +114,7 @@ void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, con
     out.insert(out.end(), entries_.begin(), entries_.end());
 }
 
-void Er0Condition::init_electric_field(Field3d& fieldE, const Domain& domain) const {
+void Er0Condition::init_electric_field(Field3d& fieldE, const Domain& domain) {
     RECORD_TIMER;
 
     if (face_ != Face::ZMIN && face_ != Face::ZMAX) {

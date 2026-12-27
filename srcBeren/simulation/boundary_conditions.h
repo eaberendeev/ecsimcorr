@@ -175,7 +175,7 @@ class Er0Condition : public OpenBoundaryCondition {
           mode_(mode == "solv" ? Er0Mode::Solve : Er0Mode::Overwrite) {
     }
 
-    void init_electric_field(Field3d& fieldE, const Domain& domain) const override;
+    void init_electric_field(Field3d& fieldE, const Domain& domain) override;
 
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override {
         OpenBoundaryCondition::apply_to_fields(field, field_type, domain);
@@ -187,7 +187,7 @@ class Er0Condition : public OpenBoundaryCondition {
     void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
                            int row_offset = 0, int num_rows = -1) override;
 
-    void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& entries, const Domain& domain) const override {
+    void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& entries, const Domain& domain) override {
         if (mode_ != Er0Mode::Solve) {
             return;
         }
@@ -197,7 +197,7 @@ class Er0Condition : public OpenBoundaryCondition {
    private:
     // Единый источник геометрии: нули на всём открытом слое грани и профиль
     // кольца в предписанных Ex/Ey. Результат кешируется (домен неизменен).
-    void collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) const;
+    void collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain);
 
     // Potential with Er = -d(potential)/dr, zero outside the profile.
     double potential(double radius) const;
@@ -208,8 +208,8 @@ class Er0Condition : public OpenBoundaryCondition {
     double width_;            // L: ширина кольца
     double potential_drop_;   // dPhi (уже поделён на SGS::MC2 при разборе JSON)
     Er0Mode mode_;
-    mutable std::vector<ElectricDirichletEntry> entries_;
-    mutable bool entriesReady_ = false;
+    std::vector<ElectricDirichletEntry> entries_;
+    bool entriesReady_ = false;
 };
 
 // Coordinates transport, sparse wall events and deterministic secondary emission.

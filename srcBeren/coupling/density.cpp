@@ -222,7 +222,7 @@ void deposit_density(const ParticlesArray& species, Field3d& density) {
 template <ShapeType ST>
 void deposit_density(const ParticlesArray& species, Field3d& density, const CellLayers& cells) {
     for (int axis = 0; axis < 3; ++axis) {
-        assert(std::ssize(cells[axis]) == species.cells().size()[axis]);
+        assert(std::ssize(cells[axis]) == species.cells().sizes()[axis]);
     }
     deposit_density_impl<ST>(species, density, &cells);
 }

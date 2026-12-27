@@ -34,10 +34,6 @@ void deposit_point_current(const ParticlesArray& particles, Field3d& fieldJ) {
         }
         flush_current_buffer(fieldJ, cur_buff, to_storage_index(buffer_origin));
     }
-
-    if (!fieldJ.is_local()) {
-        allreduce_fields(fieldJ);
-    }
 }
 
 }   // namespace coupling

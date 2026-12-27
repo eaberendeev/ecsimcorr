@@ -92,6 +92,7 @@ void ParticlesArray::scale_velocities(double scale) {
 
 void ParticlesArray::add_particle(const Particle& particle) {
     const Vector3I cell_id = domain_.storage_cell_index(particle.coord);
+    assert(domain_.grid.contains_cell_index(cell_id));
     if (!domain_.grid.contains_cell_index(cell_id)) {
         return;
     }
@@ -161,6 +162,7 @@ void ParticlesArray::distribute_external_particles(std::vector<Particle>& partic
     std::vector<std::vector<Particle>> send_buffers(nprocs);
     for (Particle& particle : particles) {
         const Vector3I cell_id = domain_.storage_cell_index(particle.coord);
+        assert(domain_.grid.contains_cell_index(cell_id));
         if (!domain_.grid.contains_cell_index(cell_id)) {
             continue;
         }

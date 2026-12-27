@@ -822,6 +822,204 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
     return success;
 }
 
+namespace {
+
+template <typename OperatorType, typename VectorType>
+bool bicgstab_iteration_serial_impl(const OperatorType& A, const VectorType& rhs, VectorType& x,
+                                    const VectorType& diagonal, size_t& iters, double& tol_error,
+                                    double& divergenceNorm) {
+    RECORD_TIMER;
+
+    using std::abs;
+    using std::sqrt;
+    const double tol = tol_error;
+    const int maxIters = static_cast<int>(iters);
+    const int n = static_cast<int>(x.size());
+
+    using base_t = std::remove_reference_t<decltype(x[0])>;
+
+    VectorType r(n);
+    spmv(A, x, r);
+    blas::axpby(base_t{1}, rhs, base_t{-1}, r);
+
+    VectorType r0(n);
+    blas::copy(r, r0);
+    double r0_sqnorm = blas::squaredNorm(r0);
+    const double rhs_sqnorm = blas::squaredNorm(rhs);
+    if (rhs_sqnorm == 0) {
+        blas::fill(x, base_t{0});
+        iters = 0;
+        tol_error = 0.0;
+        divergenceNorm = 0.0;
+        return true;
+    }
+    double rho = 1;
+    double alpha = 1;
+    double w = 1;
+    VectorType v(n);
+    VectorType p(n);
+    blas::fill(v, base_t{0});
+    blas::fill(p, base_t{0});
+    VectorType y(n), z(n);
+    VectorType s(n), t(n);
+    const double tol2 = tol * tol * rhs_sqnorm;
+    const double eps2 = Eigen::NumTraits<double>::epsilon() * Eigen::NumTraits<double>::epsilon();
+    int i = 0;
+
+    double rSquared = blas::squaredNorm(r);
+    while (std::isfinite(rSquared) && rSquared > tol2 && i < maxIters) {
+        timer::FlatTimer loopTimer("single iteration", i);
+
+        double rho_old = rho;
+        rho = blas::dot(r0, r);
+        if (abs(rho) < eps2 * r0_sqnorm) {
+            spmv(A, x, r);
+            r = rhs - r;
+            r0 = r;
+            rho = r0_sqnorm = blas::squaredNorm(r);
+            rho_old = 1.0;
+            alpha = 1.0;
+            w = 1.0;
+            blas::fill(p, base_t{0});
+            blas::fill(v, base_t{0});
+        }
+        if (!std::isfinite(rho) || rho == 0.0 || rho_old == 0.0 || w == 0.0) {
+            break;
+        }
+        const double beta = (rho / rho_old) * (alpha / w);
+        if (!std::isfinite(beta)) {
+            break;
+        }
+
+        timer::FlatTimer timerOmp1("OMP section 1", n * sizeof(p[0]) * 4, timer::MeasureUnit::byte);
+#pragma omp parallel for simd
+        for (int j = 0; j < n; ++j) {
+            p(j) = r(j) + beta * (p(j) - w * v(j));
+            y(j) = p(j) / diagonal(j);
+        }
+        timerOmp1.finish();
+
+        spmv(A, y, v);
+
+        const double denominator = blas::dot(r0, v);
+        if (!std::isfinite(denominator) || denominator == 0.0) {
+            break;
+        }
+        alpha = rho / denominator;
+        if (!std::isfinite(alpha)) {
+            break;
+        }
+
+        timer::FlatTimer timerOmp2("OMP section 2", n * sizeof(s[0]) * 4, timer::MeasureUnit::byte);
+#pragma omp parallel for simd
+        for (int j = 0; j < n; ++j) {
+            s(j) = r(j) - alpha * v(j);
+            z(j) = s(j) / diagonal(j);
+        }
+        timerOmp2.finish();
+        const double sSquared = blas::squaredNorm(s);
+        if (std::isfinite(sSquared) && sSquared <= tol2) {
+#pragma omp parallel for simd
+            for (int j = 0; j < n; ++j) {
+                x(j) += alpha * y(j);
+            }
+            ++i;
+            break;
+        }
+        if (!std::isfinite(sSquared)) {
+            break;
+        }
+        spmv(A, z, t);
+
+        w = blas::normalizedDot(t, s);
+        if (!std::isfinite(w) || w == 0.0) {
+            break;
+        }
+
+        timer::FlatTimer timerOmp3("OMP section 3", n * sizeof(x[0]) * 5, timer::MeasureUnit::byte);
+#pragma omp parallel for simd
+        for (int j = 0; j < n; ++j) {
+            x(j) += alpha * y(j) + w * z(j);
+            r(j) = s(j) - w * t(j);
+        }
+        timerOmp3.finish();
+        rSquared = blas::squaredNorm(r);
+        ++i;
+    }
+
+    spmv(A, x, r);
+    r = rhs - r;
+    rSquared = blas::squaredNorm(r);
+    tol_error = sqrt(rSquared / rhs_sqnorm);
+    divergenceNorm = sqrt(rSquared);
+    iters = static_cast<size_t>(i);
+    return std::isfinite(rSquared) && rSquared <= tol2;
+}
+
+template <typename DoubleMatrix, typename MatrixArray>
+bool refine_in_float_serial(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal, size_t& iters,
+                            double& tol_error, double& divergenceNorm) {
+    RECORD_TIMER;
+    if (!envOptions::useMixedPrecision()) {
+        const DoubleMatrix full(A);
+        return bicgstab_iteration_serial_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
+    }
+    const MatrixArray matrices(A);
+    const typename MatrixArray::template view_t<double> full = matrices.template get<double>();
+    const double rhs_norm = std::sqrt(blas::squaredNorm(rhs));
+    if (rhs_norm == 0) {
+        return bicgstab_iteration_serial_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
+    }
+
+    const typename MatrixArray::template view_t<float> lower = matrices.template get<float>();
+    const Field3dFp32 diagonal_lower = diagonal;
+    const double target = tol_error * rhs_norm;
+    const int n = static_cast<int>(x.size());
+    Field3d residual(n);
+    Field3dFp32 correction_rhs(n);
+    Field3dFp32 correction(n);
+    const size_t float_budget = iters / 2;
+    size_t used = 0;
+    double previous = std::numeric_limits<double>::infinity();
+    while (true) {
+        timer::commonTimer timerLoop("refinement iteration");
+        spmv(full, x, residual);
+        blas::axpby(1.0, rhs, -1.0, residual);
+        const double norm = std::sqrt(blas::squaredNorm(residual));
+        if (norm <= target) {
+            iters = used;
+            tol_error = norm / rhs_norm;
+            divergenceNorm = norm;
+            return true;
+        }
+        if (used >= float_budget || !std::isfinite(norm) || norm > 0.5 * previous) {
+            break;
+        }
+        previous = norm;
+        residual *= 1.0 / norm;
+        blas::copy(residual, correction_rhs);
+        correction.setZero();
+        size_t correction_iters = float_budget - used;
+        double correction_tol = correctionTolerance;
+        bicgstab_iteration_serial_impl(lower, correction_rhs, correction, diagonal_lower, correction_iters,
+                                       correction_tol, divergenceNorm);
+        used += correction_iters;
+        if (!(correction_tol <= 0.5)) {
+            break;
+        }
+#pragma omp parallel for simd
+        for (int i = 0; i < n; ++i) {
+            x(i) += norm * correction(i);
+        }
+    }
+    size_t rest = iters - std::min(iters, used);
+    const bool success = bicgstab_iteration_serial_impl(full, rhs, x, diagonal, rest, tol_error, divergenceNorm);
+    iters = used + rest;
+    return success;
+}
+
+}   // namespace
+
 bool bicgstab_iteration_mixed_precision(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal,
                                         size_t& iters, double& tol_error, double& divergenceNorm) {
     return solve_distributed<false>(A, rhs, x, &diagonal, iters, tol_error, divergenceNorm);
@@ -830,7 +1028,9 @@ bool bicgstab_iteration_mixed_precision(const Operator& A, const Field3d& rhs, F
 bool bicgstab_iteration_mixed_precision_greedy(const Operator& A, const Field3d& rhs, Field3d& x,
                                                const Field3d& diagonal, size_t& iters, double& tol_error,
                                                double& divergenceNorm) {
-    return solve_distributed<false>(A, rhs, x, &diagonal, iters, tol_error, divergenceNorm);
+    return refine_in_float_serial<GreedyThreadPartitionedSparseMatrix<double>,
+                                  GreedyThreadPartitionedSparseMatrixArray<double, float>>(A, rhs, x, diagonal, iters,
+                                                                                           tol_error, divergenceNorm);
 }
 
 template <typename VectorType>

@@ -231,9 +231,8 @@ template <typename x_t, typename y_t>
 static inline void copy(const x_t& x, y_t& y) {
     assert(x.rows() == y.rows());
     const int size = x.rows();
-    using T1 = std::remove_reference_t<decltype(x[0])>;
     using T2 = std::remove_reference_t<decltype(y[0])>;
-    RECORD_TIMER_PARAMS(size * std::max(sizeof(T1), sizeof(T2)), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(size * std::max(sizeof(x[0]), sizeof(T2)), timer::MeasureUnit::byte);
 
 #pragma omp parallel for if (useOmp(size))
     for (int i = 0; i < size; ++i) {

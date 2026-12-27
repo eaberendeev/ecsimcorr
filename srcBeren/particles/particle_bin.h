@@ -225,15 +225,17 @@ class ParticleBin {
         vz()[i] = v.z();
     }
 
-    Particle operator[](std::size_t i) const noexcept {
+    // Read-only value accessors: return `const Particle` so accidental writes
+    // like `bin[i].velocity = v` fail to compile instead of mutating a temporary.
+    const Particle operator[](std::size_t i) const noexcept {
         return get(static_cast<int>(i));
     }
 
-    Particle front() const noexcept {
+    const Particle front() const noexcept {
         return get(0);
     }
 
-    Particle back() const noexcept {
+    const Particle back() const noexcept {
         return get(static_cast<int>(size_) - 1);
     }
 
@@ -242,18 +244,18 @@ class ParticleBin {
         using difference_type = std::ptrdiff_t;
         using value_type = Particle;
         using pointer = void;
-        using reference = Particle;
+        using reference = const Particle;
         using iterator_category = std::input_iterator_tag;
         using iterator_concept = std::random_access_iterator_tag;
 
         const ParticleBin* bin = nullptr;
         uint32_t idx = 0;
 
-        Particle operator*() const noexcept {
+        const Particle operator*() const noexcept {
             return bin->get(static_cast<int>(idx));
         }
 
-        Particle operator[](difference_type n) const noexcept {
+        const Particle operator[](difference_type n) const noexcept {
             return bin->get(static_cast<int>(idx) + static_cast<int>(n));
         }
 

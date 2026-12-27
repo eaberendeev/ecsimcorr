@@ -551,12 +551,16 @@ class Field3dBase {
         return d + nd_ * (((i - origin_[0]) * alloc_size_[1] + (j - origin_[1])) * alloc_size_[2] + (k - origin_[2]));
     }
 
+    bool same_layout(const Field3dBase& other) const noexcept {
+        return size_ == other.size_ && origin_ == other.origin_ && alloc_size_ == other.alloc_size_ && nd_ == other.nd_;
+    }
+
     Field3dBase& operator=(const Field3dBase& other) {
         RECORD_TIMER;
         if (this == &other) {
             return *this;
         }
-        if (size_ != other.size_ || origin_ != other.origin_ || alloc_size_ != other.alloc_size_ || nd_ != other.nd_) {
+        if (!same_layout(other)) {
             fatalDimensionMismatch("copy assignment");
         }
         blas::copy(other.data_, data_);
@@ -672,7 +676,7 @@ class Field3dBase {
 
     Field3dBase& operator+=(const Field3dBase& other) {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (size() != other.size()) {
+        if (!same_layout(other)) {
             fatalDimensionMismatch("operator+=");
         }
         blas::axpby(T{1}, other.data_, T{1}, data_);
@@ -681,7 +685,7 @@ class Field3dBase {
 
     Field3dBase& operator-=(const Field3dBase& other) {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (size() != other.size()) {
+        if (!same_layout(other)) {
             fatalDimensionMismatch("operator-=");
         }
         blas::axpby(T{-1}, other.data_, T{1}, data_);
@@ -690,7 +694,7 @@ class Field3dBase {
 
     double dot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (size() != other.size()) {
+        if (!same_layout(other)) {
             fatalDimensionMismatch("dot");
         }
         return blas::dot(data_, other.data_);
@@ -698,8 +702,8 @@ class Field3dBase {
 
     double normalizedDot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
-        if (size() != other.size()) {
-            fatalDimensionMismatch("dot");
+        if (!same_layout(other)) {
+            fatalDimensionMismatch("normalizedDot");
         }
         return blas::normalizedDot(data_, other.data_);
     }

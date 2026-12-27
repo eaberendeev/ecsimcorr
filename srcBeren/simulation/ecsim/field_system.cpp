@@ -93,7 +93,7 @@ void EcsimFieldSystem::gather_field(const Field3d& local, Field3d& global) const
 }
 
 void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domain, double dt,
-                            const FieldBoundaryConditions& boundaries) {
+                            FieldBoundaryConditions& boundaries) {
     RECORD_TIMER;
     const Grid& grid = domain.grid;
     const int n = 3 * domain.total_size();
@@ -856,12 +856,13 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     }
     starts[0] = 0;
 
+    const int nnz = chunk_offsets[chunks];
     timer::commonTimer timerResize("predictor_.resizeNonZeros(...)");
-    predictor_.resizeNonZeros(chunk_offsets[chunks]);
+    predictor_.resizeNonZeros(nnz);
     timerResize.finish();
 
-    const VectorView<int> columns(predictor_.innerIndexPtr(), predictor_.nonZeros());
-    const VectorView<double> values(predictor_.valuePtr(), predictor_.nonZeros());
+    const VectorView<int> columns(predictor_.innerIndexPtr(), nnz);
+    const VectorView<double> values(predictor_.valuePtr(), nnz);
 
     timer::commonTimer timerFill("fill kept entries");
 #pragma omp parallel for schedule(dynamic, 1)
@@ -944,7 +945,7 @@ Field3d EcsimFieldSystem::restrict_rhs_local(const Field3d& rhs) const {
     return result;
 }
 
-Field3d EcsimFieldSystem::restrict_dirichlet_rhs(Field3d& storage_rhs, const FieldBoundaryConditions& boundaries) {
+Field3d EcsimFieldSystem::restrict_dirichlet_rhs(Field3d& storage_rhs, FieldBoundaryConditions& boundaries) {
     impose_dirichlet_rhs(storage_rhs, boundaries.electric_dirichlet(domain_), domain_);
     if (has_fixed_columns_) {
         exchange_halo(storage_rhs);

@@ -58,6 +58,8 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
             }
 
             if (!check_boundaries || domain.contains(particle.coord)) {
+                [[maybe_unused]] const Vector3I cell_id = species.get_domain().storage_cell_index(particle.coord);
+                assert(species.get_domain().grid.contains_cell_index(cell_id));
                 ++threadLocalCount;
                 threadLocalEnergy += dist.get_energy(particle.velocity);
                 buffer.push_back(particle);

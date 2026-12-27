@@ -33,7 +33,11 @@ class BucketLocks {
         int64_t expected = 0;
         while (!locks_[bucket & (locks_count - 1)].compare_exchange_strong(expected, 1)) {
             expected = 0;
+#if defined(__x86_64__) || defined(__i386__)
             asm volatile("pause");
+#elif defined(__aarch64__) || defined(__arm__)
+            asm volatile("yield");
+#endif
         }
     }
 

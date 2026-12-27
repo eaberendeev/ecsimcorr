@@ -80,7 +80,7 @@ class FieldBoundaryCondition {
     }
 
     // Разовая инициализация электрического поля на границе (вызывается при старте)
-    virtual void init_electric_field(Field3d& /*fieldE*/, const Domain& /*domain*/) const {
+    virtual void init_electric_field(Field3d& /*fieldE*/, const Domain& /*domain*/) {
         // по умолчанию ничего
     }
 
@@ -95,7 +95,7 @@ class FieldBoundaryCondition {
     // Сбор электрических Дирихле-DOF (используется в режиме "solv" er0).
     // По умолчанию ничего: реализуют только условия, предписывающие значения поля.
     virtual void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& /*entries*/,
-                                            const Domain& /*domain*/) const {
+                                            const Domain& /*domain*/) {
     }
 
     // Грань, для которой задано условие (у OpenBoundaryConditionArray — UNAVAILABLE,
@@ -245,7 +245,7 @@ class FieldBoundaryConditions {
         return idx;
     }
 
-    const std::vector<ElectricDirichletEntry>& electric_dirichlet(const Domain& domain) const;
+    const std::vector<ElectricDirichletEntry>& electric_dirichlet(const Domain& domain);
 
    protected:
     // Own each wall law once; the particle coordinator borrows only particle interfaces.
@@ -253,6 +253,6 @@ class FieldBoundaryConditions {
     std::array<bool, 3> periodic_{};
 
    private:
-    mutable std::vector<ElectricDirichletEntry> electricDirichlet_;
-    mutable bool electricDirichletReady_ = false;
+    std::vector<ElectricDirichletEntry> electricDirichlet_;
+    bool electricDirichletReady_ = false;
 };

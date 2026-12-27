@@ -197,11 +197,15 @@ def main():
         run_beren(binary, mpirun, cmp_dir, system, particles, 4, args.threads, args.timeout)
         compare_energy("periodic_rect_damping np=1 vs np=4", ref_dir / "energy.txt", cmp_dir / "energy.txt")
 
-        # 3. Open cylinder + CircleXY damping (12x12x12 local halo + 4x4x4 tiny fallback).
+        # 3. Open cylinder + CircleXY damping (12x12x12 local halo + 4x4x4 tiny fallback for both ecsim_corr and ecsim).
         cyl_bc = [{"open": [{"face": f} for f in ("CYLINDER", "XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX")]}]
-        for label, cells in (("cylinder_12", [12, 12, 12]), ("cylinder_4_fallback", [4, 4, 4])):
+        for label, scheme, cells in (
+            ("cylinder_12", "ecsim_corr", [12, 12, 12]),
+            ("cylinder_4_fallback_corr", "ecsim_corr", [4, 4, 4]),
+            ("cylinder_4_fallback_ecsim", "ecsim", [4, 4, 4]),
+        ):
             particles = make_particles(cells, 0.5, ppc=4, cylinder=True)
-            system = make_system("ecsim_corr", cells, 0.5, 0.5, 4, cyl_bc, damping="CircleXY",
+            system = make_system(scheme, cells, 0.5, 0.5, 4, cyl_bc, damping="CircleXY",
                                  damp_cells=(2, 2), cylinder=True)
             ref_dir = root / f"{label}_np1"
             cmp_dir = root / f"{label}_np4"

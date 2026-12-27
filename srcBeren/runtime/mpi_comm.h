@@ -183,13 +183,6 @@ inline int proc_rank() noexcept {
     return value;
 }
 
-inline void abort(int code = 1) {
-    if (initialized()) {
-        MPI_Abort(MPI_COMM_WORLD, code);
-    }
-    std::exit(code);
-}
-
 inline double wtime() noexcept {
     return initialized() ? MPI_Wtime() : 0.0;
 }
@@ -415,10 +408,6 @@ inline int num_procs() noexcept {
 
 inline int proc_rank() noexcept {
     return 0;
-}
-
-inline void abort(int code = 1) {
-    std::exit(code);
 }
 
 inline double wtime() noexcept {

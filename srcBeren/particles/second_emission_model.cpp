@@ -6,11 +6,16 @@
 #include "particle_array.h"
 #include "particle_boundaries.h"
 #include "particle_sources.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 
 SecondaryEmissionModel::SecondaryEmissionModel(Face face, const std::string& product_species,
                                                const std::vector<EmissionSourceRule>& rules, bool from_wall)
-    : face_(face), product_(product_species), rules_(rules), eng_(17), from_wall_(from_wall) {
+    : face_(face),
+      product_(product_species),
+      rules_(rules),
+      eng_(17u + 0x9e3779b9u * static_cast<unsigned>(Mpi::proc_rank())),
+      from_wall_(from_wall) {
     // CYLINDER поддерживается: параметры цилиндра (центр и радиус) доступны
     // через domain.geom в момент вызова emit().
 }
