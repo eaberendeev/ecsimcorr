@@ -99,8 +99,6 @@ void DomainDecomp::init(const Vector3I& size) {
 
 namespace {
 
-enum class SlabOp { Pack, PackAndZero, Unpack, UnpackAdd };
-
 size_t slab_size(const Vector3I& t_lo, const Vector3I& t_hi, int axis, int width, int nd) noexcept {
     Vector3I ext = t_hi - t_lo;
     ext[axis] = width;
@@ -113,9 +111,10 @@ size_t line_offset(const Vector3I& origin, const Vector3I& alloc_size, int nd, i
             (k - origin.z()));
 }
 
-template <SlabOp Op, typename DataPtr, typename BufPtr>
+template <auto Op, typename DataPtr, typename BufPtr>
 void transfer_box(DataPtr data, const Vector3I& origin, const Vector3I& alloc_size, int nd, const Vector3I& b,
                   const Vector3I& e, BufPtr buf) noexcept {
+    using SlabOp = decltype(Op);
     const int zlen = (e.z() - b.z()) * nd;
     const int dy = e.y() - b.y();
     const int total = (e.x() - b.x()) * dy * zlen;
@@ -141,7 +140,7 @@ void transfer_box(DataPtr data, const Vector3I& origin, const Vector3I& alloc_si
     }
 }
 
-template <SlabOp Op, typename DataPtr, typename BufPtr>
+template <auto Op, typename DataPtr, typename BufPtr>
 void transfer_slab(DataPtr data, const Vector3I& origin, const Vector3I& alloc_size, int nd, const Vector3I& t_lo,
                    const Vector3I& t_hi, int axis, int a0, int a1, BufPtr buf) noexcept {
     Vector3I b = t_lo, e = t_hi;
@@ -317,7 +316,7 @@ void FieldHalo::init(const Vector3I& size, const std::array<bool, 3>& periodic, 
         return;
     }
 
-    const int periodic_extra = (ghost_ < 2) ? 1 : 0;
+    const int periodic_extra = periodic_wrap_extra();
     for (int a = 0; a < 3; ++a) {
         if (procs[a] == 1) {
             pad_lo_[a] = 0;
@@ -330,39 +329,46 @@ void FieldHalo::init(const Vector3I& size, const std::array<bool, 3>& periodic, 
     }
 }
 
-template <int PackOpInt, int UnpackOpInt>
+template <FieldHalo::SlabOp PackOp, FieldHalo::SlabOp UnpackOp>
 void FieldHalo::exchange_internal_axis(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
                                        const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
                                        int send_lo_a0, int recv_lo_a0, int send_hi_a0, int recv_hi_a0, Tag tag_lo,
                                        Tag tag_hi) {
-    constexpr SlabOp PackOp = static_cast<SlabOp>(PackOpInt);
-    constexpr SlabOp UnpackOp = static_cast<SlabOp>(UnpackOpInt);
     const Vector3I procs = decomp_.procs;
     const bool has_prev = coords[axis] > 0;
     const bool has_next = coords[axis] + 1 < procs[axis];
     const size_t slab_n = slab_size(t_lo, t_hi, axis, halo_, nd);
-    int prev_rank = -1, next_rank = -1;
+    NeighborSide<double> lo_side;
+    NeighborSide<double> hi_side;
     if (has_prev) {
         Vector3I peer = coords;
         peer[axis] = coords[axis] - 1;
-        prev_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
         send_lo_.ensure(slab_n);
         recv_lo_.ensure(slab_n);
         transfer_slab<PackOp>(data, origin, alloc_size, nd, t_lo, t_hi, axis, send_lo_a0, send_lo_a0 + halo_,
                               send_lo_.data());
+        lo_side = {.active = true,
+                   .rank = decomp_.rank_of(peer.x(), peer.y(), peer.z()),
+                   .send = send_lo_.data(),
+                   .recv = recv_lo_.data(),
+                   .send_tag = axis_tag(tag_hi, axis),
+                   .recv_tag = axis_tag(tag_lo, axis)};
     }
     if (has_next) {
         Vector3I peer = coords;
         peer[axis] = coords[axis] + 1;
-        next_rank = decomp_.rank_of(peer.x(), peer.y(), peer.z());
         send_hi_.ensure(slab_n);
         recv_hi_.ensure(slab_n);
         transfer_slab<PackOp>(data, origin, alloc_size, nd, t_lo, t_hi, axis, send_hi_a0, send_hi_a0 + halo_,
                               send_hi_.data());
+        hi_side = {.active = true,
+                   .rank = decomp_.rank_of(peer.x(), peer.y(), peer.z()),
+                   .send = send_hi_.data(),
+                   .recv = recv_hi_.data(),
+                   .send_tag = axis_tag(tag_lo, axis),
+                   .recv_tag = axis_tag(tag_hi, axis)};
     }
-    exchange_two_neighbors(has_prev, prev_rank, send_lo_.data(), recv_lo_.data(), static_cast<int>(slab_n),
-                           axis_tag(tag_lo, axis), axis_tag(tag_hi, axis), has_next, next_rank, send_hi_.data(),
-                           recv_hi_.data(), axis_tag(tag_hi, axis), axis_tag(tag_lo, axis));
+    exchange_two_neighbors(lo_side, hi_side, static_cast<int>(slab_n));
     if (has_prev) {
         transfer_slab<UnpackOp>(data, origin, alloc_size, nd, t_lo, t_hi, axis, recv_lo_a0, recv_lo_a0 + halo_,
                                 recv_lo_.data());
@@ -373,13 +379,11 @@ void FieldHalo::exchange_internal_axis(double* data, const Vector3I& origin, con
     }
 }
 
-template <int PackOpInt, int UnpackOpInt>
+template <FieldHalo::SlabOp PackOp, FieldHalo::SlabOp UnpackOp>
 void FieldHalo::exchange_periodic_ends(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
                                        const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
                                        int lo_send_a0, int lo_send_w, int lo_recv_a0, int lo_recv_w, int hi_send_a0,
                                        int hi_recv_a0, Tag tag_lo, Tag tag_hi) {
-    constexpr SlabOp PackOp = static_cast<SlabOp>(PackOpInt);
-    constexpr SlabOp UnpackOp = static_cast<SlabOp>(UnpackOpInt);
     const Vector3I procs = decomp_.procs;
     if (coords[axis] != 0 && coords[axis] != procs[axis] - 1) {
         return;
@@ -408,9 +412,9 @@ void FieldHalo::copy_periodic_faces(double* data, const Vector3I& origin, const 
                                     const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
                                     Tag tag_lo, Tag tag_hi) {
     const int period = decomp_.global_size[axis] - 2 * ghost_ - 1;
-    exchange_periodic_ends<static_cast<int>(SlabOp::Pack), static_cast<int>(SlabOp::Unpack)>(
-        data, origin, alloc_size, nd, t_lo, t_hi, axis, coords, ghost_, ghost_ + 1, 0, ghost_, period, period + ghost_,
-        tag_lo, tag_hi);
+    exchange_periodic_ends<SlabOp::Pack, SlabOp::Unpack>(data, origin, alloc_size, nd, t_lo, t_hi, axis, coords, ghost_,
+                                                         ghost_ + 1, 0, ghost_, period, period + ghost_, tag_lo,
+                                                         tag_hi);
 }
 
 void FieldHalo::exchange_halo(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd) {
@@ -449,9 +453,9 @@ void FieldHalo::exchange_halo(double* data, const Vector3I& origin, const Vector
             copy_periodic_faces(data, origin, alloc_size, nd, t_lo, t_hi, a, coords, Tag::HaloPeriodicLo,
                                 Tag::HaloPeriodicHi);
         }
-        exchange_internal_axis<static_cast<int>(SlabOp::Pack), static_cast<int>(SlabOp::Unpack)>(
-            data, origin, alloc_size, nd, t_lo, t_hi, a, coords, lo[a], lo[a] - halo_, hi[a] - halo_, hi[a],
-            Tag::HaloInternalLo, Tag::HaloInternalHi);
+        exchange_internal_axis<SlabOp::Pack, SlabOp::Unpack>(data, origin, alloc_size, nd, t_lo, t_hi, a, coords, lo[a],
+                                                             lo[a] - halo_, hi[a] - halo_, hi[a], Tag::HaloInternalLo,
+                                                             Tag::HaloInternalHi);
     }
 }
 
@@ -486,7 +490,7 @@ void FieldHalo::exchange_add_current(double* data, const Vector3I& origin, const
                 t_lo[prev] = pad_lo_[prev];
                 t_hi[prev] = pad_hi_[prev];
             }
-            exchange_internal_axis<static_cast<int>(SlabOp::PackAndZero), static_cast<int>(SlabOp::UnpackAdd)>(
+            exchange_internal_axis<SlabOp::PackAndZero, SlabOp::UnpackAdd>(
                 data, origin, alloc_size, nd, t_lo, t_hi, a, coords, lo[a] - halo_, lo[a], hi[a], hi[a] - halo_,
                 Tag::CurrentInternalLo, Tag::CurrentInternalHi);
         }
@@ -508,10 +512,10 @@ void FieldHalo::exchange_add_current(double* data, const Vector3I& origin, const
             fold_local_periodic(data, origin, alloc_size, size, nd, t_lo, t_hi, a, overlap);
         } else {
             const int period = size[a] - overlap;
-            const int periodic_extra = (ghost_ < 2) ? 1 : 0;
+            const int periodic_extra = periodic_wrap_extra();
             const int w_lo = ghost_ + periodic_extra;
             const int w_hi = (ghost_ + 1) + periodic_extra;
-            exchange_periodic_ends<static_cast<int>(SlabOp::PackAndZero), static_cast<int>(SlabOp::UnpackAdd)>(
+            exchange_periodic_ends<SlabOp::PackAndZero, SlabOp::UnpackAdd>(
                 data, origin, alloc_size, nd, t_lo, t_hi, a, coords, -periodic_extra, w_lo, ghost_, w_hi,
                 ghost_ + period, ghost_ + period - w_lo, Tag::CurrentPeriodicLo, Tag::CurrentPeriodicHi);
             copy_periodic_faces(data, origin, alloc_size, nd, t_lo, t_hi, a, coords, Tag::CurrentCopyLo,

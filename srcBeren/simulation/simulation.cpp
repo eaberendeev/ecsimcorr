@@ -215,9 +215,10 @@ void Simulation::init_particles(const nlohmann::json& j) {
               [](const ParticlesArray* a, const ParticlesArray* b) { return a->name() < b->name(); });
 
     charged_species.clear();
+    charged_species.reserve(ordered_species.size());
     for (ParticlesArray* sp : ordered_species) {
         if (!sp->is_neutral()) {
-            charged_species.emplace(sp->name(), std::ref(*sp));
+            charged_species.push_back(sp);
         }
     }
 

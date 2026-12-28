@@ -7,9 +7,8 @@
 #ifndef SIMULATION_ECSIM_CORR_H
 #define SIMULATION_ECSIM_CORR_H
 
-#include <map>
 #include <optional>
-#include <string>
+#include <vector>
 
 #include "grid/domain.h"
 #include "particles/particle_array.h"
@@ -52,7 +51,7 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
         ParticleBoundaryEvents boundary_events;
     };
 
-    using SecondHalfStepResults = std::map<std::string, SpeciesSecondHalfStep>;
+    using SecondHalfStepResults = std::vector<SpeciesSecondHalfStep>;
 
     // One species' current of a corrector pass; species are deposited in turn.
     Field3d trial_current_;

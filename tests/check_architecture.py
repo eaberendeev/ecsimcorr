@@ -28,7 +28,11 @@ ALLOWED = {
     'io': LOWER | {'particles', 'io'},
     'config': LOWER | {'config', 'fields', 'particles', 'collisions'},
     'diagnostics': LOWER | {'config', 'particles', 'coupling', 'io', 'diagnostics'},
+    'simulation': LOWER | {'config', 'fields', 'particles', 'collisions', 'coupling', 'io', 'diagnostics', 'simulation'},
+    'app': LOWER | {'config', 'fields', 'particles', 'collisions', 'coupling', 'io', 'diagnostics', 'simulation', 'app'},
 }
+# Only the central MPI facade may include <mpi.h> directly.
+MPI_HEADER_OWNER = 'runtime/mpi_comm.h'
 # Existing configuration construction and the shared boundary API. These exact
 # edges are retained; they do not permit dependencies on concrete simulation steps.
 EXCEPTIONS = {
@@ -149,6 +153,9 @@ def check(source_dir):
             delimiter, name = match.groups()
             line = content.count('\n', 0, match.start()) + 1
             location = f'{relative}:{line}'
+            if name == 'mpi.h' and relative.as_posix() != MPI_HEADER_OWNER:
+                errors.append(f'{location}: direct include of mpi.h is forbidden; include "{MPI_HEADER_OWNER}" instead')
+                continue
             # Quoted includes first search beside the source; angle includes do not.
             candidates = ([path.parent / name] if delimiter == '"' else []) + [root / name]
             target = next((p.resolve() for p in candidates if p.is_file()), None)

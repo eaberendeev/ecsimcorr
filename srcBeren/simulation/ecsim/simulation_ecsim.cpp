@@ -42,10 +42,9 @@ void SimulationEcsim::advance_particle_velocities() {
 
     const double dt = dt_;
     const Field3d& e_full = total_predicted_electric_field();
-    for (Species::value_type& kv : species) {
-        ParticlesArray& sp = *kv.second;
+    for (ParticlesArray* sp : ordered_species) {
         // v^n -> v^{n+1} in (E'_{n+1/2} + E_ext, B^n + B_ext).
-        algorithmsECSIM::predict_velocity<SHAPE>(sp, e_full, fieldBFull, dt);
+        algorithmsECSIM::predict_velocity<SHAPE>(*sp, e_full, fieldBFull, dt);
     }
 }
 

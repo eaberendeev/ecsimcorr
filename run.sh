@@ -49,8 +49,16 @@ fi
 cd "$RUN_DIR"
 MPI_RANKS="${MPI_RANKS:-1}"
 if [ "$MPI_RANKS" -gt 1 ]; then
-    echo "Running in $RUN_DIR with $MPI_RANKS MPI ranks x $np OpenMP threads"
-    OMP_NUM_THREADS="$np" OMP_PLACES=cores OMP_PROC_BIND=true mpirun -np "$MPI_RANKS" ./beren3d
+    if [ "$MPI_RANKS" -gt "$np" ]; then
+        echo "Ошибка: MPI_RANKS ($MPI_RANKS) больше числа потоков np ($np)" >&2
+        exit 1
+    fi
+    OMP_THREADS=$((np / MPI_RANKS))
+    if [ $((np % MPI_RANKS)) -ne 0 ]; then
+        echo "Предупреждение: np ($np) не делится на MPI_RANKS ($MPI_RANKS); использую $OMP_THREADS потоков на ранг" >&2
+    fi
+    echo "Running in $RUN_DIR with $MPI_RANKS MPI ranks x $OMP_THREADS OpenMP threads"
+    OMP_NUM_THREADS="$OMP_THREADS" OMP_PLACES=cores OMP_PROC_BIND=true mpirun -np "$MPI_RANKS" ./beren3d
 else
     echo "Running in $RUN_DIR with $np OpenMP threads"
     OMP_NUM_THREADS="$np" OMP_PLACES=cores OMP_PROC_BIND=true ./beren3d

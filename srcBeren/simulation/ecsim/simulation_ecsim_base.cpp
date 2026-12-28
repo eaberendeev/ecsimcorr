@@ -308,6 +308,5 @@ void SimulationEcsimBase::commit_step_secondaries() {
 void SimulationEcsimBase::deposit_species_point_current(ParticlesArray& sp) {
     sp.currentOnGrid.setZero();
     coupling::deposit_point_current(sp, sp.currentOnGrid);
-    field_system.exchange_add_current(sp.currentOnGrid);
-    bc_handler.apply_nonperiodic_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
+    field_system.finalize_deposited_current(sp.currentOnGrid, bc_handler);
 }

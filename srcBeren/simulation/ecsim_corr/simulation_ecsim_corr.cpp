@@ -62,8 +62,8 @@ void SimulationEcsimCorr::drift_half_step_and_assemble_response() {
 
     sum_fields(fieldB, fieldBInit, fieldBFull);
 
-    for (std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
-        ParticlesArray& sp = kv.second.get();
+    for (ParticlesArray* sp_ptr : charged_species) {
+        ParticlesArray& sp = *sp_ptr;
         ParticleBoundaryEvents events;
         coupling::drift_and_deposit_current<SHAPE_CH>(sp, 0.5 * dt, sp.currentOnGrid,
                                                       bc_handler.path_policy(sp, domain, &events));
@@ -115,19 +115,13 @@ void SimulationEcsimCorr::refine_quadratic_point_predictor(const Operator& A) {
 // rows and fixed components.
 Field3d SimulationEcsimCorr::quadratic_point_residual() {
     const Field3d& electric = total_predicted_electric_field();
-    Field3d current;
-    field_system.allocate_field(current, 3);
-    current.setZero();
-    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
-        deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt_, current);
+    Field3d current = field_system.make_zero_field();
+    for (const ParticlesArray* sp : charged_species) {
+        deposit_trial_point_current<SHAPE_CH>(*sp, electric, fieldBFull, dt_, current);
     }
-    field_system.exchange_add_current(current);
-    bc_handler.apply_nonperiodic_to_fields(current, FieldType::CURRENT, domain);
-    Field3d curlB_tmp;
-    field_system.allocate_field(curlB_tmp, 3);
-    Field3d storage_rhs;
-    field_system.allocate_field(storage_rhs, 3);
-    storage_rhs.setZero();
+    field_system.finalize_deposited_current(current, bc_handler);
+    Field3d curlB_tmp = field_system.make_zero_field();
+    Field3d storage_rhs = field_system.make_zero_field();
     field_system.fused_predictor_rhs(fieldE, fieldB, current, dt_, curlB_tmp, storage_rhs);
     const Field3d rhs_local = field_system.restrict_dirichlet_rhs(storage_rhs, bc_handler);
     const Field3d im_ep = field_system.apply_IM_local(field_system.restrict_all(fieldEp));
@@ -142,15 +136,13 @@ void SimulationEcsimCorr::deposit_trial_current() {
     const Field3d& fieldE_full = total_predicted_electric_field();
 
     fieldJe.setZero();
-    for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
-        const ParticlesArray& sp = kv.second.get();
-        // Both half currents are local until exchange_add_current below.
+    for (const ParticlesArray* sp_ptr : charged_species) {
+        const ParticlesArray& sp = *sp_ptr;
+        // Both half currents are local until finalize_deposited_current below.
         trial_current_ = sp.currentOnGrid;
         trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, trial_current_,
                                          bc_handler.path_policy(sp, domain));
-        field_system.exchange_add_current(trial_current_);
-        trial_current_ *= 0.5;
-        bc_handler.apply_nonperiodic_to_fields(trial_current_, FieldType::CURRENT, domain);
+        field_system.finalize_deposited_current(trial_current_, bc_handler, 0.5);
         fieldJe += trial_current_;
     }
 }
@@ -159,9 +151,7 @@ void SimulationEcsimCorr::deposit_trial_current() {
 // derivative of the deposited current: (I-M+L) dE = (I-M)(E^n/2 - E') + b/2.
 void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     RECORD_TIMER;
-    Field3d endpoint_storage;
-    field_system.allocate_field(endpoint_storage, 3);
-    endpoint_storage.setZero();
+    Field3d endpoint_storage = field_system.make_zero_field();
     field_system.fused_endpoint_rhs_into(fieldE, step_curlB_, fieldJe, dt_, endpoint_storage);
     const Field3d endpoint = field_system.restrict_dirichlet_rhs(endpoint_storage, bc_handler);
     const Field3d diff_global = 0.5 * field_system.restrict_all(fieldE) - field_system.restrict_all(fieldEp);
@@ -179,16 +169,14 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::push_and_deposit
     const double dt = dt_;
     const Field3d& fieldE_full = total_predicted_electric_field();
 
-    SecondHalfStepResults second_half_step;
+    SecondHalfStepResults second_half_step(charged_species.size());
     fieldJe.setZero();
-    for (std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
-        ParticlesArray& sp = kv.second.get();
-        SpeciesSecondHalfStep& result = second_half_step[sp.name()];
+    for (size_t i = 0; i < charged_species.size(); ++i) {
+        ParticlesArray& sp = *charged_species[i];
+        SpeciesSecondHalfStep& result = second_half_step[i];
         fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
                                          bc_handler.path_policy(sp, domain, &result.boundary_events), &result.kinetic);
-        field_system.exchange_add_current(sp.currentOnGrid);
-        sp.currentOnGrid *= 0.5;
-        bc_handler.apply_nonperiodic_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
+        field_system.finalize_deposited_current(sp.currentOnGrid, bc_handler, 0.5);
         fieldJe += sp.currentOnGrid;
     }
     return second_half_step;
@@ -206,14 +194,13 @@ void SimulationEcsimCorr::correct_particle_energy_and_apply_boundaries(SecondHal
     RECORD_TIMER;
     const double dt = dt_;
 
-    for (std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& kv : charged_species) {
-        ParticlesArray& sp = kv.second.get();
-        SpeciesSecondHalfStep& result = second_half_step.at(sp.name());
+    for (size_t i = 0; i < charged_species.size(); ++i) {
+        ParticlesArray& sp = *charged_species[i];
+        SpeciesSecondHalfStep& result = second_half_step[i];
         rescale_velocities_for_energy_balance(sp, dt, result.predictor_power, result.kinetic);
         if (result.boundary_events.has_outside()) {
             bc_handler.apply_to_particles(sp, species, domain, &result.boundary_events);
         }
-        second_half_step.erase(sp.name());
         sp.update_cells(domain);
     }
 }
@@ -253,13 +240,10 @@ void SimulationEcsimCorr::add_wall_birth_field() {
     if (!has_wall_births(bc_handler.pending_secondaries())) {
         return;
     }
-    Field3d current;
-    field_system.allocate_field(current, 3);
-    current.setZero();
+    Field3d current = field_system.make_zero_field();
     deposit_wall_birth_current(bc_handler.pending_secondaries(), species, domain, dt_, current,
                                field_system.periodic());
-    field_system.exchange_add_current(current);
-    bc_handler.apply_nonperiodic_to_fields(current, FieldType::CURRENT, domain);
+    field_system.finalize_deposited_current(current, bc_handler);
     const IndexRange irange = bc_handler.active_range(domain.grid);
     const double energy_before = 0.5 * dot_product_sum(fieldEn, fieldEn, irange);
     add_scaled_field(fieldEn, -dt_, current);

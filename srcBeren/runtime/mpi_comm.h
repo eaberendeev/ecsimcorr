@@ -9,6 +9,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -52,10 +53,32 @@ constexpr Tag axis_tag(Tag base, int axis) noexcept {
     return static_cast<Tag>(static_cast<int>(base) + axis);
 }
 
+// Each axis-indexed tag occupies [base, base + 2]; verify ranges never overlap.
+static_assert(static_cast<int>(Tag::HaloPeriodicLo) + 3 <= static_cast<int>(Tag::HaloPeriodicHi));
+static_assert(static_cast<int>(Tag::HaloPeriodicHi) + 3 <= static_cast<int>(Tag::HaloInternalLo));
+static_assert(static_cast<int>(Tag::HaloInternalLo) + 3 <= static_cast<int>(Tag::HaloInternalHi));
+static_assert(static_cast<int>(Tag::HaloInternalHi) + 3 <= static_cast<int>(Tag::CurrentInternalLo));
+static_assert(static_cast<int>(Tag::CurrentInternalLo) + 3 <= static_cast<int>(Tag::CurrentInternalHi));
+static_assert(static_cast<int>(Tag::CurrentInternalHi) + 3 <= static_cast<int>(Tag::CurrentPeriodicLo));
+static_assert(static_cast<int>(Tag::CurrentPeriodicLo) + 3 <= static_cast<int>(Tag::CurrentPeriodicHi));
+static_assert(static_cast<int>(Tag::CurrentPeriodicHi) + 3 <= static_cast<int>(Tag::CurrentCopyLo));
+static_assert(static_cast<int>(Tag::CurrentCopyLo) + 3 <= static_cast<int>(Tag::CurrentCopyHi));
+static_assert(static_cast<int>(Tag::CurrentCopyHi) + 3 <= static_cast<int>(Tag::RecoveryChunkSize));
+
 struct PeerSlice {
     int peer = 0;
     int offset = 0;
     int count = 0;
+};
+
+template <typename T>
+struct NeighborSide {
+    bool active = false;
+    int rank = -1;
+    const T* send = nullptr;
+    T* recv = nullptr;
+    Tag send_tag = Tag::HaloInternalLo;
+    Tag recv_tag = Tag::HaloInternalHi;
 };
 
 #ifdef BEREN_USE_MPI
@@ -261,14 +284,12 @@ inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispl
         MPI_Alltoallv(sendbuf, sendcounts, sdispls, detail::datatype<T>(), recvbuf, recvcounts, rdispls,
                       detail::datatype<T>(), MPI_COMM_WORLD);
     } else {
-        constexpr int elem_bytes = static_cast<int>(sizeof(T));
         std::vector<int> sb(nprocs), sd(nprocs), rb(nprocs), rd(nprocs);
         for (int r = 0; r < nprocs; ++r) {
             sb[r] = detail::checked_mpi_count<T>(sendcounts[r]);
             sd[r] = detail::checked_mpi_count<T>(sdispls[r]);
             rb[r] = detail::checked_mpi_count<T>(recvcounts[r]);
             rd[r] = detail::checked_mpi_count<T>(rdispls[r]);
-            (void) elem_bytes;
         }
         MPI_Alltoallv(sendbuf, sb.data(), sd.data(), MPI_BYTE, recvbuf, rb.data(), rd.data(), MPI_BYTE, MPI_COMM_WORLD);
     }
@@ -378,22 +399,20 @@ inline void exchange_pair(const T* sendbuf, int sendcount, int dest, Tag send_ta
 }
 
 template <typename T>
-inline void exchange_two_neighbors(bool has_prev, int prev_rank, const T* send_lo, T* recv_lo, int slab_n,
-                                   Tag lo_recv_tag, Tag lo_send_tag, bool has_next, int next_rank, const T* send_hi,
-                                   T* recv_hi, Tag hi_recv_tag, Tag hi_send_tag) {
+inline void exchange_two_neighbors(const NeighborSide<T>& lo, const NeighborSide<T>& hi, int slab_n) {
     static_assert(detail::is_builtin_datatype<T>());
     MPI_Request reqs[4];
     int nreq = 0;
-    if (has_prev) {
-        MPI_Irecv(recv_lo, slab_n, detail::datatype<T>(), prev_rank, static_cast<int>(lo_recv_tag), MPI_COMM_WORLD,
+    if (lo.active) {
+        MPI_Irecv(lo.recv, slab_n, detail::datatype<T>(), lo.rank, static_cast<int>(lo.recv_tag), MPI_COMM_WORLD,
                   &reqs[nreq++]);
-        MPI_Isend(send_lo, slab_n, detail::datatype<T>(), prev_rank, static_cast<int>(lo_send_tag), MPI_COMM_WORLD,
+        MPI_Isend(lo.send, slab_n, detail::datatype<T>(), lo.rank, static_cast<int>(lo.send_tag), MPI_COMM_WORLD,
                   &reqs[nreq++]);
     }
-    if (has_next) {
-        MPI_Irecv(recv_hi, slab_n, detail::datatype<T>(), next_rank, static_cast<int>(hi_recv_tag), MPI_COMM_WORLD,
+    if (hi.active) {
+        MPI_Irecv(hi.recv, slab_n, detail::datatype<T>(), hi.rank, static_cast<int>(hi.recv_tag), MPI_COMM_WORLD,
                   &reqs[nreq++]);
-        MPI_Isend(send_hi, slab_n, detail::datatype<T>(), next_rank, static_cast<int>(hi_send_tag), MPI_COMM_WORLD,
+        MPI_Isend(hi.send, slab_n, detail::datatype<T>(), hi.rank, static_cast<int>(hi.send_tag), MPI_COMM_WORLD,
                   &reqs[nreq++]);
     }
     if (nreq > 0) {
@@ -493,7 +512,7 @@ inline void exchange_pair(const T*, int, int, Tag, T*, int, int, Tag) noexcept {
 }
 
 template <typename T>
-inline void exchange_two_neighbors(bool, int, const T*, T*, int, Tag, Tag, bool, int, const T*, T*, Tag, Tag) noexcept {
+inline void exchange_two_neighbors(const NeighborSide<T>&, const NeighborSide<T>&, int) noexcept {
 }
 
 #endif   // BEREN_USE_MPI
@@ -511,6 +530,28 @@ inline void allreduce(T& value, Op op) {
 template <typename T>
 inline void bcast(T& value, int root = 0) {
     bcast(&value, 1, root);
+}
+
+// Run an I/O action on rank 0, broadcast its success status, and throw on all
+// ranks if it failed so peers never hang waiting in subsequent collectives.
+template <typename Fn>
+inline void root_io(Fn&& action, const std::string& fallback_error) {
+    int ok = 1;
+    std::string root_error;
+    if (is_root()) {
+        try {
+            action();
+        } catch (const std::exception& e) {
+            ok = 0;
+            root_error = e.what();
+        } catch (...) {
+            ok = 0;
+        }
+    }
+    bcast(ok, 0);
+    if (ok == 0) {
+        throw std::runtime_error(root_error.empty() ? fallback_error : root_error);
+    }
 }
 
 // Sparse block-masked sum allreduce for fields that are zero in most of
@@ -651,6 +692,14 @@ class FieldHalo {
     void gather_all_global(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd = 3) const;
 
    private:
+    enum class SlabOp { Pack, PackAndZero, Unpack, UnpackAdd };
+
+    // Extra 1-cell wrap margin on split periodic axes when ghost_ == 1 so the
+    // 4-node Esirkepov envelope at a periodic seam never writes past local storage.
+    int periodic_wrap_extra() const noexcept {
+        return (ghost_ < 2) ? 1 : 0;
+    }
+
     // Non-initializing 64-byte-aligned reusable scratch buffer for halo slabs.
     class SlabBuffer {
        public:
@@ -672,12 +721,12 @@ class FieldHalo {
         size_t cap_ = 0;
     };
 
-    template <int PackOpInt, int UnpackOpInt>
+    template <SlabOp PackOp, SlabOp UnpackOp>
     void exchange_internal_axis(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
                                 const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
                                 int send_lo_a0, int recv_lo_a0, int send_hi_a0, int recv_hi_a0, Tag tag_lo, Tag tag_hi);
 
-    template <int PackOpInt, int UnpackOpInt>
+    template <SlabOp PackOp, SlabOp UnpackOp>
     void exchange_periodic_ends(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
                                 const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
                                 int lo_send_a0, int lo_send_w, int lo_recv_a0, int lo_recv_w, int hi_send_a0,

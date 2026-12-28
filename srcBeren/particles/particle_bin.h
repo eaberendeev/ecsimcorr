@@ -130,10 +130,6 @@ class ParticleBin {
         return size_;
     }
 
-    uint32_t capacity() const noexcept {
-        return cap_;
-    }
-
     bool empty() const noexcept {
         return size_ == 0;
     }

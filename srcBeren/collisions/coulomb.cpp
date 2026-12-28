@@ -62,8 +62,16 @@ inline uint64_t cell_stream_seed(uint64_t opSeed, uint64_t applyIndex, int cellI
     return splitmix64(x + 0xD1B54A32D192ED03ULL * static_cast<uint64_t>(cellIndex + 1));
 }
 
-// Read once; disabled statistics add only predictable branches to the pair loop.
-const bool collisionStatsEnabled = envOptions::getenvParsed<bool>("COLLISION_STATS", false);
+// Read on rank 0 and broadcast once so every rank agrees on collective logging;
+// disabled statistics add only predictable branches to the pair loop.
+bool collision_stats_enabled() {
+    static const bool enabled = []() {
+        int flag = Mpi::is_root() ? (envOptions::getenvParsed<bool>("COLLISION_STATS", false) ? 1 : 0) : 0;
+        Mpi::bcast(flag, 0);
+        return flag != 0;
+    }();
+    return enabled;
+}
 
 // Aggregate per-thread counters and print one compact line.  Thread times are
 // recorded after each thread's `omp for nowait` chunk and before the implicit
@@ -93,7 +101,7 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
     double tMax = times.back();
     const double tMedian = (nthreads % 2) ? times[nthreads / 2] : 0.5 * (times[nthreads / 2 - 1] + times[nthreads / 2]);
 
-    // Note: COLLISION_STATS env var must be identical across all MPI ranks.
+    // Every rank enters here identically because collision_stats_enabled() broadcasts rank 0's flag.
     Mpi::allreduce(total.pairs, Mpi::Op::Sum);
     Mpi::allreduce(total.variance_ge1, Mpi::Op::Sum);
     Mpi::allreduce(total.modu_small, Mpi::Op::Sum);
@@ -239,7 +247,7 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
     const double mu_over_m1 = m / m1;
     const double mu_over_m2 = m / m1;
 
-    const bool statsOn = collisionStatsEnabled;
+    const bool statsOn = collision_stats_enabled();
     const int maxThreads = statsOn ? omp_get_max_threads() : 0;
     std::vector<CoulombCollisionStats> threadStats(maxThreads);
     std::vector<double> threadTimes(maxThreads);
@@ -378,7 +386,7 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
     const double mu_over_m1 = m / m1;
     const double mu_over_m2 = m / m2;
 
-    const bool statsOn = collisionStatsEnabled;
+    const bool statsOn = collision_stats_enabled();
     const int maxThreads = statsOn ? omp_get_max_threads() : 0;
     std::vector<CoulombCollisionStats> threadStats(maxThreads);
     std::vector<double> threadTimes(maxThreads);

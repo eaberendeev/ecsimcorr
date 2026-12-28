@@ -18,9 +18,10 @@
 //
 // Facet summary (when to call what):
 //   1. Storage & Halo:
-//        allocate_field / exchange_halo / exchange_add_current / gather_field
+//        allocate_field / make_zero_field / exchange_halo / exchange_add_current /
+//        finalize_deposited_current / gather_field
 //        Allocate local padded [pad_lo, pad_hi) fields on multi-rank runs (global
-//        on 1 rank or tiny grids), sync E/B halos, fold/reduce J, or gather for I/O.
+//        on 1 rank or tiny grids), sync E/B halos, finalize deposited J, or gather for I/O.
 //   2. Unknowns (restrict / prolong / norm):
 //        restrict_local / restrict_dirichlet_rhs / restrict_all /
 //        prolong_local / prolong_owned / norm
@@ -83,12 +84,30 @@ struct EcsimFieldSystem {
         local_grid_.allocate_field(field, nd);
     }
 
+    Field3d make_zero_field(int nd = 3) const {
+        Field3d field;
+        allocate_field(field, nd);
+        field.setZero();
+        return field;
+    }
+
     void exchange_halo(Field3d& field) {
         local_grid_.exchange_halo(field);
     }
 
     void exchange_add_current(Field3d& field) {
         local_grid_.exchange_add_current(field);
+    }
+
+    // Complete a deposited current field: fold halo/periodic deposits across ranks,
+    // apply optional scaling (e.g. 0.5 when averaging two half-paths), and enforce
+    // non-periodic wall current masks.
+    void finalize_deposited_current(Field3d& current, const FieldBoundaryConditions& boundaries, double scale = 1.0) {
+        exchange_add_current(current);
+        if (scale != 1.0) {
+            current *= scale;
+        }
+        boundaries.apply_nonperiodic_to_fields(current, FieldType::CURRENT, domain());
     }
 
     void gather_field(const Field3d& local, Field3d& global) const {
