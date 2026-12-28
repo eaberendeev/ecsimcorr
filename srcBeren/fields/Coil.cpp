@@ -1,5 +1,6 @@
 #include "Coil.h"
 
+#include "runtime/log_macros.h"
 #include "runtime/profiler.h"
 
 #define EPS 1.e-10
@@ -12,8 +13,6 @@ CoilsArray::CoilsArray(const std::vector<Coil>& parameters) : coils(parameters) 
 }
 
 double CoilsArray::get_integ_r(double z, double r, double R) {
-    RECORD_TIMER;
-
     double sum = 0;
     double znam;
 #pragma omp simd reduction(+ : sum)
@@ -61,7 +60,7 @@ double CoilsArray::get_Br(double z, double r) {
 }
 
 void set_coils(Field3d& fieldB, const Domain& domain, const std::vector<Coil>& parameters) {
-    RECORD_TIMER;
+    RECORD_TIMER_PARAMS(static_cast<int64_t>(fieldB.size()) * sizeof(double), timer::MeasureUnit::byte);
     CoilsArray coils(parameters);
     auto size_x = fieldB.sizes().x();
     auto size_y = fieldB.sizes().y();
@@ -102,5 +101,5 @@ void set_coils(Field3d& fieldB, const Domain& domain, const std::vector<Coil>& p
         }
     }
 
-    std::cout << "Coils configuration set successfull!\n";
+    LOG_STEP("Coils configuration set successfull!");
 }

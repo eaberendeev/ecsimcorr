@@ -8,6 +8,7 @@
 enum class Face { XMIN, XMAX, YMIN, YMAX, ZMIN, ZMAX, CYLINDER, Count, UNAVAILABLE };
 inline constexpr std::array<Face, 7> ALL_FACES{Face::XMIN, Face::XMAX, Face::YMIN,    Face::YMAX,
                                                Face::ZMIN, Face::ZMAX, Face::CYLINDER};
+inline constexpr std::array<const char*, 7> ALL_FACE_NAMES{"XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX", "CYLINDER"};
 
 // -----------------------------------------------------------------------------
 // Геометрия домена: прямоугольный параллелепипед + цилиндр (внутренняя область)
