@@ -194,3 +194,14 @@ if(Python3_Interpreter_FOUND)
     add_dependencies(run_validation coulomb)
     add_dependencies(run_tests beren3d)
 endif()
+
+# Orthogonal selections keep existing CI and per-module labels intact.
+set_property(TEST solver_invariants solver_double operator_invariants kernel_invariants
+    simulation_invariants symplectic_invariants species_invariants coulomb_invariants
+    neutral_collision_invariants reflected_current corrector_passes wall_scenarios
+    APPEND PROPERTY LABELS invariant)
+set_property(TEST simulation_restart recovery_fields simulation_scenarios density_stencil
+    lmat2_assembly diagnostic_outputs APPEND PROPERTY LABELS regression)
+if(Python3_Interpreter_FOUND)
+    set_property(TEST physics_scenarios APPEND PROPERTY LABELS regression)
+endif()
