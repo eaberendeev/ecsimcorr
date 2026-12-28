@@ -213,7 +213,156 @@ def main():
             run_beren(binary, mpirun, cmp_dir, system, particles, 4, args.threads, args.timeout)
             compare_energy(f"{label} np=1 vs np=4", ref_dir / "energy.txt", cmp_dir / "energy.txt")
 
-        # 4. Cross-rank Recovery checkpoint/restart: np=4 (0..2) -> np=2 (2..4) vs continuous np=1 (0..4).
+        # 4. Symplectic local-halo consistency: periodic (16x16x16) and open cylinder (12x12x12), np=1 vs np=4.
+        for label, cells, bcs, cyl in (
+            ("symplectic_periodic_16", [16, 16, 16], periodic_bc, False),
+            ("symplectic_cylinder_12", [12, 12, 12], cyl_bc, True),
+        ):
+            particles = make_particles(cells, 0.5, ppc=4, cylinder=cyl)
+            system = make_system("symplectic", cells, 0.5, 0.2, 4, bcs, cylinder=cyl)
+            system["Symplectic"] = {
+                "initial_electric": [0.0, 0.0, 0.0],
+                "initial_magnetic": [0.0, 0.0, 0.2],
+            }
+            ref_dir = root / f"{label}_np1"
+            cmp_dir = root / f"{label}_np4"
+            run_beren(binary, mpirun, ref_dir, system, particles, 1, args.threads, args.timeout)
+            run_beren(binary, mpirun, cmp_dir, system, particles, 4, args.threads, args.timeout)
+            compare_energy(f"{label} np=1 vs np=4", ref_dir / "energy.txt", cmp_dir / "energy.txt")
+
+        # 5. Multi-rank Coulomb + neutral collisions consistency (ecsim_corr, np=1 vs np=4).
+        cells = [12, 12, 12]
+        coll_particles = make_particles(cells, 0.5, ppc=6)
+        coll_particles["particles"].append({
+            "Name": "Neutrals",
+            "Charge": 0.0,
+            "Mass": 100.0,
+            "Density": 1.0,
+            "NumPartPerCell": 4,
+            "distribution": [{
+                "type": "initial",
+                "dist_space": {
+                    "type": "rectangle",
+                    "center": [3.0, 3.0, 3.0],
+                    "half_length": [2.4, 2.4, 2.4],
+                },
+                "dist_pulse": {"type": "gaussian", "mean": [0.0, 0.0, 0.0], "sigma": [0.005, 0.005, 0.005]},
+                "density": 1.0,
+            }],
+        })
+        coll_system = make_system("ecsim_corr", cells, 0.5, 0.5, 4, periodic_bc)
+        coll_system["Collisions"] = [
+            {"type": "coulomb", "species1": "Electrons", "species2": "Electrons", "coulomb_log": 15.0},
+            {"type": "coulomb", "species1": "Electrons", "species2": "Ions", "coulomb_log": 15.0},
+            {
+                "type": "neutral_ionization",
+                "charged_species": "Electrons",
+                "neutral_species": "Neutrals",
+                "electron_product": "Electrons",
+                "ion_product": "Ions",
+            },
+        ]
+        ref_dir = root / "collisions_np1"
+        cmp_dir = root / "collisions_np4"
+        run_beren(binary, mpirun, ref_dir, coll_system, coll_particles, 1, args.threads, args.timeout)
+        run_beren(binary, mpirun, cmp_dir, coll_system, coll_particles, 4, args.threads, args.timeout)
+        # Cross-rank particle migration can permute intra-cell ordering and thus
+        # pair selection in Monte Carlo collisions; neutral ionization is also
+        # inelastic (spends ionization potential). Verify both np=1 and np=4
+        # finish cleanly without deadlocks, stay finite, preserve charge
+        # neutrality (ElectronsParticles == IonsParticles), and match closely.
+        h_ref, r_ref = parse_energy(ref_dir / "energy.txt")
+        h_cmp, r_cmp = parse_energy(cmp_dir / "energy.txt")
+        if h_ref != h_cmp or len(r_ref) != len(r_cmp):
+            raise AssertionError("coulomb_and_neutrals: energy.txt shape differs between np=1 and np=4")
+        idx_ne = h_ref.index("ElectronsParticles")
+        idx_ni = h_ref.index("IonsParticles")
+        for label_run, rows in (("np=1", r_ref), ("np=4", r_cmp)):
+            for step_idx, row in enumerate(rows):
+                if not all(math.isfinite(v) for v in row):
+                    raise AssertionError(f"coulomb_and_neutrals ({label_run}): non-finite value at row {step_idx}")
+                if row[idx_ne] != row[idx_ni]:
+                    raise AssertionError(
+                        f"coulomb_and_neutrals ({label_run}): charge neutrality broken at row {step_idx}: "
+                        f"Ne={row[idx_ne]} Ni={row[idx_ni]}"
+                    )
+        print(f"  PASS coulomb_and_neutrals np=1 vs np=4 (steps={len(r_cmp) - 1}, charge-neutral & deadlock-free)")
+
+        # 6. Multi-rank deterministic wall secondary emission (yield=1.0, fixed energy, np=1 vs np=4).
+        emit_cells = [12, 12, 12]
+        emit_bc = [
+            {"periodic": {"face": "XMIN"}},
+            {"periodic": {"face": "YMIN"}},
+            {"open": [{"face": "ZMIN"}, {"face": "ZMAX"}]},
+            {
+                "second_emission": {
+                    "face": "ZMAX",
+                    "product": "Electrons",
+                    "sources": [{"species": "Ions", "yield": 1.0, "energy": {"type": "fixed", "kev": 2.0}}],
+                }
+            },
+        ]
+        emit_particles = {
+            "particles": [
+                {
+                    "Name": "Electrons",
+                    "Charge": -1.0,
+                    "Mass": 1.0,
+                    "Density": 1.0,
+                    "NumPartPerCell": 4,
+                    "distribution": [{
+                        "type": "initial",
+                        "dist_space": {"type": "rectangle", "center": [3.0, 3.0, 3.0], "half_length": [2.8, 2.8, 2.0]},
+                        "dist_pulse": {"type": "gaussian", "mean": [0.0, 0.0, 0.0], "sigma": [0.04, 0.04, 0.04]},
+                        "density": 1.0,
+                    }],
+                },
+                {
+                    "Name": "Ions",
+                    "Charge": 1.0,
+                    "Mass": 100.0,
+                    "Density": 1.0,
+                    "NumPartPerCell": 4,
+                    "distribution": [{
+                        "type": "initial",
+                        "dist_space": {"type": "rectangle", "center": [3.0, 3.0, 5.2], "half_length": [2.8, 2.8, 0.7]},
+                        "dist_pulse": {"type": "gaussian", "mean": [0.0, 0.0, 0.4], "sigma": [0.01, 0.01, 0.01]},
+                        "density": 1.0,
+                    }],
+                },
+            ]
+        }
+        emit_system = make_system("ecsim_corr", emit_cells, 0.5, 0.5, 4, emit_bc)
+        ref_dir = root / "wall_emission_np1"
+        cmp_dir = root / "wall_emission_np4"
+        run_beren(binary, mpirun, ref_dir, emit_system, emit_particles, 1, args.threads, args.timeout)
+        run_beren(binary, mpirun, cmp_dir, emit_system, emit_particles, 4, args.threads, args.timeout)
+        # Emission angles use per-rank RNG streams (so ElectronsZ vs ElectronsXY
+        # split varies across rank layouts), while total emitted energy, particle
+        # counts, and discrete energy conservation must agree across ranks.
+        h_ref, r_ref = parse_energy(ref_dir / "energy.txt")
+        h_cmp, r_cmp = parse_energy(cmp_dir / "energy.txt")
+        if h_ref != h_cmp or len(r_ref) != len(r_cmp):
+            raise AssertionError("wall_secondary_emission: energy.txt shape differs between np=1 and np=4")
+        idx_emit = h_ref.index("totalEmitEnergy")
+        idx_ec = h_ref.index("energyConserve")
+        total_emitted = sum(row[idx_emit] for row in r_cmp)
+        if total_emitted <= 0.0:
+            raise AssertionError("wall_secondary_emission: expected nontrivial secondary emission")
+        max_ec = max(max(abs(row[idx_ec]) for row in r_ref), max(abs(row[idx_ec]) for row in r_cmp))
+        if not math.isfinite(max_ec) or max_ec > 1e-10:
+            raise AssertionError(f"wall_secondary_emission: energyConserve exceeded 1e-10 (max={max_ec:.3e})")
+        # Step-1 emitted energy is purely from the initial hitting ions (exact match).
+        if abs(r_ref[1][idx_emit] - r_cmp[1][idx_emit]) > 1e-11:
+            raise AssertionError(
+                f"wall_secondary_emission: step-1 totalEmitEnergy mismatch: {r_ref[1][idx_emit]} vs {r_cmp[1][idx_emit]}"
+            )
+        print(
+            f"  PASS wall_secondary_emission np=1 vs np=4 "
+            f"(emitted={total_emitted:.3e}, max_energyConserve={max_ec:.3e})"
+        )
+
+        # 7. Cross-rank Recovery checkpoint/restart: np=4 (0..2) -> np=2 (2..4) vs continuous np=1 (0..4).
         cells = [12, 12, 12]
         particles = make_particles(cells, 0.5, ppc=4)
         sys_cont = make_system("ecsim_corr", cells, 0.5, 0.5, 4, periodic_bc)

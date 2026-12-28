@@ -66,51 +66,12 @@ ParticleMoments ParticlesArray::diagnostic_moments() const {
 }
 
 double ParticlesArray::get_kinetic_energy() const {
-    RECORD_TIMER;
-    double sum_v2 = 0;
-#pragma omp parallel for schedule(dynamic, 64) reduction(+ : sum_v2)
-    for (int k = 0; k < cells_.local_size(); ++k) {
-        const ParticleBin& cell = cells_.data()[k];
-        const int n = static_cast<int>(cell.size());
-        if (n == 0) {
-            continue;
-        }
-        const double* __restrict__ vx = cell.vx();
-        const double* __restrict__ vy = cell.vy();
-        const double* __restrict__ vz = cell.vz();
-        double local = 0;
-#pragma omp simd reduction(+ : local)
-        for (int i = 0; i < n; ++i) {
-            local += vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i];
-        }
-        sum_v2 += local;
-    }
-    double energy = 0.5 * mpw() * mass() * sum_v2;
-    Mpi::allreduce(energy, Mpi::Op::Sum);
-    return energy;
+    const Vector3R k = get_kinetic_energy_component();
+    return k.x() + k.y() + k.z();
 }
 
 double ParticlesArray::get_kinetic_energy(int dim) const {
-    RECORD_TIMER;
-    double sum_v2 = 0;
-#pragma omp parallel for schedule(dynamic, 64) reduction(+ : sum_v2)
-    for (int k = 0; k < cells_.local_size(); ++k) {
-        const ParticleBin& cell = cells_.data()[k];
-        const int n = static_cast<int>(cell.size());
-        if (n == 0) {
-            continue;
-        }
-        const double* __restrict__ vd = dim == 0 ? cell.vx() : (dim == 1 ? cell.vy() : cell.vz());
-        double local = 0;
-#pragma omp simd reduction(+ : local)
-        for (int i = 0; i < n; ++i) {
-            local += vd[i] * vd[i];
-        }
-        sum_v2 += local;
-    }
-    double energy = 0.5 * mpw() * mass() * sum_v2;
-    Mpi::allreduce(energy, Mpi::Op::Sum);
-    return energy;
+    return get_kinetic_energy_component()[dim];
 }
 
 Vector3R ParticlesArray::get_kinetic_energy_component() const {
@@ -144,27 +105,8 @@ Vector3R ParticlesArray::get_kinetic_energy_component() const {
 }
 
 double ParticlesArray::get_kinetic_energy(int dim1, int dim2) const {
-    RECORD_TIMER;
-    double sum_v2 = 0;
-#pragma omp parallel for schedule(dynamic, 64) reduction(+ : sum_v2)
-    for (int k = 0; k < cells_.local_size(); ++k) {
-        const ParticleBin& cell = cells_.data()[k];
-        const int n = static_cast<int>(cell.size());
-        if (n == 0) {
-            continue;
-        }
-        const double* __restrict__ v1 = dim1 == 0 ? cell.vx() : (dim1 == 1 ? cell.vy() : cell.vz());
-        const double* __restrict__ v2 = dim2 == 0 ? cell.vx() : (dim2 == 1 ? cell.vy() : cell.vz());
-        double local = 0;
-#pragma omp simd reduction(+ : local)
-        for (int i = 0; i < n; ++i) {
-            local += v1[i] * v1[i] + v2[i] * v2[i];
-        }
-        sum_v2 += local;
-    }
-    double energy = 0.5 * mpw() * mass() * sum_v2;
-    Mpi::allreduce(energy, Mpi::Op::Sum);
-    return energy;
+    const Vector3R k = get_kinetic_energy_component();
+    return k[dim1] + k[dim2];
 }
 
 EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {

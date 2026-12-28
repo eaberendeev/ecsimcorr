@@ -81,6 +81,9 @@ struct KrylovWorkspace {
     KrylovWorkspace(size_t n, size_t halo)
         : r(n, halo), r0(n, halo), v(n, halo), p(n, halo), y(n, halo), z(n, halo), s(n, halo), t(n, halo) {
     }
+
+    explicit KrylovWorkspace(int n) : r(n), r0(n), v(n), p(n), y(n), z(n), s(n), t(n) {
+    }
 };
 
 struct MpiMatrixLayout {
@@ -508,6 +511,42 @@ inline double vec_normalizedDot(const DistVector<TX>& x, const DistVector<TY>& y
     return values[1] == 0.0 ? 0.0 : values[0] / values[1];
 }
 
+// Serial Field3dBase overloads so the Greedy serial solver shares bicgstab_iteration_impl.
+template <typename T>
+inline void vec_fill(Field3dBase<T>& x, T value) {
+    blas::fill(x, value);
+}
+
+template <typename T>
+inline void vec_scale(Field3dBase<T>& x, T coeff) {
+    blas::scale(x.data(), coeff);
+}
+
+template <typename TX, typename TY>
+inline void vec_copy(const Field3dBase<TX>& x, Field3dBase<TY>& y) {
+    blas::copy(x, y);
+}
+
+template <typename T, typename TX, typename TY>
+inline void vec_axpby(T alpha, const Field3dBase<TX>& x, T beta, Field3dBase<TY>& y) {
+    blas::axpby(alpha, x.data(), beta, y.data());
+}
+
+template <typename T>
+inline double vec_squaredNorm(const Field3dBase<T>& x) {
+    return blas::squaredNorm(x);
+}
+
+template <typename T>
+inline double vec_dot(const Field3dBase<T>& x, const Field3dBase<T>& y) {
+    return blas::dot(x, y);
+}
+
+template <typename T>
+inline double vec_normalizedDot(const Field3dBase<T>& x, const Field3dBase<T>& y) {
+    return blas::normalizedDot(x, y);
+}
+
 }   // namespace mpi_solver
 
 using mpi_solver::DistVector;
@@ -522,7 +561,8 @@ using mpi_solver::vec_normalizedDot;
 using mpi_solver::vec_scale;
 using mpi_solver::vec_squaredNorm;
 
-template <bool zero_guess = false, bool unit_diag = false, typename OperatorType, typename VectorType>
+template <bool zero_guess = false, bool unit_diag = false, bool distributed = true, typename OperatorType,
+          typename VectorType>
 bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, VectorType& x, const VectorType* diagonal,
                              size_t& iters, double& tol_error, double& divergenceNorm,
                              KrylovWorkspace<VectorType>* work = nullptr) {
@@ -538,7 +578,11 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
     std::optional<KrylovWorkspace<VectorType>> own;
     if (!work) {
-        work = &own.emplace(x.size(), x.halo);
+        if constexpr (distributed) {
+            work = &own.emplace(x.size(), x.halo);
+        } else {
+            work = &own.emplace(n);
+        }
     }
     VectorType& r = work->r;
     VectorType& r0 = work->r0;
@@ -653,7 +697,9 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             }
         }
         timerOmp2.finish();
-        Mpi::allreduce(sSquared, Mpi::Op::Sum);
+        if constexpr (distributed) {
+            Mpi::allreduce(sSquared, Mpi::Op::Sum);
+        }
 
         if (std::isfinite(sSquared) && sSquared <= tol2) {
 #pragma omp parallel for simd if (n >= 16384)
@@ -689,10 +735,15 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
             local_rho += static_cast<double>(r0(k)) * rd;
         }
         timerOmp3.finish();
-        double vals[2] = {local_r2, local_rho};
-        Mpi::allreduce(vals, 2, Mpi::Op::Sum);
-        rSquared = vals[0];
-        next_rho = vals[1];
+        if constexpr (distributed) {
+            double vals[2] = {local_r2, local_rho};
+            Mpi::allreduce(vals, 2, Mpi::Op::Sum);
+            rSquared = vals[0];
+            next_rho = vals[1];
+        } else {
+            rSquared = local_r2;
+            next_rho = local_rho;
+        }
         have_next_rho = true;
         ++i;
     }
@@ -708,89 +759,37 @@ bool bicgstab_iteration_impl(const OperatorType& A, const VectorType& rhs, Vecto
 
 constexpr double correctionTolerance = 1e-2;
 
-// Unified distributed solver (works identically for 1 and N ranks, with or without
-// a diagonal preconditioner, and supports cached immutable or subpattern layouts).
-template <bool unit_diag>
-static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d* diagonal, size_t& iters,
-                              double& tol_error, double& divergenceNorm, const std::vector<int>& cuts = {},
-                              std::shared_ptr<MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false,
-                              bool local_rows = false, bool local_vectors = false) {
-    RECORD_TIMER;
-    const bool mixed = envOptions::useMixedPrecision();
-    timer::commonTimer timerLayout("mpi layout");
-    std::shared_ptr<MpiMatrixLayout> temporary;
-    std::shared_ptr<MpiMatrixLayout>& saved = cache ? *cache : temporary;
-    if (!saved) {
-        const bool keep_halo_map = is_subpattern;
-        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts, local_rows, keep_halo_map);
-    } else if (is_subpattern) {
-        saved->bind_subpattern(A, mixed);
-    }
-    MpiMatrixLayout& layout = *saved;
-    timerLayout.finish();
-
-    layout.ensure_scratch(mixed);
-    const size_t local_n = static_cast<size_t>(layout.local_n);
-    const size_t halo_n = static_cast<size_t>(layout.halo_size);
-    DistVector<double>& rhs_d = layout.scratch_rhs;
-    DistVector<double>& x_d = layout.scratch_x;
-    DistVector<double> diag_d;
-    layout.copy_to_local(rhs, rhs_d, local_vectors);
-    layout.copy_to_local(x, x_d, local_vectors);
-    if constexpr (!unit_diag) {
-        layout.copy_to_local(*diagonal, diag_d, local_vectors);
-    }
-    const DistVector<double>* diag_d_ptr = unit_diag ? nullptr : &diag_d;
-
-    const MpiMatrixView<double> full(layout);
-    if (!mixed) {
-        KrylovWorkspace<DistVector<double>>& work_d = layout.ensure_work_d();
-        const bool ok = bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, iters, tol_error,
-                                                                  divergenceNorm, &work_d);
-        layout.copy_from_local(x_d, x, local_vectors);
-        return ok;
-    }
-
-    const double rhs_norm = std::sqrt(vec_squaredNorm(rhs_d));
+// Shared FP32-refinement + FP64-fallback BiCGSTAB loop used by both the
+// distributed solver and the serial Greedy solver.
+template <bool unit_diag, bool distributed, typename DoubleOp, typename FloatOp, typename DoubleVec, typename FloatVec,
+          typename GetWorkD>
+static bool refine_in_float_loop(const DoubleOp& full, const FloatOp& lower, const DoubleVec& rhs, DoubleVec& x,
+                                 const DoubleVec* diag_d, const FloatVec* diag_f, DoubleVec& residual,
+                                 FloatVec& correction_rhs, FloatVec& correction, KrylovWorkspace<FloatVec>* work_f,
+                                 GetWorkD&& get_work_d, size_t& iters, double& tol_error, double& divergenceNorm) {
+    const double rhs_norm = std::sqrt(vec_squaredNorm(rhs));
     if (rhs_norm == 0.0) {
-        vec_fill(x_d, 0.0);
-        layout.copy_from_local(x_d, x, local_vectors);
+        vec_fill(x, 0.0);
         iters = 0;
         tol_error = 0.0;
         divergenceNorm = 0.0;
         return true;
     }
 
-    const MpiMatrixView<float> lower(layout);
-    DistVector<float> diag_f;
-    if constexpr (!unit_diag) {
-        diag_f.resize_local(local_n, halo_n);
-#pragma omp parallel for schedule(static) if (layout.local_n >= 16384)
-        for (int i = 0; i < layout.local_n; ++i) {
-            diag_f.data[i] = static_cast<float>(diag_d.data[i]);
-        }
-    }
-    const DistVector<float>* diag_f_ptr = unit_diag ? nullptr : &diag_f;
-
     const double target = tol_error * rhs_norm;
-    DistVector<double>& residual = layout.scratch_res;
-    DistVector<float>& correction_rhs = layout.scratch_corr_rhs;
-    DistVector<float>& correction = layout.scratch_corr;
-    KrylovWorkspace<DistVector<float>>& work = *layout.scratch_work_f;
-
+    const int n = static_cast<int>(x.size());
     const size_t float_budget = iters / 2;
     size_t used = 0;
     double previous = std::numeric_limits<double>::infinity();
     while (true) {
         timer::commonTimer timerLoop("refinement iteration");
-        spmv(full, x_d, residual);
-        vec_axpby(1.0, rhs_d, -1.0, residual);
+        spmv(full, x, residual);
+        vec_axpby(1.0, rhs, -1.0, residual);
         const double norm = std::sqrt(vec_squaredNorm(residual));
         if (norm <= target) {
             iters = used;
             tol_error = norm / rhs_norm;
             divergenceNorm = norm;
-            layout.copy_from_local(x_d, x, local_vectors);
             return true;
         }
         if (used >= float_budget || !std::isfinite(norm) || norm > 0.5 * previous) {
@@ -802,159 +801,79 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
         vec_fill(correction, 0.0f);
         size_t correction_iters = float_budget - used;
         double correction_tol = correctionTolerance;
-        bicgstab_iteration_impl<true, unit_diag>(lower, correction_rhs, correction, diag_f_ptr, correction_iters,
-                                                 correction_tol, divergenceNorm, &work);
+        bicgstab_iteration_impl<true, unit_diag, distributed>(lower, correction_rhs, correction, diag_f,
+                                                              correction_iters, correction_tol, divergenceNorm, work_f);
         used += correction_iters;
         if (!(correction_tol <= 0.5)) {
             break;
         }
-#pragma omp parallel for schedule(static) if (layout.local_n >= 16384)
-        for (int i = 0; i < layout.local_n; ++i) {
-            x_d.data[i] += norm * static_cast<double>(correction.data[i]);
+#pragma omp parallel for simd if (n >= 16384)
+        for (int i = 0; i < n; ++i) {
+            x(i) += norm * static_cast<double>(correction(i));
         }
     }
     size_t rest = iters - std::min(iters, used);
-    KrylovWorkspace<DistVector<double>>& work_d = layout.ensure_work_d();
-    const bool success = bicgstab_iteration_impl<false, unit_diag>(full, rhs_d, x_d, diag_d_ptr, rest, tol_error,
-                                                                   divergenceNorm, &work_d);
+    const bool success = bicgstab_iteration_impl<false, unit_diag, distributed>(full, rhs, x, diag_d, rest, tol_error,
+                                                                                divergenceNorm, get_work_d());
     iters = used + rest;
-    layout.copy_from_local(x_d, x, local_vectors);
     return success;
 }
 
-namespace {
-
-template <typename OperatorType, typename VectorType>
-bool bicgstab_iteration_serial_impl(const OperatorType& A, const VectorType& rhs, VectorType& x,
-                                    const VectorType& diagonal, size_t& iters, double& tol_error,
-                                    double& divergenceNorm) {
+// Unified distributed solver (works identically for 1 and N ranks, with or without
+// a diagonal preconditioner, and supports cached immutable or subpattern layouts).
+template <bool unit_diag>
+static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d* diagonal, size_t& iters,
+                              double& tol_error, double& divergenceNorm, const std::vector<int>& cuts = {},
+                              std::shared_ptr<MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false,
+                              bool local_rows = false, bool local_vectors = false,
+                              bool mixed = envOptions::useMixedPrecision()) {
     RECORD_TIMER;
-
-    using std::abs;
-    using std::sqrt;
-    const double tol = tol_error;
-    const int maxIters = static_cast<int>(iters);
-    const int n = static_cast<int>(x.size());
-
-    using base_t = std::remove_reference_t<decltype(x[0])>;
-
-    VectorType r(n);
-    spmv(A, x, r);
-    blas::axpby(base_t{1}, rhs, base_t{-1}, r);
-
-    VectorType r0(n);
-    blas::copy(r, r0);
-    double r0_sqnorm = blas::squaredNorm(r0);
-    const double rhs_sqnorm = blas::squaredNorm(rhs);
-    if (rhs_sqnorm == 0) {
-        blas::fill(x, base_t{0});
-        iters = 0;
-        tol_error = 0.0;
-        divergenceNorm = 0.0;
-        return true;
+    timer::commonTimer timerLayout("mpi layout");
+    std::shared_ptr<MpiMatrixLayout> temporary;
+    std::shared_ptr<MpiMatrixLayout>& saved = cache ? *cache : temporary;
+    if (!saved) {
+        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts, local_rows, is_subpattern);
+    } else if (is_subpattern) {
+        saved->bind_subpattern(A, mixed);
     }
-    double rho = 1;
-    double alpha = 1;
-    double w = 1;
-    VectorType v(n);
-    VectorType p(n);
-    blas::fill(v, base_t{0});
-    blas::fill(p, base_t{0});
-    VectorType y(n), z(n);
-    VectorType s(n), t(n);
-    const double tol2 = tol * tol * rhs_sqnorm;
-    const double eps2 = Eigen::NumTraits<double>::epsilon() * Eigen::NumTraits<double>::epsilon();
-    int i = 0;
+    MpiMatrixLayout& layout = *saved;
+    timerLayout.finish();
 
-    double rSquared = blas::squaredNorm(r);
-    while (std::isfinite(rSquared) && rSquared > tol2 && i < maxIters) {
-        timer::FlatTimer loopTimer("single iteration", i);
-
-        double rho_old = rho;
-        rho = blas::dot(r0, r);
-        if (abs(rho) < eps2 * r0_sqnorm) {
-            spmv(A, x, r);
-            r = rhs - r;
-            r0 = r;
-            rho = r0_sqnorm = blas::squaredNorm(r);
-            rho_old = 1.0;
-            alpha = 1.0;
-            w = 1.0;
-            blas::fill(p, base_t{0});
-            blas::fill(v, base_t{0});
-        }
-        if (!std::isfinite(rho) || rho == 0.0 || rho_old == 0.0 || w == 0.0) {
-            break;
-        }
-        const double beta = (rho / rho_old) * (alpha / w);
-        if (!std::isfinite(beta)) {
-            break;
-        }
-
-        timer::FlatTimer timerOmp1("OMP section 1", n * sizeof(p[0]) * 4, timer::MeasureUnit::byte);
-#pragma omp parallel for simd
-        for (int j = 0; j < n; ++j) {
-            p(j) = r(j) + beta * (p(j) - w * v(j));
-            y(j) = p(j) / diagonal(j);
-        }
-        timerOmp1.finish();
-
-        spmv(A, y, v);
-
-        const double denominator = blas::dot(r0, v);
-        if (!std::isfinite(denominator) || denominator == 0.0) {
-            break;
-        }
-        alpha = rho / denominator;
-        if (!std::isfinite(alpha)) {
-            break;
-        }
-
-        timer::FlatTimer timerOmp2("OMP section 2", n * sizeof(s[0]) * 4, timer::MeasureUnit::byte);
-#pragma omp parallel for simd
-        for (int j = 0; j < n; ++j) {
-            s(j) = r(j) - alpha * v(j);
-            z(j) = s(j) / diagonal(j);
-        }
-        timerOmp2.finish();
-        const double sSquared = blas::squaredNorm(s);
-        if (std::isfinite(sSquared) && sSquared <= tol2) {
-#pragma omp parallel for simd
-            for (int j = 0; j < n; ++j) {
-                x(j) += alpha * y(j);
-            }
-            ++i;
-            break;
-        }
-        if (!std::isfinite(sSquared)) {
-            break;
-        }
-        spmv(A, z, t);
-
-        w = blas::normalizedDot(t, s);
-        if (!std::isfinite(w) || w == 0.0) {
-            break;
-        }
-
-        timer::FlatTimer timerOmp3("OMP section 3", n * sizeof(x[0]) * 5, timer::MeasureUnit::byte);
-#pragma omp parallel for simd
-        for (int j = 0; j < n; ++j) {
-            x(j) += alpha * y(j) + w * z(j);
-            r(j) = s(j) - w * t(j);
-        }
-        timerOmp3.finish();
-        rSquared = blas::squaredNorm(r);
-        ++i;
+    layout.ensure_scratch(mixed);
+    DistVector<double>& rhs_d = layout.scratch_rhs;
+    DistVector<double>& x_d = layout.scratch_x;
+    DistVector<double> diag_d;
+    layout.copy_to_local(rhs, rhs_d, local_vectors);
+    layout.copy_to_local(x, x_d, local_vectors);
+    if constexpr (!unit_diag) {
+        layout.copy_to_local(*diagonal, diag_d, local_vectors);
     }
+    const DistVector<double>* diag_d_ptr = unit_diag ? nullptr : &diag_d;
 
-    spmv(A, x, r);
-    r = rhs - r;
-    rSquared = blas::squaredNorm(r);
-    tol_error = sqrt(rSquared / rhs_sqnorm);
-    divergenceNorm = sqrt(rSquared);
-    iters = static_cast<size_t>(i);
-    return std::isfinite(rSquared) && rSquared <= tol2;
+    const MpiMatrixView<double> full(layout);
+    bool ok = false;
+    if (!mixed) {
+        KrylovWorkspace<DistVector<double>>& work_d = layout.ensure_work_d();
+        ok = bicgstab_iteration_impl<false, unit_diag, true>(full, rhs_d, x_d, diag_d_ptr, iters, tol_error,
+                                                             divergenceNorm, &work_d);
+    } else {
+        const MpiMatrixView<float> lower(layout);
+        DistVector<float> diag_f;
+        if constexpr (!unit_diag) {
+            diag_f.resize_local(static_cast<size_t>(layout.local_n), static_cast<size_t>(layout.halo_size));
+            vec_copy(diag_d, diag_f);
+        }
+        const DistVector<float>* diag_f_ptr = unit_diag ? nullptr : &diag_f;
+        ok = refine_in_float_loop<unit_diag, true>(
+            full, lower, rhs_d, x_d, diag_d_ptr, diag_f_ptr, layout.scratch_res, layout.scratch_corr_rhs,
+            layout.scratch_corr, &(*layout.scratch_work_f), [&]() { return &layout.ensure_work_d(); }, iters, tol_error,
+            divergenceNorm);
+    }
+    layout.copy_from_local(x_d, x, local_vectors);
+    return ok;
 }
+
+namespace {
 
 template <typename DoubleMatrix, typename MatrixArray>
 bool refine_in_float_serial(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal, size_t& iters,
@@ -962,60 +881,19 @@ bool refine_in_float_serial(const Operator& A, const Field3d& rhs, Field3d& x, c
     RECORD_TIMER;
     if (!envOptions::useMixedPrecision()) {
         const DoubleMatrix full(A);
-        return bicgstab_iteration_serial_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
+        return bicgstab_iteration_impl<false, false, false>(full, rhs, x, &diagonal, iters, tol_error, divergenceNorm);
     }
     const MatrixArray matrices(A);
     const typename MatrixArray::template view_t<double> full = matrices.template get<double>();
-    const double rhs_norm = std::sqrt(blas::squaredNorm(rhs));
-    if (rhs_norm == 0) {
-        return bicgstab_iteration_serial_impl(full, rhs, x, diagonal, iters, tol_error, divergenceNorm);
-    }
-
     const typename MatrixArray::template view_t<float> lower = matrices.template get<float>();
     const Field3dFp32 diagonal_lower = diagonal;
-    const double target = tol_error * rhs_norm;
     const int n = static_cast<int>(x.size());
     Field3d residual(n);
-    Field3dFp32 correction_rhs(n);
-    Field3dFp32 correction(n);
-    const size_t float_budget = iters / 2;
-    size_t used = 0;
-    double previous = std::numeric_limits<double>::infinity();
-    while (true) {
-        timer::commonTimer timerLoop("refinement iteration");
-        spmv(full, x, residual);
-        blas::axpby(1.0, rhs, -1.0, residual);
-        const double norm = std::sqrt(blas::squaredNorm(residual));
-        if (norm <= target) {
-            iters = used;
-            tol_error = norm / rhs_norm;
-            divergenceNorm = norm;
-            return true;
-        }
-        if (used >= float_budget || !std::isfinite(norm) || norm > 0.5 * previous) {
-            break;
-        }
-        previous = norm;
-        residual *= 1.0 / norm;
-        blas::copy(residual, correction_rhs);
-        correction.setZero();
-        size_t correction_iters = float_budget - used;
-        double correction_tol = correctionTolerance;
-        bicgstab_iteration_serial_impl(lower, correction_rhs, correction, diagonal_lower, correction_iters,
-                                       correction_tol, divergenceNorm);
-        used += correction_iters;
-        if (!(correction_tol <= 0.5)) {
-            break;
-        }
-#pragma omp parallel for simd
-        for (int i = 0; i < n; ++i) {
-            x(i) += norm * correction(i);
-        }
-    }
-    size_t rest = iters - std::min(iters, used);
-    const bool success = bicgstab_iteration_serial_impl(full, rhs, x, diagonal, rest, tol_error, divergenceNorm);
-    iters = used + rest;
-    return success;
+    Field3dFp32 correction_rhs(n), correction(n);
+    return refine_in_float_loop<false, false>(
+        full, lower, rhs, x, &diagonal, &diagonal_lower, residual, correction_rhs, correction,
+        static_cast<KrylovWorkspace<Field3dFp32>*>(nullptr), []() -> KrylovWorkspace<Field3d>* { return nullptr; },
+        iters, tol_error, divergenceNorm);
 }
 
 }   // namespace
@@ -1044,20 +922,20 @@ template bool bicgstab_iteration<Field3d>(const Operator& A, const Field3d& rhs,
                                           size_t& iters, double& tol_error, double& divergenceNorm);
 
 std::shared_ptr<MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts,
-                                                    bool local_rows) {
-    return std::make_shared<MpiMatrixLayout>(pattern, envOptions::useMixedPrecision(), cuts, local_rows,
+                                                    bool local_rows, bool mixed_precision) {
+    return std::make_shared<MpiMatrixLayout>(pattern, mixed_precision, cuts, local_rows,
                                              /*keep_halo_map=*/true);
 }
 
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution, const std::vector<int>& cuts,
                           std::shared_ptr<MpiMatrixLayout>* cache, bool is_subpattern, bool local_rows,
-                          bool local_vectors) {
+                          bool local_vectors, bool mixed_precision) {
     RECORD_TIMER;
     size_t iterations = SLE_SOLVER_MAX_ITERATIONS;
     double error = SLE_SOLVER_TOLERANCE;
     double divergence = -1.0;
     if (!solve_distributed<true>(A, rhs, solution, nullptr, iterations, error, divergence, cuts, cache, is_subpattern,
-                                 local_rows, local_vectors) ||
+                                 local_rows, local_vectors, mixed_precision) ||
         !std::isfinite(error)) {
         throw std::runtime_error("field solver failed after " + std::to_string(iterations) +
                                  " iterations; relative residual=" + std::to_string(error));

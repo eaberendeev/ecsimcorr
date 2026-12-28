@@ -8,6 +8,7 @@
 #define SIMULATION_ECSIM_CORR_H
 
 #include <map>
+#include <optional>
 #include <string>
 
 #include "grid/domain.h"
@@ -61,11 +62,16 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     int corrector_passes_ = 0;
     bool quadratic_point_predictor_ = false;
 
+    std::optional<Field3d> begin_continuity_audit(int timestep);
+    void end_continuity_audit(const std::optional<Field3d>& charge_before);
     void drift_half_step_and_assemble_response();
+    void predict_and_refine_electric_field();
+    void refine_quadratic_point_predictor(const Operator& A);
     void deposit_trial_current();
     Field3d quadratic_point_residual();
     void refine_predicted_field(const Operator& A);
-    SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
+    SecondHalfStepResults push_and_deposit_second_half();
+    void solve_endpoint_electric_field();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
     void add_wall_birth_field();
 

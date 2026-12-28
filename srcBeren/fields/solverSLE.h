@@ -163,8 +163,10 @@ struct MpiMatrixLayout;
 //   indices and float values are refreshed in one parallel pass.
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution, const std::vector<int>& cuts = {},
                           std::shared_ptr<mpi_solver::MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false,
-                          bool local_rows = false, bool local_vectors = false);
+                          bool local_rows = false, bool local_vectors = false,
+                          bool mixed_precision = envOptions::useMixedPrecision());
 
 // Build a reusable halo communication layout from a superset sparsity pattern (e.g. L).
 std::shared_ptr<mpi_solver::MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts,
-                                                                bool local_rows = false);
+                                                                bool local_rows = false,
+                                                                bool mixed_precision = envOptions::useMixedPrecision());

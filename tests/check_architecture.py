@@ -44,6 +44,80 @@ SCOPED_COMMANDS = re.compile(
 )
 GLOBAL_LIBRARIES = re.compile(r'\$\{LIBRARIES\}|\bset\s*\(\s*LIBRARIES\b', re.IGNORECASE)
 
+# Top-level time-step methods must read like a high-level algorithm description,
+# keeping MPI, OpenMP, storage layout, and solver plumbing one layer below.
+STEP_FILES = {
+    'simulation/ecsim/simulation_ecsim.cpp',
+    'simulation/ecsim_corr/simulation_ecsim_corr.cpp',
+    'simulation/symplectic/simulation_symplectic.cpp',
+}
+# High-level ECSIM scheme files keep all MPI communication in field_system,
+# particle/container reductions, and kernel helpers.
+MPI_FREE_SCHEME_FILES = {
+    'simulation/ecsim/simulation_ecsim.cpp',
+    'simulation/ecsim_corr/simulation_ecsim_corr.cpp',
+}
+MPI_TOKEN = re.compile(r'\bMpi::')
+MAKE_STEP_SIGNATURE = re.compile(r'\bvoid\s+\w+::make_step\s*\([^)]*\)\s*\{', re.MULTILINE)
+FORBIDDEN_IN_MAKE_STEP = (
+    ('Mpi::', re.compile(r'\bMpi::')),
+    ('#pragma omp', re.compile(r'#\s*pragma\s+omp\b')),
+    ('allocate_field', re.compile(r'\ballocate_field\b')),
+    ('restrict_', re.compile(r'\brestrict_')),
+    ('prolong_', re.compile(r'\bprolong_')),
+    ('storage_begin', re.compile(r'\bstorage_begin\b')),
+    ('timer::commonTimer', re.compile(r'\btimer::commonTimer\b')),
+    ('squaredNorm', re.compile(r'\bsquaredNorm\b')),
+)
+
+
+def extract_brace_block(content, open_brace_pos):
+    depth = 0
+    for idx in range(open_brace_pos, len(content)):
+        ch = content[idx]
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return content[open_brace_pos:idx + 1]
+    return content[open_brace_pos:]
+
+
+def strip_cpp_comments(text):
+    return re.sub(r'//[^\n]*|/\*.*?\*/', lambda m: '\n' * m.group().count('\n'), text, flags=re.DOTALL)
+
+
+def check_make_step_readability(relative, content):
+    errors = []
+    cleaned = strip_cpp_comments(content)
+    skip_mpi = relative.as_posix() in MPI_FREE_SCHEME_FILES
+    for match in MAKE_STEP_SIGNATURE.finditer(cleaned):
+        open_brace = match.end() - 1
+        body = extract_brace_block(cleaned, open_brace)
+        for token_name, pattern in FORBIDDEN_IN_MAKE_STEP:
+            if skip_mpi and token_name == 'Mpi::':
+                continue
+            for hit in pattern.finditer(body):
+                line = content.count('\n', 0, open_brace + hit.start()) + 1
+                errors.append(
+                    f'{relative}:{line}: low-level token {token_name!r} is forbidden inside make_step; '
+                    'keep make_step at the algorithm level'
+                )
+    return errors
+
+
+def check_mpi_free_scheme(relative, content):
+    errors = []
+    cleaned = strip_cpp_comments(content)
+    for hit in MPI_TOKEN.finditer(cleaned):
+        line = content.count('\n', 0, hit.start()) + 1
+        errors.append(
+            f'{relative}:{line}: direct Mpi:: call is forbidden in {relative.name}; '
+            'keep MPI plumbing in field_system, containers, or kernel helpers'
+        )
+    return errors
+
 
 def check(source_dir):
     root = Path(source_dir).resolve()
@@ -67,6 +141,10 @@ def check(source_dir):
             continue
         if content is None:
             content = path.read_text()
+        if relative.as_posix() in STEP_FILES:
+            errors.extend(check_make_step_readability(relative, content))
+        if relative.as_posix() in MPI_FREE_SCHEME_FILES:
+            errors.extend(check_mpi_free_scheme(relative, content))
         for match in INCLUDE.finditer(content):
             delimiter, name = match.groups()
             line = content.count('\n', 0, match.start()) + 1

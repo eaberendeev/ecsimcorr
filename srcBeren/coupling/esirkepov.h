@@ -505,6 +505,28 @@ inline void visit_current_path(const Stencil3D<Size>& start_shape, const Vector3
     }
 }
 
+// Deposit a general (possibly split/boundary/rebased) trajectory path: cell-local
+// segments accumulate into `cellBuf`, while rebased segments flush directly to `fieldJ`.
+template <ShapeFunction ShapeFn>
+inline void deposit_current_path_into_cell(const Stencil3D<4>& start_shape, const Vector3R& start,
+                                           const Particle& trial, const Domain& domain, const PathPolicy& policy,
+                                           double qx, double qy, double qz, CellCurrent4& cellBuf, Field3d& fieldJ,
+                                           int cell_id, int slot_idx) {
+    visit_current_path<ShapeFn>(
+        start_shape, start, trial, domain, policy,
+        [&](const Stencil3D<4>& a, const Stencil3D<4>& b, bool cell_local) {
+            if (cell_local) {
+                decompose_esirkepov_4(a, b, qx, qy, qz, cellBuf);
+            } else {
+                CurrentBuffer<4> scratch;
+                scratch.zero();
+                decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
+                flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid, policy.periodic);
+            }
+        },
+        cell_id, slot_idx);
+}
+
 // True when a cell's 4-node deposition envelope [cell-1, cell+2] lies strictly inside
 // the physical domain (box and optional cylinder), so any endpoint that fits inside the
 // cell's 4-node envelope is guaranteed to be inside the domain without per-particle checks.
@@ -675,20 +697,8 @@ inline void move_and_calc_current_impl(CellArray<ParticleBin>& particlesData, co
                         const Particle trial(ex_w, ey_w, ez_w, pvx[idx], pvy[idx], pvz[idx]);
                         const Stencil3D<SMAX> start_shape =
                             make_stencil_at<ShapeFn, SMAX>(Vector3R(u0x, u0y, u0z), cell_origin);
-                        visit_current_path<ShapeFn>(
-                            start_shape, start, trial, domain, policy,
-                            [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
-                                if (cell_local) {
-                                    decompose_esirkepov_4(a, b, qx, qy, qz, cellBuf);
-                                } else {
-                                    CurrentBuffer<SMAX> scratch;
-                                    scratch.zero();
-                                    decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                    flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid,
-                                                         policy.periodic);
-                                }
-                            },
-                            cell_id, idx);
+                        deposit_current_path_into_cell<ShapeFn>(start_shape, start, trial, domain, policy, qx, qy, qz,
+                                                                cellBuf, fieldJ, cell_id, idx);
                     }
                 }
             } else {
@@ -702,20 +712,8 @@ inline void move_and_calc_current_impl(CellArray<ParticleBin>& particlesData, co
                     const Particle trial(end_w, vel);
                     const Stencil3D<SMAX> start_shape =
                         make_stencil_at<ShapeFn, SMAX>(domain.to_cell_coordinates(start), cell_origin);
-                    visit_current_path<ShapeFn>(
-                        start_shape, start, trial, domain, policy,
-                        [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
-                            if (cell_local) {
-                                decompose_esirkepov_4(a, b, qx, qy, qz, cellBuf);
-                            } else {
-                                CurrentBuffer<SMAX> scratch;
-                                scratch.zero();
-                                decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid,
-                                                     policy.periodic);
-                            }
-                        },
-                        cell_id, idx);
+                    deposit_current_path_into_cell<ShapeFn>(start_shape, start, trial, domain, policy, qx, qy, qz,
+                                                            cellBuf, fieldJ, cell_id, idx);
                 }
             }
             flush_cell_current4(fieldJ, cellBuf, to_storage_index(cell_origin), domain.grid, policy.periodic);

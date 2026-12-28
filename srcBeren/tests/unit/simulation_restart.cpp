@@ -101,7 +101,7 @@ void populate(RestartPlasma<Scheme>& simulation) {
 }
 
 void compare_endpoints(const EndpointState& actual, const EndpointState& expected, const std::string& label) {
-    for (const auto pair :
+    for (const auto& pair :
          {std::pair{&actual.electric, &expected.electric}, std::pair{&actual.magnetic, &expected.magnetic}}) {
         check::equal(pair.first->size(), pair.second->size(), label + ": field size");
         for (int64_t i = 0; i < pair.first->size(); ++i) {

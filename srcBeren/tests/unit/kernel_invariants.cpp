@@ -4,8 +4,11 @@
 
 #include "coupling/current.h"
 #include "coupling/density.h"
+#include "coupling/esirkepov_original.h"
+#include "coupling/field_bricks.h"
 #include "coupling/gather.h"
 #include "coupling/moments.h"
+#include "particles/boris_pusher.h"
 #include "raw_gather_reference.h"
 #include "simulation/ecsim/algorithms_ecsim.h"
 #include "simulation/ecsim/response/response.h"
@@ -527,6 +530,147 @@ void response_pass_predicted_current_matches_reference() {
                 "predicted current of the response pass equals the reference");
 }
 
+void field_bricks_match_scalar_gather_across_all_octants() {
+    Domain domain;
+    domain.init(Vector3I(6, 5, 6), Vector3R(0.7, 1.1, 0.9));
+    Field3d e(domain.size(), 3), b(domain.size(), 3);
+    for (int64_t i = 0; i < e.size(); ++i) {
+        e[i] = 0.25 + 0.17 * std::sin(0.31 * i + 0.2);
+        b[i] = -0.15 + 0.21 * std::cos(0.29 * i + 0.5);
+    }
+
+    for (const Vector3I& cell : {Vector3I(0, 0, 0), Vector3I(2, 2, 3), Vector3I(5, 4, 5)}) {
+        const Vector3I storage = to_storage_index(cell);
+        coupling::LinearElectricBrick e_lin;
+        coupling::MagneticBrick b_brick;
+        coupling::CellFieldBrickQuad quad_brick;
+        e_lin.load(e, storage.x(), storage.y(), storage.z());
+        b_brick.load(b, storage.x(), storage.y(), storage.z());
+        quad_brick.load(e, b, storage.x(), storage.y(), storage.z());
+
+        const Vector3I cell_origin = deposition_origin(cell);
+        for (double fx : {0.13, 0.77}) {
+            for (double fy : {0.21, 0.68}) {
+                for (double fz : {0.34, 0.89}) {
+                    const Vector3R coord(cell.x() + fx, cell.y() + fy, cell.z() + fz);
+                    const Stencil3D<2> no = make_linear_stencil_at(coord, cell);
+                    const Stencil3D<2> sh =
+                        make_linear_stencil_at(coord, linear_half_shifted_origin(coord, cell), Vector3R::Constant(0.5));
+                    const Stencil3D<4> q = make_stencil_at<Shape2, 4>(coord, cell_origin);
+
+                    const Vector3R e_ref = interpolateE(e, no, sh);
+                    const Vector3R b_ref = interpolateB(b, no, sh);
+                    const Vector3R eq_ref = gather_quadratic_electric(e, q, sh);
+
+                    check::vector(e_lin.gather(fx, fy, fz), e_ref, 1e-14, "LinearElectricBrick vs scalar interpolateE");
+                    check::vector(b_brick.gather(fx, fy, fz), b_ref, 1e-14, "MagneticBrick vs scalar interpolateB");
+
+                    double wx[4], wy[4], wz[4];
+                    shape2_cell_weights(fx, wx);
+                    shape2_cell_weights(fy, wy);
+                    shape2_cell_weights(fz, wz);
+                    Vector3R eq_brick, bq_brick;
+                    quad_brick.gather(fx, fy, fz, wx, wy, wz, eq_brick, bq_brick);
+                    check::vector(eq_brick, eq_ref, 1e-14, "CellFieldBrickQuad E vs gather_quadratic_electric");
+                    check::vector(bq_brick, b_ref, 1e-14, "CellFieldBrickQuad B vs scalar interpolateB");
+                }
+            }
+        }
+    }
+}
+
+template <ShapeType ST>
+void production_esirkepov_matches_original_oracle() {
+    Domain domain;
+    const Vector3R h(0.7, 1.1, 0.9);
+    domain.init(Vector3I(8, 8, 8), h);
+    ParticlesArray prod(check::species("beam", -1, 1, 2, 4), domain);
+    ParticlesArray orig(check::species("beam", -1, 1, 2, 4), domain);
+    std::mt19937 gen(123);
+    std::uniform_real_distribution<double> pos(2.0, 5.5);
+    std::uniform_real_distribution<double> vel(-0.4, 0.4);
+    for (int i = 0; i < 64; ++i) {
+        const Particle p(Vector3R(pos(gen) * h.x(), pos(gen) * h.y(), pos(gen) * h.z()),
+                         Vector3R(vel(gen) * h.x(), vel(gen) * h.y(), vel(gen) * h.z()));
+        prod.add_particle(p);
+        orig.add_particle(p);
+    }
+    Field3d j_prod(domain.size(), 3), j_orig(domain.size(), 3);
+    j_prod.setZero();
+    j_orig.setZero();
+    coupling::drift_and_deposit_current<ST>(prod, 0.5, j_prod);
+    move_and_calc_current_original<ST>(orig, 0.5, j_orig);
+    check::require(j_orig.norm() > 0.0, "nontrivial oracle current");
+    check::near((j_prod - j_orig).norm(), 0.0, 1e-13 * j_orig.norm(),
+                "production Esirkepov current must match textbook esirkepov_original oracle");
+}
+
+void ecsim_predict_velocity_matches_scalar_boris_sparse_and_dense() {
+    Domain domain;
+    const Vector3R h(0.7, 1.1, 0.9);
+    domain.init(Vector3I(6, 5, 6), h);
+    Field3d e(domain.size(), 3), b(domain.size(), 3);
+    for (int64_t i = 0; i < e.size(); ++i) {
+        e[i] = 0.05 * std::sin(0.27 * i + 0.1);
+        b[i] = 0.30 * std::cos(0.19 * i + 0.4);
+    }
+    const double dt = 0.25;
+    std::mt19937 gen(77);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+
+    for (int ppc : {4, 64}) {
+        ParticlesArray sp(check::species("beam", -1.5, 2.0, 1.0, ppc), domain);
+        for (int c = 0; c < 3; ++c) {
+            const Vector3I cell(1 + c, 2, 1 + c);
+            for (int p = 0; p < ppc; ++p) {
+                const Vector3R r((cell.x() + unit(gen)) * h.x(), (cell.y() + unit(gen)) * h.y(),
+                                 (cell.z() + unit(gen)) * h.z());
+                const Vector3R v(unit(gen) - 0.5, unit(gen) - 0.5, unit(gen) - 0.5);
+                sp.add_particle(Particle(r, v));
+            }
+        }
+        std::vector<Particle> expected;
+        const double alpha = dt * (sp.charge() / sp.mass());
+        sp.for_each_particle([&](const Particle& p) {
+            const Vector3R coord = domain.to_cell_coordinates(p.coord);
+            const Stencil3D<2> no = make_point_stencil<ShapeType::Linear>(coord);
+            const Stencil3D<2> sh = make_point_stencil<ShapeType::Linear>(coord, Vector3R::Constant(0.5));
+            Particle ref = p;
+            ref.velocity =
+                borisPusher::updated_velocity(p.velocity, alpha, interpolateE(e, no, sh), interpolateB(b, no, sh));
+            expected.push_back(ref);
+        });
+
+        algorithmsECSIM::predict_velocity<ShapeType::Linear>(sp, e, b, dt);
+
+        size_t idx = 0;
+        sp.for_each_particle([&](const Particle& p) {
+            check::vector(p.coord, expected[idx].coord, 0.0, "predict_velocity must not move coordinates");
+            check::vector(p.velocity, expected[idx].velocity, 1e-14,
+                          "vectorized predict_velocity must match scalar Boris oracle");
+            ++idx;
+        });
+        check::equal(idx, expected.size(), "all particles verified");
+    }
+}
+
+void particle_loop_helpers_read_and_mutate_soa() {
+    Domain domain;
+    domain.init(Vector3I(4, 4, 4), Vector3R(1.0, 1.0, 1.0));
+    ParticlesArray sp(check::species("beam", -1, 1, 1, 1), domain);
+    sp.add_particle(Particle(Vector3R(1.2, 1.3, 1.4), Vector3R(1.0, 2.0, 3.0)));
+    sp.add_particle(Particle(Vector3R(2.5, 2.6, 2.7), Vector3R(-1.0, 0.5, 4.0)));
+    sp.for_each_particle_mut([](Particle& p) { p.velocity *= 2.0; });
+    double sum_vx = 0.0;
+    int count = 0;
+    sp.for_each_particle([&](const Particle& p) {
+        sum_vx += p.velocity.x();
+        ++count;
+    });
+    check::equal(count, 2, "for_each_particle visits all particles");
+    check::near(sum_vx, 0.0, 1e-15, "for_each_particle_mut persists changes into SoA storage");
+}
+
 int main() {
     return check::run([] {
         check::scenario("Gather rejects mismatched field storage",
@@ -566,5 +710,15 @@ int main() {
                         [] { ecsim_response_matches_midpoint_current_and_work(true); });
         check::scenario("ECSIM response pass gives the predicted current of all species",
                         response_pass_predicted_current_matches_reference);
+        check::scenario("L1 field bricks match scalar Yee gather across all 8 octants",
+                        field_bricks_match_scalar_gather_across_all_octants);
+        check::scenario("Linear production Esirkepov matches textbook esirkepov_original oracle",
+                        production_esirkepov_matches_original_oracle<ShapeType::Linear>);
+        check::scenario("Quadratic production Esirkepov matches textbook esirkepov_original oracle",
+                        production_esirkepov_matches_original_oracle<ShapeType::Quadratic>);
+        check::scenario("ECSIM vectorized predict_velocity matches scalar Boris on sparse and dense cells",
+                        ecsim_predict_velocity_matches_scalar_boris_sparse_and_dense);
+        check::scenario("ParticlesArray for_each_particle and for_each_particle_mut persist SoA updates",
+                        particle_loop_helpers_read_and_mutate_soa);
     });
 }

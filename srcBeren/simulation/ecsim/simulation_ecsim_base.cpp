@@ -10,6 +10,7 @@
 
 #include "config/field_config.h"
 #include "config/json_settings.h"
+#include "coupling/current.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/EnergyMeasurements.h"
@@ -19,6 +20,7 @@
 #include "io/recovery.h"
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
+#include "simulation/diagnostic_gather.h"
 
 SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, const nlohmann::json& particles_config,
                                          int argc, char** argv)
@@ -80,7 +82,9 @@ void SimulationEcsimBase::init_fields() {
     damping_parameters_ = damping_parameters_from_config(system_config);
     {
         MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
-        field_system.init(stencils, domain, dt_, bc_handler);
+        const bool mixed_precision =
+            envOptions::useMixedPrecisionEnv().value_or(system_config.value("MixedPrecision", true));
+        field_system.init(stencils, domain, dt_, bc_handler, mixed_precision);
         maxwell.init(std::move(stencils));
     }
 
@@ -202,58 +206,10 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     prepare_diagnostic_currents();
     diagnostic_values(*diagnostic_ptr_);
 
-    bool need_global_fields = false;
-    bool need_global_currents = false;
-    if (Mpi::num_procs() > 1) {
-        for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
-            if (out->needs_global_fields(timestep)) {
-                assert(out->uses_global_fields() &&
-                       "output returned needs_global_fields=true without uses_global_fields=true");
-                need_global_fields = true;
-            }
-            if (out->needs_global_currents(timestep)) {
-                need_global_currents = true;
-            }
-        }
-    }
-
-    if (need_global_fields) {
-        if (diag_uses_global_buffers_) {
-            field_system.gather_field(fieldEn, diag_fieldEn_);
-            field_system.gather_field(fieldBn, diag_fieldBn_);
-        } else {
-            field_system.halo().gather_all_global(fieldEn.data().data(), fieldEn.origin(), fieldEn.alloc_size(), 3);
-            field_system.halo().gather_all_global(fieldBn.data().data(), fieldBn.origin(), fieldBn.alloc_size(), 3);
-        }
-    }
-
-    // Temporarily swap local per-species currentOnGrid with gathered global buffers
-    // ONLY on timesteps where a current slice/3D dump is actually written; RAII guard
-    // guarantees restoration even if write_diagnostics throws.
-    struct CurrentRestoreGuard {
-        std::vector<std::pair<ParticlesArray*, Field3d>> saved;
-
-        ~CurrentRestoreGuard() {
-            for (auto& [sp, local] : saved) {
-                sp->currentOnGrid = std::move(local);
-            }
-        }
-    } current_guard;
-
-    if (need_global_currents) {
-        for (ParticlesArray* sp_ptr : ordered_species) {
-            ParticlesArray& sp = *sp_ptr;
-            if (sp.currentOnGrid.is_local()) {
-                Field3d global_j;
-                field_system.gather_field(sp.currentOnGrid, global_j);
-                current_guard.saved.emplace_back(&sp, std::move(sp.currentOnGrid));
-                sp.currentOnGrid = std::move(global_j);
-            } else {
-                field_system.halo().gather_all_global(sp.currentOnGrid.data().data(), sp.currentOnGrid.origin(),
-                                                      sp.currentOnGrid.alloc_size(), 3);
-            }
-        }
-    }
+    simulation_detail::ScopedGlobalCurrents current_guard;
+    simulation_detail::prepare_global_diagnostic_data(timestep, outputs_, field_system.local_grid(),
+                                                      diag_uses_global_buffers_, fieldEn, fieldBn, diag_fieldEn_,
+                                                      diag_fieldBn_, ordered_species, current_guard);
 
     const Field3d& out_En = diag_uses_global_buffers_ ? diag_fieldEn_ : fieldEn;
     const Field3d& out_Bn = diag_uses_global_buffers_ ? diag_fieldBn_ : fieldBn;
@@ -323,4 +279,35 @@ EnergyFields SimulationEcsimBase::energy_fields() const {
             .B_prescribed = fieldBInit,
             .E_external = fieldE_external,
             .Jp = fieldJp};
+}
+
+const Field3d& SimulationEcsimBase::total_predicted_electric_field() {
+    if (!has_external_E_) {
+        return fieldEp;
+    }
+    if (fieldE_full_scratch_.size() != fieldEp.size() || fieldE_full_scratch_.origin() != fieldEp.origin()) {
+        field_system.allocate_field(fieldE_full_scratch_, fieldEp.nd());
+    }
+    sum_fields(fieldEp, fieldE_external, fieldE_full_scratch_);
+    return fieldE_full_scratch_;
+}
+
+void SimulationEcsimBase::advance_magnetic_field() {
+    field_system.advance_magnetic_field_local(fieldBn, fieldB, fieldE, fieldEn, dt_);
+    bc_handler.apply_to_fields(fieldBn, FieldType::MAGNETIC, domain);
+}
+
+void SimulationEcsimBase::commit_step_secondaries() {
+    bc_handler.flush_species(species);
+    for (ParticlesArray* sp : ordered_species) {
+        sp->exchange_pending();
+        sp->reduce_step_state();
+    }
+}
+
+void SimulationEcsimBase::deposit_species_point_current(ParticlesArray& sp) {
+    sp.currentOnGrid.setZero();
+    coupling::deposit_point_current(sp, sp.currentOnGrid);
+    field_system.exchange_add_current(sp.currentOnGrid);
+    bc_handler.apply_nonperiodic_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
 }

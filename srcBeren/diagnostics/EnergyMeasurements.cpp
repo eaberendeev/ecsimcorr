@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "particles/particle_array.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 
 namespace {
@@ -64,26 +65,39 @@ void collect_per_species_diagnostics(Diagnostics& diagnostic, const Species& spe
     diagnostic.addValue("totalEmitEnergy", totalEmitEnergy);
 }
 
-void measure_field_energy_and_conservation(Diagnostics& diagnostic, const EnergyFields& fields,
-                                           const IndexRange& irange, double dt, double kineticEnergy,
-                                           double kineticEnergyNew, double totalLostEnergy, double totalInjectEnergy,
-                                           double external_field_power, double dampingEnergy,
-                                           double filtered_current_power) {
+namespace {
+double measure_field_energy_and_conservation_impl(Diagnostics& diagnostic, const EnergyFields& fields,
+                                                  const IndexRange& irange, double dt, double kineticEnergy,
+                                                  double kineticEnergyNew, double totalLostEnergy,
+                                                  double totalInjectEnergy, double external_field_power,
+                                                  double dampingEnergy, double filtered_current_power) {
     RECORD_TIMER;
     diagnostic.addValue("totalLostEnergy", totalLostEnergy);
     diagnostic.addValue("energyDamping", dampingEnergy);
-    // In code units, field energy is 1/2 sum_active |F|^2; irange excludes ghost copies.
-    diagnostic.addValue("energyFieldE", 0.5 * dot_product_sum(fields.En, fields.En, irange));
-    diagnostic.addValue("energyFieldB", 0.5 * dot_product_sum(fields.Bn, fields.Bn, irange));
-    // Distributed |Bn + B_prescribed|^2 with zero temporary Field3d allocation.
-    diagnostic.addValue("energyFieldBFull", 0.5 * sum_squared_norm_sum(fields.Bn, fields.B_prescribed, irange));
-    double energyFieldEold = 0.5 * dot_product_sum(fields.E, fields.E, irange);
-    double energyFieldBold = 0.5 * dot_product_sum(fields.B, fields.B, irange);
 
-    double energyFieldDifference =
-        diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] - energyFieldBold - energyFieldEold;
+    // In code units, field energy is 1/2 sum_active |F|^2; irange excludes ghost copies.
+    // Batch all five owned-box field norms into a single MPI_Allreduce.
+    double sums[5] = {
+        dot_product_sum_local(fields.En, fields.En, irange),
+        dot_product_sum_local(fields.Bn, fields.Bn, irange),
+        sum_squared_norm_sum_local(fields.Bn, fields.B_prescribed, irange),
+        dot_product_sum_local(fields.E, fields.E, irange),
+        dot_product_sum_local(fields.B, fields.B, irange),
+    };
+    Mpi::allreduce(sums, 5, Mpi::Op::Sum);
+
+    const double energyFieldE = 0.5 * sums[0];
+    const double energyFieldB = 0.5 * sums[1];
+    const double energyFieldBFull = 0.5 * sums[2];
+    const double energyFieldEold = 0.5 * sums[3];
+    const double energyFieldBold = 0.5 * sums[4];
+    diagnostic.addValue("energyFieldE", energyFieldE);
+    diagnostic.addValue("energyFieldB", energyFieldB);
+    diagnostic.addValue("energyFieldBFull", energyFieldBFull);
+
+    const double energyFieldDifference = energyFieldB + energyFieldE - energyFieldBold - energyFieldEold;
     // emitted (secondary) particles are an external source, like injection
-    double totalEmitEnergy = diagnostic.values["totalEmitEnergy"];
+    const double totalEmitEnergy = diagnostic.values["totalEmitEnergy"];
 
     // filtered_current_power_ = <E0, J_raw>, где J_raw — fields.Jp ДО apply_to_fields(CURRENT).
     // Ebar равно E0 только на кольце и нулю на остальном замаскированном слое,
@@ -96,6 +110,18 @@ void measure_field_energy_and_conservation(Diagnostics& diagnostic, const Energy
     diagnostic.addValue("energyConserve", std::abs(discreteResidual));
     diagnostic.addValue("energyResidualRaw", rawResidual);
     diagnostic.addValue("energyResidualDiscrete", discreteResidual);
+    return energyFieldDifference;
+}
+}   // namespace
+
+void measure_field_energy_and_conservation(Diagnostics& diagnostic, const EnergyFields& fields,
+                                           const IndexRange& irange, double dt, double kineticEnergy,
+                                           double kineticEnergyNew, double totalLostEnergy, double totalInjectEnergy,
+                                           double external_field_power, double dampingEnergy,
+                                           double filtered_current_power) {
+    measure_field_energy_and_conservation_impl(diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew,
+                                               totalLostEnergy, totalInjectEnergy, external_field_power, dampingEnergy,
+                                               filtered_current_power);
 }
 
 void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const EnergyFields& fields,
@@ -116,15 +142,12 @@ void measure_ecsim_energy(Diagnostics& diagnostic, const Species& species, const
         particle_current_power += dot_product_sum(fields.Ep, sp.currentOnGrid, irange);
     }
 
-    measure_field_energy_and_conservation(diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew,
-                                          totalLostEnergy, diagnostic.values["totalInjectEnergy"], external_field_power,
-                                          damping_energy, filtered_current_power);
+    const double energyFieldDifference = measure_field_energy_and_conservation_impl(
+        diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew, totalLostEnergy,
+        diagnostic.values["totalInjectEnergy"], external_field_power, damping_energy, filtered_current_power);
 
     const Field3d response_current = fields.Jp + (1.0 / dt) * response;
     double response_current_power = dot_product_sum(fields.Ep, response_current, irange);
-    double energyFieldDifference = diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] -
-                                   0.5 * dot_product_sum(fields.E, fields.E, irange) -
-                                   0.5 * dot_product_sum(fields.B, fields.B, irange);
 
     diagnostic.addValue("deltaKinetic", kineticEnergyNew - kineticEnergy);
     diagnostic.addValue("deltaField", energyFieldDifference);
@@ -153,13 +176,10 @@ void measure_corr_energy(Diagnostics& diagnostic, const Species& species, const 
     }
 
     diagnostic.addValue("energyBirthField", birth_field_energy);
-    measure_field_energy_and_conservation(diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew,
-                                          totalLostEnergy, diagnostic.values["totalInjectEnergy"] + birth_field_energy,
-                                          external_field_power, damping_energy, filtered_current_power);
-
-    double energyFieldDifference = diagnostic.values["energyFieldB"] + diagnostic.values["energyFieldE"] -
-                                   0.5 * dot_product_sum(fields.E, fields.E, irange) -
-                                   0.5 * dot_product_sum(fields.B, fields.B, irange);
+    const double energyFieldDifference = measure_field_energy_and_conservation_impl(
+        diagnostic, fields, irange, dt, kineticEnergy, kineticEnergyNew, totalLostEnergy,
+        diagnostic.values["totalInjectEnergy"] + birth_field_energy, external_field_power, damping_energy,
+        filtered_current_power);
 
     diagnostic.addValue("deltaKinetic", kineticEnergyNew - kineticEnergy);
     diagnostic.addValue("deltaField", energyFieldDifference);

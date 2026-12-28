@@ -5,22 +5,38 @@
 #include <memory>
 #include <vector>
 
+#include "fields/local_field_ops.h"
 #include "fields/maxwell_operators.h"
 #include "fields/solverSLE.h"
 #include "particles/particle_array.h"
+#include "runtime/env_options.h"
 #include "simulation/ecsim/response/response.h"
 #include "utils/containers.h"
 #include "utils/memory.h"
 
-// Shared Maxwell part of the ECSIM predictor and Corr endpoint equation.
-// Owned by the scheme; rebuild when dt, grid or field boundaries change.
-// Unknowns are enumerated by 3D rank box (matching CellArray) so every rank
-// owns one contiguous row range [cuts[r], cuts[r+1]) aligned with its particles.
-// Only the thin 1-cell boundary skin of L crosses between ranks.
-// Note: init() currently builds global M / storage_IM / coverage arrays per rank
-// (follow-up optimization for very large weak-scaling grids).
+// Shared Maxwell and plasma-response linear system for the ECSIM family.
+//
+// Facet summary (when to call what):
+//   1. Storage & Halo:
+//        allocate_field / exchange_halo / exchange_add_current / gather_field
+//        Allocate local padded [pad_lo, pad_hi) fields on multi-rank runs (global
+//        on 1 rank or tiny grids), sync E/B halos, fold/reduce J, or gather for I/O.
+//   2. Unknowns (restrict / prolong / norm):
+//        restrict_local / restrict_dirichlet_rhs / restrict_all /
+//        prolong_local / prolong_owned / norm
+//        Unknowns are ordered by 3D rank box [cuts[r], cuts[r+1]) matching CellArray.
+//        Always use norm(local_unknowns) instead of raw squaredNorm() on distributed vectors.
+//   3. Local Maxwell Operators:
+//        compute_curlB / fused_predictor_rhs / fused_endpoint_rhs_into /
+//        advance_magnetic_field_local / apply_IM_local / apply_response_local /
+//        compute_response_field
+//   4. Response L & Linear Solves:
+//        update_coverage / zero_response / reduce_response / apply_boundaries_to_L /
+//        predictor_matrix / solve_maxwell / solve_predictor / solve_and_add_correction
 struct EcsimFieldSystem {
-    void init(const MaxwellStencils& stencils, const Domain& domain, double dt, FieldBoundaryConditions& boundaries);
+    // --- Lifecycle & layout queries ---
+    void init(const MaxwellStencils& stencils, const Domain& domain, double dt, FieldBoundaryConditions& boundaries,
+              bool mixed_precision = envOptions::useMixedPrecision());
 
     int unknowns() const {
         return std::ssize(storage_index);
@@ -39,27 +55,49 @@ struct EcsimFieldSystem {
     }
 
     const Domain& domain() const {
-        return domain_;
+        return local_grid_.domain();
     }
 
     const std::array<bool, 3>& periodic() const {
-        return periodic_;
+        return local_grid_.periodic();
     }
 
     const Mpi::FieldHalo& halo() const {
-        return halo_;
+        return local_grid_.halo();
+    }
+
+    const local_fields::LocalFieldGrid& local_grid() const {
+        return local_grid_;
     }
 
     bool has_fixed_columns() const {
         return has_fixed_columns_;
     }
 
-    // Allocate `field` as a local padded box [pad_lo, pad_hi) when distributed
-    // halo exchange is active, or as a global grid field otherwise.
-    void allocate_field(Field3d& field, int nd = 3) const;
-    void exchange_halo(Field3d& field);
-    void exchange_add_current(Field3d& field);
-    void gather_field(const Field3d& local, Field3d& global) const;
+    bool mixed_precision() const {
+        return mixed_precision_;
+    }
+
+    // --- 1. Storage & Halo ---
+    void allocate_field(Field3d& field, int nd = 3) const {
+        local_grid_.allocate_field(field, nd);
+    }
+
+    void exchange_halo(Field3d& field) {
+        local_grid_.exchange_halo(field);
+    }
+
+    void exchange_add_current(Field3d& field) {
+        local_grid_.exchange_add_current(field);
+    }
+
+    void gather_field(const Field3d& local, Field3d& global) const {
+        local_grid_.gather_field(local, global);
+    }
+
+    // --- 2. Unknowns: restrict / prolong / norm ---
+    // Collective L2 norm of a local_unknowns() vector across all MPI ranks.
+    double norm(const Field3d& local_values) const;
 
     Field3d restrict(const Field3d& field) const;
     // Local-rank versions operating ONLY on this rank's owned unknowns [0..local_n_).
@@ -75,8 +113,13 @@ struct EcsimFieldSystem {
     // Write owned box from local_unknowns without halo synchronization (e.g. for owned-only dot products).
     void prolong_owned(const Field3d& local_unknowns, Field3d& field) const;
 
+    // --- 3. Local Maxwell & Response Operators ---
     // Owned-row I-M * x_global product (returns local_n_ vector, zero MPI comm).
     Field3d apply_IM_local(const Field3d& x_global) const;
+    // Owned-row L * restrict_all(external) (returns local_n_ vector).
+    Field3d apply_response_local(const Field3d& external) const;
+    // Owned-box field holding L * (fieldA + fieldB), prolonged without halo exchange (for energy diagnostics).
+    Field3d compute_response_field(const Field3d& fieldA, const Field3d& fieldB) const;
     // Apply field boundary zeroing to owned rows of L.
     void apply_boundaries_to_L(const FieldBoundaryConditions& boundaries);
     // Owned-row curlB * B on local storage layout.
@@ -90,11 +133,27 @@ struct EcsimFieldSystem {
     // Fused local-box Faraday advance on owned rows: Bn = B - 0.5*dt*curlE*(E + En) + halo sync.
     void advance_magnetic_field_local(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En, double dt);
 
+    // --- 4. Response L & Linear Solves ---
+    static constexpr int min_cover_margin = 2;
+    static constexpr int max_cover_margin = 16;
+    static constexpr int frequent_rebuild_covers = 8;
+    static constexpr double full_cover_fraction = 0.7;
+
+    bool cover_cells(const Array3D<int8_t>& occupied);
+    // Fast local check: only gathers global occupancy and rebuilds L when a particle leaves covered_cells_.
+    bool update_coverage(const Species& species, Array3D<int8_t>& occupied_scratch);
+    void zero_response();
+    // Exchange only the precomputed 1-cell boundary skin of L between neighboring ranks.
+    void reduce_response();
+    const Operator& predictor_matrix();
+
     // Solve (I-M) * solution = rhs on owned unknowns using cached local-row I-M layout.
     double solve_maxwell(const Field3d& rhs, Field3d& solution);
-
     // Solve predictor A * solution = rhs on owned unknowns using cached local-row L halo layout.
     double solve_predictor(const Operator& A, const Field3d& rhs, Field3d& solution);
+    // Solve A * dE = rhs_local, prolong dE onto storage, add into `field`, and apply electric BCs.
+    double solve_and_add_correction(const Operator& A, const Field3d& rhs_local, Field3d& field,
+                                    FieldBoundaryConditions& boundaries);
 
     std::vector<int> unknown_index;   // stored E component -> unknown, -1 if fixed
     std::vector<int> storage_index;   // unknown -> stored E component of the owner
@@ -107,23 +166,7 @@ struct EcsimFieldSystem {
     // 3D-aligned row ownership ranges: rank r owns [cuts[r], cuts[r+1]).
     std::vector<int> cuts;
 
-    static constexpr int min_cover_margin = 2;
-    static constexpr int max_cover_margin = 16;
-    static constexpr int frequent_rebuild_covers = 8;
-    static constexpr double full_cover_fraction = 0.7;
-
-    bool cover_cells(const Array3D<int8_t>& occupied);
-    // Fast local check: only gathers global occupancy and rebuilds L when a particle leaves covered_cells_.
-    bool update_coverage(const Species& species, Array3D<int8_t>& occupied_scratch);
-    void zero_response();
-    // Exchange only the precomputed 1-cell boundary skin of L between neighboring ranks.
-    void reduce_response();
-    // Owned-row L * restrict_all(external) (returns local_n_ vector).
-    Field3d apply_response_local(const Field3d& external) const;
-    const Operator& predictor_matrix();
-
    private:
-    int to_local_flat(int global_s) const noexcept;
     void build_response(const std::vector<int8_t>& active_rows);
     void build_skin_row_map(const std::vector<int8_t>& active_rows);
     void finalize_skin_exchange_offsets();
@@ -144,10 +187,11 @@ struct EcsimFieldSystem {
         std::vector<double> recv_buf;
     };
 
+    local_fields::LocalFieldGrid local_grid_;
+    bool mixed_precision_ = true;
+
     int local_begin_ = 0;
     int local_n_ = 0;
-    Vector3I local_origin_{0, 0, 0};
-    Vector3I local_alloc_size_{0, 0, 0};
     std::vector<int> local_rows_global_;                // local row of L -> global unknown [0..local_n_+skin_n_)
     std::vector<int> local_row_of_unknown_;             // global unknown -> local row of L, or -1
     std::vector<int> local_storage_of_owned_unknown_;   // owned unknown [0..local_n_) -> local flat Field3d index
@@ -158,14 +202,10 @@ struct EcsimFieldSystem {
     uint64_t predictor_version_ = 0;
     uint64_t bound_predictor_version_ = 0;
 
-    Domain domain_;
-    std::array<bool, 3> periodic_{false, false, false};
-    Mpi::FieldHalo halo_;
-    std::vector<int> local_storage_rows_;   // local flat Field3d indices of owned physical nodes
-    std::vector<int> local_row_unknown_;    // unknown_index for each entry in local_storage_rows_
-    Operator curlB_local_;                  // owned rows of curlB with local flat column indices
-    Operator curlE_local_;                  // owned rows of curlE with local flat column indices
-    Operator M_local_;                      // owned rows of M     with local flat column indices
+    std::vector<int> local_row_unknown_;   // unknown_index for each entry in local_grid_.local_storage_rows()
+    Operator curlB_local_;                 // owned rows of curlB with local flat column indices
+    Operator curlE_local_;                 // owned rows of curlE with local flat column indices
+    Operator M_local_;                     // owned rows of M     with local flat column indices
     Array3D<int8_t> covered_cells_;
     Array3D<int8_t> node_cells_;
     Array3D<int8_t> widen_buffer_;

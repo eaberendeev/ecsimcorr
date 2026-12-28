@@ -90,12 +90,22 @@ void Simulation::calculate() {
     const int lastTimestep = get_checked<int>(system_config, "LastTimestep");
 
     if (Mpi::is_root()) {
+        const std::string scheme = get_checked<std::string>(system_config, "Scheme");
         std::cout << "\n=== beren3d ===\n";
-        std::cout << "Scheme: " << get_checked<std::string>(system_config, "Scheme") << "\n";
+        std::cout << "Scheme: " << scheme << "\n";
         std::cout << "Grid:  " << get_checked<int>(system_config, "NumCellsX") << "x"
                   << get_checked<int>(system_config, "NumCellsY") << "x" << get_checked<int>(system_config, "NumCellsZ")
                   << "  dx=" << get_checked<double>(system_config, "Dx") << "  dt=" << dt_ << "\n";
         std::cout << "Steps: " << startTimeStep + 1 << ".." << lastTimestep << "\n";
+        if (scheme == "ecsim" || scheme == "ecsim_corr") {
+            const std::optional<bool> env_mixed = envOptions::useMixedPrecisionEnv();
+            const bool mixed = env_mixed.value_or(system_config.value("MixedPrecision", true));
+            const char* source = env_mixed.has_value()                      ? "env USE_MIXED_PRECISION"
+                                 : system_config.contains("MixedPrecision") ? "system_config"
+                                                                            : "default";
+            std::cout << "Solver precision: " << (mixed ? "mixed (FP32 refinement + FP64)" : "double (FP64)") << " ["
+                      << source << "]\n";
+        }
 
         if (collision_manager.enabled()) {
             std::cout << "Collisions: enabled\n";

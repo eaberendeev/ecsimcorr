@@ -694,6 +694,7 @@ class Field3dBase {
 
     double dot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
+        assert(!is_local() && "use dot_product_sum on distributed local fields");
         if (!same_layout(other)) {
             fatalDimensionMismatch("dot");
         }
@@ -702,6 +703,7 @@ class Field3dBase {
 
     double normalizedDot(const Field3dBase& other) const {
         RECORD_TIMER_PARAMS(2 * data_.rows() * sizeof(T), timer::MeasureUnit::byte);
+        assert(!is_local() && "use dot_product_sum on distributed local fields");
         if (!same_layout(other)) {
             fatalDimensionMismatch("normalizedDot");
         }
@@ -710,11 +712,13 @@ class Field3dBase {
 
     double squaredNorm() const {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
+        assert(!is_local() && "use dot_product_sum / field_system.norm() on distributed local fields");
         return blas::squaredNorm(data_);
     }
 
     double norm() const {
         RECORD_TIMER_PARAMS(data_.rows() * sizeof(T), timer::MeasureUnit::byte);
+        assert(!is_local() && "use dot_product_sum / field_system.norm() on distributed local fields");
         return std::sqrt(squaredNorm());
     }
 
@@ -897,39 +901,75 @@ inline IndexRange owned_subbox(const Vector3I& global_size, const IndexRange& ra
     return out;
 }
 
+// Local sum reduction over owned Z-lines in `owned_subbox(ref.sizes(), range)`
+// (no MPI communication — lets callers batch several scalars into one Allreduce).
+template <typename LineSum>
+inline double reduce_owned_lines_local(const Field3d& ref, const IndexRange& range, bool use_omp, LineSum&& line_sum) {
+    const IndexRange sub = owned_subbox(ref.sizes(), range);
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
+    double res = 0.0;
+    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
+        const int zlen = (e.z() - b.z()) * ref.nd();
+#pragma omp parallel for collapse(2) reduction(+ : res) schedule(static) if (use_omp)
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                res += line_sum(i, j, b.z(), zlen);
+            }
+        }
+    }
+    return res;
+}
+
+template <typename LineSum>
+inline double reduce_owned_lines(const Field3d& ref, const IndexRange& range, bool use_omp, LineSum&& line_sum) {
+    assert(!omp_in_parallel() && "reduce_owned_lines is an MPI collective");
+    double res = reduce_owned_lines_local(ref, range, use_omp, std::forward<LineSum>(line_sum));
+    Mpi::allreduce(res, Mpi::Op::Sum);
+    return res;
+}
+
+// Local (per-rank) owned-box inner product inside `range` (no MPI_Allreduce).
+static inline double dot_product_sum_local(const Field3d& f, const Field3d& g, const IndexRange& range) {
+    const double* __restrict__ fp = f.data().data();
+    const double* __restrict__ gp = g.data().data();
+    const bool use_omp = blas::useOmp(static_cast<int>(range.size()));
+    return reduce_owned_lines_local(f, range, use_omp, [&](int i, int j, int bz, int zlen) {
+        const int fb = f.local_flat_index(i, j, bz, 0);
+        const int gb = g.local_flat_index(i, j, bz, 0);
+        double s = 0.0;
+#pragma omp simd reduction(+ : s)
+        for (int k = 0; k < zlen; ++k) {
+            s += fp[fb + k] * gp[gb + k];
+        }
+        return s;
+    });
+}
+
+// Local (per-rank) owned-box sum_{owned ∩ range} |a + b|^2 (no MPI_Allreduce).
+static inline double sum_squared_norm_sum_local(const Field3d& a, const Field3d& b_field, const IndexRange& range) {
+    const double* __restrict__ ap = a.data().data();
+    const double* __restrict__ bp = b_field.data().data();
+    return reduce_owned_lines_local(a, range, true, [&](int i, int j, int bz, int zlen) {
+        const int a_off = a.local_flat_index(i, j, bz, 0);
+        const int b_off = b_field.local_flat_index(i, j, bz, 0);
+        double s = 0.0;
+#pragma omp simd reduction(+ : s)
+        for (int k = 0; k < zlen; ++k) {
+            const double v = ap[a_off + k] + bp[b_off + k];
+            s += v * v;
+        }
+        return s;
+    });
+}
+
 // Collective inner product over owned nodes inside `range` (must be identical
 // across ranks and called outside any OpenMP parallel region; `range` should
 // exclude periodic ghost copies, e.g. bc_handler.active_range(domain.grid)).
 static inline double dot_product_sum(const Field3d& f, const Field3d& g, const IndexRange& range) {
     RECORD_TIMER_PARAMS(range.size() * sizeof(double));
     assert(!omp_in_parallel() && "dot_product_sum is an MPI collective");
-
-    const IndexRange sub = owned_subbox(f.sizes(), range);
-    const Vector3I b = sub.start;
-    const Vector3I e = sub.end;
-
-    double res = 0.0;
-    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
-        const int nd = f.nd();
-        const int zlen = (e.z() - b.z()) * nd;
-        const double* __restrict__ fp = f.data().data();
-        const double* __restrict__ gp = g.data().data();
-        const size_t local_count = static_cast<size_t>(e.x() - b.x()) * (e.y() - b.y()) * (e.z() - b.z());
-#pragma omp parallel for collapse(2) reduction(+ : res) \
-    schedule(static) if (blas::useOmp(static_cast<int>(local_count)))
-        for (int i = b.x(); i < e.x(); ++i) {
-            for (int j = b.y(); j < e.y(); ++j) {
-                const int fb = f.local_flat_index(i, j, b.z(), 0);
-                const int gb = g.local_flat_index(i, j, b.z(), 0);
-                double s = 0.0;
-#pragma omp simd reduction(+ : s)
-                for (int k = 0; k < zlen; ++k) {
-                    s += fp[fb + k] * gp[gb + k];
-                }
-                res += s;
-            }
-        }
-    }
+    double res = dot_product_sum_local(f, g, range);
     Mpi::allreduce(res, Mpi::Op::Sum);
     return res;
 }
@@ -937,29 +977,7 @@ static inline double dot_product_sum(const Field3d& f, const Field3d& g, const I
 // Collective sum_{owned ∩ range} |a + b|^2 without temporary field allocations.
 static inline double sum_squared_norm_sum(const Field3d& a, const Field3d& b_field, const IndexRange& range) {
     assert(!omp_in_parallel() && "sum_squared_norm_sum is an MPI collective");
-    const IndexRange sub = owned_subbox(a.sizes(), range);
-    const Vector3I b = sub.start;
-    const Vector3I e = sub.end;
-    double res = 0.0;
-    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
-        const int zlen = (e.z() - b.z()) * a.nd();
-        const double* __restrict__ ap = a.data().data();
-        const double* __restrict__ bp = b_field.data().data();
-#pragma omp parallel for collapse(2) reduction(+ : res) schedule(static)
-        for (int i = b.x(); i < e.x(); ++i) {
-            for (int j = b.y(); j < e.y(); ++j) {
-                const int a_off = a.local_flat_index(i, j, b.z(), 0);
-                const int b_off = b_field.local_flat_index(i, j, b.z(), 0);
-                double s = 0.0;
-#pragma omp simd reduction(+ : s)
-                for (int k = 0; k < zlen; ++k) {
-                    const double v = ap[a_off + k] + bp[b_off + k];
-                    s += v * v;
-                }
-                res += s;
-            }
-        }
-    }
+    double res = sum_squared_norm_sum_local(a, b_field, range);
     Mpi::allreduce(res, Mpi::Op::Sum);
     return res;
 }
@@ -967,42 +985,29 @@ static inline double sum_squared_norm_sum(const Field3d& a, const Field3d& b_fie
 // Collective sum_{owned ∩ range} (0.5*(e0 + e1) [+ e_ext]) · j without temporaries.
 static inline double midpoint_dot_product_sum(const Field3d& e0, const Field3d& e1, const Field3d& j_field,
                                               const IndexRange& range, const Field3d* e_ext = nullptr) {
-    assert(!omp_in_parallel() && "midpoint_dot_product_sum is an MPI collective");
-    const IndexRange sub = owned_subbox(e0.sizes(), range);
-    const Vector3I b = sub.start;
-    const Vector3I e = sub.end;
-    double res = 0.0;
-    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
-        const int zlen = (e.z() - b.z()) * e0.nd();
-        const double* __restrict__ p0 = e0.data().data();
-        const double* __restrict__ p1 = e1.data().data();
-        const double* __restrict__ pj = j_field.data().data();
-        const double* __restrict__ pex = e_ext ? e_ext->data().data() : nullptr;
-#pragma omp parallel for collapse(2) reduction(+ : res) schedule(static)
-        for (int i = b.x(); i < e.x(); ++i) {
-            for (int j = b.y(); j < e.y(); ++j) {
-                const int o0 = e0.local_flat_index(i, j, b.z(), 0);
-                const int o1 = e1.local_flat_index(i, j, b.z(), 0);
-                const int oj = j_field.local_flat_index(i, j, b.z(), 0);
-                double s = 0.0;
-                if (pex) {
-                    const int oex = e_ext->local_flat_index(i, j, b.z(), 0);
+    const double* __restrict__ p0 = e0.data().data();
+    const double* __restrict__ p1 = e1.data().data();
+    const double* __restrict__ pj = j_field.data().data();
+    const double* __restrict__ pex = e_ext ? e_ext->data().data() : nullptr;
+    return reduce_owned_lines(e0, range, true, [&](int i, int j, int bz, int zlen) {
+        const int o0 = e0.local_flat_index(i, j, bz, 0);
+        const int o1 = e1.local_flat_index(i, j, bz, 0);
+        const int oj = j_field.local_flat_index(i, j, bz, 0);
+        double s = 0.0;
+        if (pex) {
+            const int oex = e_ext->local_flat_index(i, j, bz, 0);
 #pragma omp simd reduction(+ : s)
-                    for (int k = 0; k < zlen; ++k) {
-                        s += (0.5 * (p0[o0 + k] + p1[o1 + k]) + pex[oex + k]) * pj[oj + k];
-                    }
-                } else {
+            for (int k = 0; k < zlen; ++k) {
+                s += (0.5 * (p0[o0 + k] + p1[o1 + k]) + pex[oex + k]) * pj[oj + k];
+            }
+        } else {
 #pragma omp simd reduction(+ : s)
-                    for (int k = 0; k < zlen; ++k) {
-                        s += 0.5 * (p0[o0 + k] + p1[o1 + k]) * pj[oj + k];
-                    }
-                }
-                res += s;
+            for (int k = 0; k < zlen; ++k) {
+                s += 0.5 * (p0[o0 + k] + p1[o1 + k]) * pj[oj + k];
             }
         }
-    }
-    Mpi::allreduce(res, Mpi::Op::Sum);
-    return res;
+        return s;
+    });
 }
 
 // Collective check whether any owned node inside `range` has a nonzero component.

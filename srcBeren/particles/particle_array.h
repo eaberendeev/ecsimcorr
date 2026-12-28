@@ -168,6 +168,58 @@ class ParticlesArray {
     int omp_granularity(const int nthr = omp_get_max_threads()) const {
         return std::min(512, std::max(static_cast<int>(cells_.local_size()) / std::max(1, nthr), 1));
     }
+
+    // Ergonomic helpers for diagnostics, validation, and non-hot physics loops.
+    // Iterate only over cells owned by this MPI rank; mutating helpers write
+    // modified Particle values back into SoA storage automatically.
+    template <typename Fn>
+    void for_each_cell(Fn&& fn) {
+        const int ncells = static_cast<int>(cells_.local_size());
+        for (int lc = 0; lc < ncells; ++lc) {
+            int i = 0;
+            int j = 0;
+            int k = 0;
+            cells_.global_coords(lc, i, j, k);
+            fn(Vector3I(i, j, k), cells_.data()[lc]);
+        }
+    }
+
+    template <typename Fn>
+    void for_each_cell(Fn&& fn) const {
+        const int ncells = static_cast<int>(cells_.local_size());
+        for (int lc = 0; lc < ncells; ++lc) {
+            int i = 0;
+            int j = 0;
+            int k = 0;
+            cells_.global_coords(lc, i, j, k);
+            fn(Vector3I(i, j, k), cells_.data()[lc]);
+        }
+    }
+
+    template <typename Fn>
+    void for_each_particle(Fn&& fn) const {
+        const int ncells = static_cast<int>(cells_.local_size());
+        for (int lc = 0; lc < ncells; ++lc) {
+            const ParticleBin& bin = cells_.data()[lc];
+            for (const Particle& p : bin) {
+                fn(p);
+            }
+        }
+    }
+
+    template <typename Fn>
+    void for_each_particle_mut(Fn&& fn) {
+        const int ncells = static_cast<int>(cells_.local_size());
+        for (int lc = 0; lc < ncells; ++lc) {
+            ParticleBin& bin = cells_.data()[lc];
+            const int n = static_cast<int>(bin.size());
+            for (int i = 0; i < n; ++i) {
+                Particle p = bin.get(i);
+                fn(p);
+                bin.set(i, p);
+            }
+        }
+    }
 };
 
 // Keyed by ParticlesArray::name() (species name from config)

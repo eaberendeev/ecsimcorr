@@ -2,6 +2,7 @@
 
 #include "fields/field_boundaries.h"
 #include "particles/particle_boundaries.h"
+#include "simulation/boundary_conditions/zero_mask.h"
 
 class OpenBoundaryConditionArray : public FieldBoundaryCondition, public ParticleBoundaryCondition {
    public:
@@ -42,28 +43,7 @@ class OpenBoundaryConditionArray : public FieldBoundaryCondition, public Particl
    private:
     struct Unavailable {};
 
-    struct FieldMaskCache {
-        Vector3I size{0, 0, 0};
-        Vector3I origin{0, 0, 0};
-        Vector3I alloc_size{0, 0, 0};
-        Vector3R cell_size{0.0, 0.0, 0.0};
-        bool has_cylinder = false;
-        double cyl_radius = 0.0;
-        std::vector<int> indices;
-    };
-
-    struct OperatorMaskCache {
-        Vector3I size{0, 0, 0};
-        Vector3R cell_size{0.0, 0.0, 0.0};
-        bool has_cylinder = false;
-        double cyl_radius = 0.0;
-        const int* storage_ptr = nullptr;
-        size_t storage_len = 0;
-        std::vector<char> outside;
-    };
-
-    FieldMaskCache field_cache_[3];   // 0: ELECTRIC/CURRENT, 1: MAGNETIC, 2: DENSITY
-    OperatorMaskCache op_cache_;
+    boundary_detail::ZeroMask zero_mask_;
 
    public:
     std::array<double, maxBc> gaps_;
@@ -106,17 +86,7 @@ class OpenBoundaryCondition : public FieldBoundaryCondition, public ParticleBoun
     double eps_;
 
    private:
-    struct FieldMaskCache {
-        Vector3I size{0, 0, 0};
-        Vector3I origin{0, 0, 0};
-        Vector3I alloc_size{0, 0, 0};
-        Vector3R cell_size{0.0, 0.0, 0.0};
-        bool has_cylinder = false;
-        double cyl_radius = 0.0;
-        std::vector<int> indices;
-    };
-
-    FieldMaskCache field_cache_[3];
+    boundary_detail::ZeroMask zero_mask_;
 };
 
 // Отражение электронов на Z-границе: если электрон внутри центрального круга

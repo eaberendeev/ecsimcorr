@@ -155,6 +155,20 @@ class Session {
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
+    // Terminate all MPI ranks on an unrecoverable rank-local error so peers
+    // waiting in a collective cannot hang until batch-job timeout.
+    void abort(int code) noexcept {
+        int flag = 0;
+        MPI_Initialized(&flag);
+        if (flag != 0) {
+            int nprocs = 1;
+            MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+            if (nprocs > 1) {
+                MPI_Abort(MPI_COMM_WORLD, code);
+            }
+        }
+    }
+
    private:
     bool owns_init_ = false;
 };
@@ -396,6 +410,9 @@ class Session {
 
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
+
+    void abort(int) noexcept {
+    }
 };
 
 inline bool initialized() noexcept {
@@ -654,6 +671,17 @@ class FieldHalo {
         double* ptr_ = nullptr;
         size_t cap_ = 0;
     };
+
+    template <int PackOpInt, int UnpackOpInt>
+    void exchange_internal_axis(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
+                                const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
+                                int send_lo_a0, int recv_lo_a0, int send_hi_a0, int recv_hi_a0, Tag tag_lo, Tag tag_hi);
+
+    template <int PackOpInt, int UnpackOpInt>
+    void exchange_periodic_ends(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
+                                const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
+                                int lo_send_a0, int lo_send_w, int lo_recv_a0, int lo_recv_w, int hi_send_a0,
+                                int hi_recv_a0, Tag tag_lo, Tag tag_hi);
 
     void copy_periodic_faces(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
                              const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords, Tag tag_lo,

@@ -78,6 +78,47 @@ class ArchitectureChecks(unittest.TestCase):
         self.write('3rd_party/vendor/CMakeLists.txt', 'include_directories(include)\n')
         self.assertEqual(check(self.root), [])
 
+    def test_make_step_forbids_low_level_plumbing_tokens(self):
+        self.write(
+            'simulation/ecsim/simulation_ecsim.cpp',
+            'void SimulationEcsim::make_step(int timestep) {\n'
+            '    // Mpi:: comment is ignored\n'
+            '    drift_particles_and_assemble_response();\n'
+            '    advance_magnetic_field();\n'
+            '}\n',
+        )
+        self.assertEqual(check(self.root), [])
+        self.write(
+            'simulation/ecsim/simulation_ecsim.cpp',
+            'void SimulationEcsim::make_step(int timestep) {\n'
+            '    Mpi::barrier();\n'
+            '    field_system.allocate_field(tmp, 3);\n'
+            '}\n',
+        )
+        errors = check(self.root)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any('Mpi::' in err for err in errors))
+        self.assertTrue(any('allocate_field' in err for err in errors))
+
+    def test_ecsim_schemes_forbid_direct_mpi_calls_anywhere(self):
+        self.write(
+            'simulation/ecsim_corr/simulation_ecsim_corr.cpp',
+            'void SimulationEcsimCorr::helper() {\n'
+            '    // Mpi::allreduce in a comment is allowed\n'
+            '    field_system.exchange_halo(fieldEn);\n'
+            '}\n',
+        )
+        self.assertEqual(check(self.root), [])
+        self.write(
+            'simulation/ecsim_corr/simulation_ecsim_corr.cpp',
+            'void SimulationEcsimCorr::helper() {\n'
+            '    Mpi::barrier();\n'
+            '}\n',
+        )
+        errors = check(self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(any('direct Mpi:: call is forbidden' in err for err in errors))
+
 
 if __name__ == '__main__':
     unittest.main()

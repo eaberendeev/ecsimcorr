@@ -22,6 +22,7 @@ int main(int argc, char** argv) {
             if (Mpi::is_root()) {
                 std::cerr << "Cannot open JSON file: system_config.json / particles_config.json" << std::endl;
             }
+            mpi_session.abort(1);
             return 1;
         }
 
@@ -36,9 +37,11 @@ int main(int argc, char** argv) {
         simulation->finalize();
     } catch (const std::exception& e) {
         std::cerr << "[rank " << Mpi::proc_rank() << "] Fatal error: " << e.what() << std::endl;
+        mpi_session.abort(1);
         return 1;
     } catch (...) {
         std::cerr << "[rank " << Mpi::proc_rank() << "] Fatal unknown exception" << std::endl;
+        mpi_session.abort(1);
         return 1;
     }
 

@@ -7,166 +7,33 @@
 #include <vector>
 
 #include "coupling/current.h"
+#include "coupling/field_bricks.h"
 #include "coupling/gather.h"
 #include "grid/cell_tiles.h"
 #include "particles/boris_pusher.h"
 #include "particles/particle_array.h"
 #include "particles/particle_boundaries.h"
+#include "runtime/mpi_comm.h"
 
 namespace ecsim_corr_detail {
-// L1-resident cell field bricks: loaded once per cell, eliminating thousands of
-// random 3D gathers from the 24 MB global Field3d arrays and allowing branchless
-// SIMD evaluation across all 8 octants of a cell.
-struct alignas(64) CellFieldBrickQuad {
-    alignas(64) double ex[3][4][4];
-    alignas(64) double ey[4][3][4];
-    alignas(64) double ez[4][4][3];
-    alignas(64) double bx[2][3][3];
-    alignas(64) double by[3][2][3];
-    alignas(64) double bz[3][3][2];
 
-    template <bool Interior>
-    void load_impl(const Field3d& fieldE, const Field3d& fieldB, const Vector3I& b, const Vector3I& e, int ix, int iy,
-                   int iz) noexcept {
-        const int x0 = ix - 1;
-        const int y0 = iy - 1;
-        const int z0 = iz - 1;
-        auto sample = [&](const Field3d& f, int gx, int gy, int gz, int comp) noexcept -> double {
-            if constexpr (!Interior) {
-                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
-                    return 0.0;
-                }
-            }
-            return f(gx, gy, gz, comp);
-        };
-        for (int a = 0; a < 3; ++a) {
-            for (int bb = 0; bb < 4; ++bb) {
-                for (int c = 0; c < 4; ++c) {
-                    ex[a][bb][c] = sample(fieldE, x0 + a, y0 + bb, z0 + c, 0);
-                }
-            }
-        }
-        for (int a = 0; a < 4; ++a) {
-            for (int bb = 0; bb < 3; ++bb) {
-                for (int c = 0; c < 4; ++c) {
-                    ey[a][bb][c] = sample(fieldE, x0 + a, y0 + bb, z0 + c, 1);
-                }
-            }
-        }
-        for (int a = 0; a < 4; ++a) {
-            for (int bb = 0; bb < 4; ++bb) {
-                for (int c = 0; c < 3; ++c) {
-                    ez[a][bb][c] = sample(fieldE, x0 + a, y0 + bb, z0 + c, 2);
-                }
-            }
-        }
-        for (int a = 0; a < 2; ++a) {
-            for (int bb = 0; bb < 3; ++bb) {
-                for (int c = 0; c < 3; ++c) {
-                    bx[a][bb][c] = sample(fieldB, ix + a, y0 + bb, z0 + c, 0);
-                }
-            }
-        }
-        for (int a = 0; a < 3; ++a) {
-            for (int bb = 0; bb < 2; ++bb) {
-                for (int c = 0; c < 3; ++c) {
-                    by[a][bb][c] = sample(fieldB, x0 + a, iy + bb, z0 + c, 1);
-                }
-            }
-        }
-        for (int a = 0; a < 3; ++a) {
-            for (int bb = 0; bb < 3; ++bb) {
-                for (int c = 0; c < 2; ++c) {
-                    bz[a][bb][c] = sample(fieldB, x0 + a, y0 + bb, iz + c, 2);
-                }
-            }
-        }
-    }
-
-    void load(const Field3d& fieldE, const Field3d& fieldB, int ix, int iy, int iz) noexcept {
-        const Vector3I b = fieldE.storage_begin();
-        const Vector3I e = fieldE.storage_end();
-        const int x0 = ix - 1;
-        const int y0 = iy - 1;
-        const int z0 = iz - 1;
-        if (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 4 <= e.x() && y0 + 4 <= e.y() && z0 + 4 <= e.z())
-            [[likely]] {
-            load_impl<true>(fieldE, fieldB, b, e, ix, iy, iz);
-        } else {
-            load_impl<false>(fieldE, fieldB, b, e, ix, iy, iz);
-        }
-    }
-
-    // Octant-reduced quadratic-electric + linear-magnetic gather from the L1 brick:
-    // skips exact-zero weight entries (2x3x3 per E component, 2x2x2 per B component;
-    // 93 FMAs instead of 234 FMAs, identical to full-stencil gather).
-    inline void gather(double fx, double fy, double fz, const double qx[4], const double qy[4], const double qz[4],
-                       Vector3R& E_out, Vector3R& B_out) const noexcept {
-        const int ox = fx >= 0.5 ? 1 : 0;
-        const int oy = fy >= 0.5 ? 1 : 0;
-        const int oz = fz >= 0.5 ? 1 : 0;
-
-        const double lx1 = fx + 0.5 - ox;
-        const double lx0 = 1.0 - lx1;
-        const double ly1 = fy + 0.5 - oy;
-        const double ly0 = 1.0 - ly1;
-        const double lz1 = fz + 0.5 - oz;
-        const double lz0 = 1.0 - lz1;
-        const double nx1 = fx;
-        const double nx0 = 1.0 - fx;
-        const double ny1 = fy;
-        const double ny0 = 1.0 - fy;
-        const double nz1 = fz;
-        const double nz0 = 1.0 - fz;
-
-        const double qx0 = qx[ox];
-        const double qx1 = qx[ox + 1];
-        const double qx2 = qx[ox + 2];
-        const double qy0 = qy[oy];
-        const double qy1 = qy[oy + 1];
-        const double qy2 = qy[oy + 2];
-        const double qz0 = qz[oz];
-        const double qz1 = qz[oz + 1];
-        const double qz2 = qz[oz + 2];
-
-        auto dot3z = [&](const double* row) noexcept -> double { return qz0 * row[0] + qz1 * row[1] + qz2 * row[2]; };
-
-        const double ex0 =
-            qy0 * dot3z(&ex[ox][oy][oz]) + qy1 * dot3z(&ex[ox][oy + 1][oz]) + qy2 * dot3z(&ex[ox][oy + 2][oz]);
-        const double ex1 = qy0 * dot3z(&ex[ox + 1][oy][oz]) + qy1 * dot3z(&ex[ox + 1][oy + 1][oz]) +
-                           qy2 * dot3z(&ex[ox + 1][oy + 2][oz]);
-        const double Ex = lx0 * ex0 + lx1 * ex1;
-
-        const double ey0 = ly0 * dot3z(&ey[ox][oy][oz]) + ly1 * dot3z(&ey[ox][oy + 1][oz]);
-        const double ey1 = ly0 * dot3z(&ey[ox + 1][oy][oz]) + ly1 * dot3z(&ey[ox + 1][oy + 1][oz]);
-        const double ey2 = ly0 * dot3z(&ey[ox + 2][oy][oz]) + ly1 * dot3z(&ey[ox + 2][oy + 1][oz]);
-        const double Ey = qx0 * ey0 + qx1 * ey1 + qx2 * ey2;
-
-        auto dot2z = [&](const double* row) noexcept -> double { return lz0 * row[0] + lz1 * row[1]; };
-        const double ez0 =
-            qy0 * dot2z(&ez[ox][oy][oz]) + qy1 * dot2z(&ez[ox][oy + 1][oz]) + qy2 * dot2z(&ez[ox][oy + 2][oz]);
-        const double ez1 = qy0 * dot2z(&ez[ox + 1][oy][oz]) + qy1 * dot2z(&ez[ox + 1][oy + 1][oz]) +
-                           qy2 * dot2z(&ez[ox + 1][oy + 2][oz]);
-        const double ez2 = qy0 * dot2z(&ez[ox + 2][oy][oz]) + qy1 * dot2z(&ez[ox + 2][oy + 1][oz]) +
-                           qy2 * dot2z(&ez[ox + 2][oy + 2][oz]);
-        const double Ez = qx0 * ez0 + qx1 * ez1 + qx2 * ez2;
-        E_out = Vector3R(Ex, Ey, Ez);
-
-        const double bx0 = ly0 * dot2z(&bx[0][oy][oz]) + ly1 * dot2z(&bx[0][oy + 1][oz]);
-        const double bx1 = ly0 * dot2z(&bx[1][oy][oz]) + ly1 * dot2z(&bx[1][oy + 1][oz]);
-        const double Bx = nx0 * bx0 + nx1 * bx1;
-
-        const double by0 = ny0 * dot2z(&by[ox][0][oz]) + ny1 * dot2z(&by[ox][1][oz]);
-        const double by1 = ny0 * dot2z(&by[ox + 1][0][oz]) + ny1 * dot2z(&by[ox + 1][1][oz]);
-        const double By = lx0 * by0 + lx1 * by1;
-
-        auto dot2nz = [&](const double* row) noexcept -> double { return nz0 * row[0] + nz1 * row[1]; };
-        const double bz0 = ly0 * dot2nz(&bz[ox][oy][0]) + ly1 * dot2nz(&bz[ox][oy + 1][0]);
-        const double bz1 = ly0 * dot2nz(&bz[ox + 1][oy][0]) + ly1 * dot2nz(&bz[ox + 1][oy + 1][0]);
-        const double Bz = lx0 * bz0 + lx1 * bz1;
-        B_out = Vector3R(Bx, By, Bz);
-    }
+// Single-particle ECSIM-Corr second half-step:
+//   v^{n+1} = Boris(v^n, E', B^n, dt)
+//   x^{n+1} = x^{n+1/2} + (dt/2) v^{n+1}
+//   work_dot = (v^n + v^{n+1}) . E'   (caller scales by 0.5 * q * mpw)
+struct CorrPushResult {
+    Particle after;
+    double velocity_sq = 0.0;
+    double work_dot = 0.0;
 };
+
+inline CorrPushResult push_corr_particle(const Vector3R& pos_half, const Vector3R& v_old, const Vector3R& E_p,
+                                         const Vector3R& B_p, double alpha, double half_dt) noexcept {
+    const Vector3R v_new = borisPusher::updated_velocity(v_old, alpha, E_p, B_p);
+    const Vector3R pos_new = pos_half + v_new * half_dt;
+    return {Particle(pos_new, v_new), v_new.dot(v_new), (v_old + v_new).dot(E_p)};
+}
+
 }   // namespace ecsim_corr_detail
 
 // fieldJ receives the current of the second half-path x^{n+1/2} -> x^{n+1}
@@ -188,6 +55,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
     double energy = 0.0;
     const double mass = sp.mass();
     const double qm = sp.charge() / mass;
+    const double alpha = dt * qm;
     const double charge = sp.charge();
     const double mpw = sp.mpw();
     const double energy_factor = 0.5 * mpw * mass;
@@ -213,7 +81,9 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
         if (npart == 0) {
             continue;
         }
-        int ix, iy, iz;
+        int ix = 0;
+        int iy = 0;
+        int iz = 0;
         cells.global_coords(lc, ix, iy, iz);
         const int cell_id = domain.sind(ix, iy, iz);
         const Vector3I point_origin(ix - GHOST_CELLS, iy - GHOST_CELLS, iz - GHOST_CELLS);
@@ -231,7 +101,7 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
         const double pz0_d = static_cast<double>(point_origin.z());
 
         if constexpr (shapeFn == Shape2) {
-            ecsim_corr_detail::CellFieldBrickQuad brick;
+            coupling::CellFieldBrickQuad brick;
             brick.load(fieldE, fieldB, ix, iy, iz);
 
             const double* __restrict__ rx = bin.x();
@@ -245,13 +115,11 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
             double cell_v2 = 0.0;
 
             for (int idx = 0; idx < npart; ++idx) {
-                const double sx_w = rx[idx];
-                const double sy_w = ry[idx];
-                const double sz_w = rz[idx];
+                const Vector3R start(rx[idx], ry[idx], rz[idx]);
                 const Vector3R old_v(rvx[idx], rvy[idx], rvz[idx]);
 
                 double u0x, u0y, u0z;
-                coords.to_cell(sx_w, sy_w, sz_w, u0x, u0y, u0z);
+                coords.to_cell(start.x(), start.y(), start.z(), u0x, u0y, u0z);
                 const double fx = u0x - px0_d;
                 const double fy = u0y - py0_d;
                 const double fz = u0z - pz0_d;
@@ -264,14 +132,14 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
                 Vector3R E_p, B_p;
                 brick.gather(fx, fy, fz, wx0, wy0, wz0, E_p, B_p);
 
-                Particle trial(sx_w, sy_w, sz_w, old_v.x(), old_v.y(), old_v.z());
-                borisPusher::update_vEB(trial, qm, E_p, B_p, dt);
-                trial.move(half_dt);
+                const ecsim_corr_detail::CorrPushResult pushed =
+                    ecsim_corr_detail::push_corr_particle(start, old_v, E_p, B_p, alpha, half_dt);
+                const Particle& trial = pushed.after;
 
                 if constexpr (commit) {
                     bin.set(idx, trial);
-                    cell_v2 += trial.velocity.dot(trial.velocity);
-                    cell_power += (old_v + trial.velocity).dot(E_p);
+                    cell_v2 += pushed.velocity_sq;
+                    cell_power += pushed.work_dot;
                 }
 
                 double u1x, u1y, u1z;
@@ -296,20 +164,8 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
                         start_shape.weights[4 + a] = wy0[a];
                         start_shape.weights[8 + a] = wz0[a];
                     }
-                    visit_current_path<shapeFn>(
-                        start_shape, Vector3R(sx_w, sy_w, sz_w), trial, domain, policy,
-                        [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
-                            if (cell_local) {
-                                decompose_esirkepov_4(a, b, qx, qy, qz, cellBuf);
-                            } else {
-                                CurrentBuffer<SMAX> scratch;
-                                scratch.zero();
-                                decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                                flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid,
-                                                     policy.periodic);
-                            }
-                        },
-                        cell_id, idx);
+                    deposit_current_path_into_cell<shapeFn>(start_shape, start, trial, domain, policy, qx, qy, qz,
+                                                            cellBuf, fieldJ, cell_id, idx);
                 }
             }
 
@@ -319,41 +175,25 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
             }
         } else {
             for (int idx = 0; idx < npart; ++idx) {
-                Particle trial = bin.get(idx);
-                const Vector3R start = trial.coord;
-                const Vector3R old_v = trial.velocity;
-                const Vector3R coord = domain.to_cell_coordinates(start);
+                const Particle before = bin.get(idx);
+                const Vector3R coord = domain.to_cell_coordinates(before.coord);
                 const Stencil3D<SMAX> start_shape = make_stencil_at<shapeFn, SMAX>(coord, cell_origin);
                 const Stencil3D<2> no = make_linear_stencil_at(coord, point_origin);
                 const Vector3I shifted_origin = linear_half_shifted_origin(coord, point_origin);
                 const Stencil3D<2> sh = make_linear_stencil_at(coord, shifted_origin, Vector3R::Constant(0.5));
                 const Vector3R E_p = interpolateE(fieldE, no, sh);
                 const Vector3R B_p = interpolateB(fieldB, no, sh);
-                borisPusher::update_vEB(trial, qm, E_p, B_p, dt);
-                trial.move(half_dt);
+
+                const ecsim_corr_detail::CorrPushResult pushed =
+                    ecsim_corr_detail::push_corr_particle(before.coord, before.velocity, E_p, B_p, alpha, half_dt);
                 if constexpr (commit) {
-                    bin.set(idx, trial);
+                    bin.set(idx, pushed.after);
+                    energy += energy_factor * pushed.velocity_sq;
+                    predictor_power += power_factor * pushed.work_dot;
                 }
 
-                visit_current_path<shapeFn>(
-                    start_shape, start, trial, domain, policy,
-                    [&](const Stencil3D<SMAX>& a, const Stencil3D<SMAX>& b, bool cell_local) {
-                        if (cell_local) {
-                            decompose_esirkepov_4(a, b, qx, qy, qz, cellBuf);
-                        } else {
-                            CurrentBuffer<SMAX> scratch;
-                            scratch.zero();
-                            decompose_esirkepov_current(a, b, qx, qy, qz, scratch);
-                            flush_current_buffer(fieldJ, scratch, to_storage_index(a.origin), domain.grid,
-                                                 policy.periodic);
-                        }
-                    },
-                    cell_id, idx);
-
-                if constexpr (commit) {
-                    energy += get_energy_particle(trial.velocity, mass, mpw);
-                    predictor_power += mpw * charge * 0.5 * (old_v + trial.velocity).dot(E_p);
-                }
+                deposit_current_path_into_cell<shapeFn>(start_shape, before.coord, pushed.after, domain, policy, qx, qy,
+                                                        qz, cellBuf, fieldJ, cell_id, idx);
             }
         }
 
@@ -372,8 +212,16 @@ inline void fused_push_and_deposit(ParticlesArray& sp, const Field3d& fieldE, co
         return;
     }
 
+    double local_power = 0.0;
+    double local_kinetic = 0.0;
     update_v_move_and_calc_current_impl<true, ShapeKernel<ST>::weight, ShapeKernel<ST>::deposit_half_width>(
-        sp, fieldE, fieldB, dt, fieldJ, predictor_power, policy, kinetic);
+        sp, fieldE, fieldB, dt, fieldJ, local_power, policy, kinetic ? &local_kinetic : nullptr);
+    double totals[2] = {local_power, local_kinetic};
+    Mpi::allreduce(totals, 2, Mpi::Op::Sum);
+    predictor_power += totals[0];
+    if (kinetic) {
+        *kinetic = totals[1];
+    }
 }
 
 // The current of fused_push_and_deposit without moving the particles or
@@ -408,12 +256,13 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     require_gather_grid(fieldE, domain.grid);
     require_gather_grid(fieldB, domain.grid);
     const CellArray<ParticleBin>& particlesData = sp.cells();
+    const Vector3I local_begin = particlesData.local_begin();
+    const Vector3I local_end = local_begin + particlesData.local_extent();
     const CellTiles tiles(particlesData.sizes(), domain.num_cells(), 3, omp_get_max_threads());
+    const auto active_colors = tiles.active_colors_in(
+        local_begin, local_end, [&](int x, int y, int z) { return !particlesData(x, y, z).empty(); });
 
     auto deposit_cell = [&](const Vector3I& cell) {
-        if (!particlesData.contains(cell.x(), cell.y(), cell.z())) {
-            return;
-        }
         const ParticleBin& particles = particlesData(cell.x(), cell.y(), cell.z());
         if (particles.empty()) {
             return;
@@ -438,10 +287,13 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     };
 
 #pragma omp parallel
-    for (const std::vector<Vector3I>& tiles_of_color : tiles.colors()) {
+    for (const std::vector<Vector3I>& tiles_of_color : active_colors) {
+        if (tiles_of_color.empty()) {
+            continue;
+        }
 #pragma omp for schedule(dynamic, 1)
         for (int t = 0; t < std::ssize(tiles_of_color); ++t) {
-            tiles.for_each_cell(tiles_of_color[t], deposit_cell);
+            tiles.for_each_cell_in(tiles_of_color[t], local_begin, local_end, deposit_cell);
         }
     }
 }
@@ -450,4 +302,5 @@ bool has_wall_births(const std::unordered_map<std::string, std::vector<EmittedPa
 
 void deposit_wall_birth_current(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries,
                                 const std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& species,
-                                const Domain& domain, double dt, Field3d& fieldJ);
+                                const Domain& domain, double dt, Field3d& fieldJ,
+                                const std::array<bool, 3>& periodic = {false, false, false});

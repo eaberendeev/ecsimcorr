@@ -6,6 +6,7 @@
 #include "fields/solverSLE.h"
 #include "particles/particle_path.h"
 #include "runtime/log_macros.h"
+#include "runtime/mpi_comm.h"
 #include "simulation_ecsim_corr.h"
 
 double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt, double predictor_power,
@@ -75,19 +76,25 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
 }
 
 bool has_wall_births(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries) {
+    int any = 0;
     for (const std::pair<const std::string, std::vector<EmittedParticle>>& entry : secondaries) {
         for (const EmittedParticle& born : entry.second) {
             if (born.birth_face != Face::UNAVAILABLE) {
-                return true;
+                any = 1;
+                break;
             }
         }
+        if (any != 0) {
+            break;
+        }
     }
-    return false;
+    Mpi::allreduce(any, Mpi::Op::Max);
+    return any != 0;
 }
 
 void deposit_wall_birth_current(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries,
                                 const std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& species,
-                                const Domain& domain, double dt, Field3d& fieldJ) {
+                                const Domain& domain, double dt, Field3d& fieldJ, const std::array<bool, 3>& periodic) {
     RECORD_TIMER;
     constexpr ShapeFunction shape = ShapeKernel<SHAPE_CH>::weight;
     constexpr int SMAX = 4;
@@ -111,7 +118,7 @@ void deposit_wall_birth_current(const std::unordered_map<std::string, std::vecto
                         CurrentBuffer<SMAX> buffer;
                         buffer.zero();
                         decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
-                        flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
+                        flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin), domain.grid, periodic);
                     });
             }
         }

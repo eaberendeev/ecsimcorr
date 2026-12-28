@@ -1,67 +1,13 @@
 #include "response_kernels.h"
 
+#include "coupling/field_bricks.h"
 #include "coupling/stencil.h"
+#include "magnetization.h"
 #include "runtime/profiler.h"
 
 namespace ecsim_response {
 namespace {
 constexpr int kBatchSize = 16;
-
-struct alignas(64) CellBrickB {
-    double bx[2][3][3];
-    double by[3][2][3];
-    double bz[3][3][2];
-
-    template <bool Interior>
-    void load_impl(const Field3d& fieldB, const Vector3I& b, const Vector3I& e, int ix, int iy, int iz) noexcept {
-        const int x0 = ix - 1;
-        const int y0 = iy - 1;
-        const int z0 = iz - 1;
-        auto sample = [&](int gx, int gy, int gz, int comp) noexcept -> double {
-            if constexpr (!Interior) {
-                if (gx < b.x() || gy < b.y() || gz < b.z() || gx >= e.x() || gy >= e.y() || gz >= e.z()) {
-                    return 0.0;
-                }
-            }
-            return fieldB(gx, gy, gz, comp);
-        };
-        for (int a = 0; a < 2; ++a) {
-            for (int bb = 0; bb < 3; ++bb) {
-                for (int c = 0; c < 3; ++c) {
-                    bx[a][bb][c] = sample(ix + a, y0 + bb, z0 + c, 0);
-                }
-            }
-        }
-        for (int a = 0; a < 3; ++a) {
-            for (int bb = 0; bb < 2; ++bb) {
-                for (int c = 0; c < 3; ++c) {
-                    by[a][bb][c] = sample(x0 + a, iy + bb, z0 + c, 1);
-                }
-            }
-        }
-        for (int a = 0; a < 3; ++a) {
-            for (int bb = 0; bb < 3; ++bb) {
-                for (int c = 0; c < 2; ++c) {
-                    bz[a][bb][c] = sample(x0 + a, y0 + bb, iz + c, 2);
-                }
-            }
-        }
-    }
-
-    void load(const Field3d& fieldB, int ix, int iy, int iz) noexcept {
-        const Vector3I b = fieldB.storage_begin();
-        const Vector3I e = fieldB.storage_end();
-        const int x0 = ix - 1;
-        const int y0 = iy - 1;
-        const int z0 = iz - 1;
-        if (x0 >= b.x() && y0 >= b.y() && z0 >= b.z() && x0 + 3 <= e.x() && y0 + 3 <= e.y() && z0 + 3 <= e.z())
-            [[likely]] {
-            load_impl<true>(fieldB, b, e, ix, iy, iz);
-        } else {
-            load_impl<false>(fieldB, b, e, ix, iy, iz);
-        }
-    }
-};
 
 struct alignas(64) OctantBatch {
     alignas(64) double fx[kBatchSize];
@@ -77,9 +23,9 @@ struct alignas(64) OctantBatch {
 };
 
 template <int N>
-void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kindY, int kindZ, const CellBrickB& brick,
-                        double charge, double mass, double mpw, double dt, Block& currentBlock,
-                        PredictedCurrent* current) noexcept {
+void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kindY, int kindZ,
+                        const coupling::MagneticBrick& brick, double charge, double mass, double mpw, double dt,
+                        Block& currentBlock, PredictedCurrent* current) noexcept {
     const int n = (N > 0) ? N : count;
 
     const int ox = 1 - kindX;
@@ -87,16 +33,7 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
     const int oz = 1 - kindZ;
 
     double bx8[8], by8[8], bz8[8];
-    for (int i = 0; i < 2; ++i) {
-        for (int j = 0; j < 2; ++j) {
-            for (int k = 0; k < 2; ++k) {
-                const int idx = (i * 2 + j) * 2 + k;
-                bx8[idx] = brick.bx[i][oy + j][oz + k];
-                by8[idx] = brick.by[ox + i][j][oz + k];
-                bz8[idx] = brick.bz[ox + i][oy + j][k];
-            }
-        }
-    }
+    brick.extract_octant(ox, oy, oz, bx8, by8, bz8);
 
     const double q_m = charge / mass;
     const double half_dt_qm = 0.5 * dt * q_m;
@@ -143,31 +80,22 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
         const double bz = half_dt_qm * bz_val;
         const double betaI = qw / (1.0 + bx * bx + by * by + bz * bz);
         const double betaL = l_scale * betaI;
+        const RotationNumerator rot = rotation_numerator(bx, by, bz);
 
-        const double m00 = 1.0 + bx * bx;
-        const double m01 = +bz + bx * by;
-        const double m02 = -by + bx * bz;
-        const double m10 = -bz + by * bx;
-        const double m11 = 1.0 + by * by;
-        const double m12 = +bx + by * bz;
-        const double m20 = +by + bz * bx;
-        const double m21 = -bx + bz * by;
-        const double m22 = 1.0 + bz * bz;
-
-        matB[0][l] = betaL * m00;
-        matB[1][l] = betaL * m01;
-        matB[2][l] = betaL * m02;
-        matB[3][l] = betaL * m10;
-        matB[4][l] = betaL * m11;
-        matB[5][l] = betaL * m12;
-        matB[6][l] = betaL * m20;
-        matB[7][l] = betaL * m21;
-        matB[8][l] = betaL * m22;
+        matB[0][l] = betaL * rot.m00;
+        matB[1][l] = betaL * rot.m01;
+        matB[2][l] = betaL * rot.m02;
+        matB[3][l] = betaL * rot.m10;
+        matB[4][l] = betaL * rot.m11;
+        matB[5][l] = betaL * rot.m12;
+        matB[6][l] = betaL * rot.m20;
+        matB[7][l] = betaL * rot.m21;
+        matB[8][l] = betaL * rot.m22;
 
         if (current) {
-            pred[0][l] = betaI * (m00 * vx[l] + m01 * vy[l] + m02 * vz[l]);
-            pred[1][l] = betaI * (m10 * vx[l] + m11 * vy[l] + m12 * vz[l]);
-            pred[2][l] = betaI * (m20 * vx[l] + m21 * vy[l] + m22 * vz[l]);
+            pred[0][l] = betaI * (rot.m00 * vx[l] + rot.m01 * vy[l] + rot.m02 * vz[l]);
+            pred[1][l] = betaI * (rot.m10 * vx[l] + rot.m11 * vy[l] + rot.m12 * vz[l]);
+            pred[2][l] = betaI * (rot.m20 * vx[l] + rot.m21 * vy[l] + rot.m22 * vz[l]);
         }
 
         const double yz0 = sy0 * sz0;
@@ -310,7 +238,7 @@ void accumulate_bin_response(const ParticleBin& bin, const Domain& domain, const
         return;
     }
 
-    CellBrickB brick;
+    coupling::MagneticBrick brick;
     brick.load(fieldB, storage_cell.x(), storage_cell.y(), storage_cell.z());
 
     const Vector3I cell_origin(storage_cell.x() - GHOST_CELLS, storage_cell.y() - GHOST_CELLS,

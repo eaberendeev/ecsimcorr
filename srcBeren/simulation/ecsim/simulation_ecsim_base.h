@@ -71,6 +71,14 @@ class SimulationEcsimBase : public Simulation {
     bool charge_continuity_requested(int timestep);
     virtual void prepare_diagnostic_currents() = 0;
     EnergyFields energy_fields() const;
+    // Returns fieldEp directly when no external E is active, or fieldEp + fieldE_external in scratch.
+    const Field3d& total_predicted_electric_field();
+    // Faraday advance B^{n+1} = B^n - (dt/2) curl(E^n + E^{n+1}) with magnetic BCs and halo sync.
+    void advance_magnetic_field();
+    // Flush wall-emitted secondaries, exchange cross-rank migrants, and reduce per-step stats.
+    void commit_step_secondaries();
+    // Clear, deposit instantaneous point current, reduce across halos, and apply nonperiodic BCs.
+    void deposit_species_point_current(ParticlesArray& sp);
     Field3d fieldE0;   // поле-шаблон Дирихле: на кольце er0 стоит предписанное значение, вне кольца нули
     // <E0,Jp_raw> before the current mask, in code energy/time units.
     // Overwritten during response assembly each step; dt times this value

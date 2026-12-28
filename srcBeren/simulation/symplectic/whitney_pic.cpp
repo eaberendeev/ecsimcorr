@@ -7,6 +7,7 @@
 
 #include "coupling/esirkepov.h"
 #include "coupling/gather.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "utils/memory.h"
 
@@ -41,9 +42,11 @@ struct PatchRange {
     Vector3I end;
 
     PatchRange(const Field3d& field, const Vector3I& storage_origin) {
+        const Vector3I b = field.storage_begin();
+        const Vector3I e = field.storage_end();
         for (int d = 0; d < 3; ++d) {
-            begin[d] = std::max(0, -storage_origin[d]);
-            end[d] = std::min(PATCH_SIZE, field.sizes()[d] - storage_origin[d]);
+            begin[d] = std::max(0, b[d] - storage_origin[d]);
+            end[d] = std::min(PATCH_SIZE, e[d] - storage_origin[d]);
         }
     }
 };
@@ -402,7 +405,6 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
 
     const Domain& domain = particles.get_domain();
-    const Vector3I size = domain.size();
     const double qm = particles.charge() / particles.mass();
     const double qw = particles.charge() * particles.mpw();
     const double impulse = E ? kick_dt * qm : 0;
@@ -411,76 +413,73 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
     int64_t count = 0;
     bool valid = true;
 
-#pragma omp parallel for collapse(3) schedule(dynamic, particles.omp_granularity()) reduction(+ : count) \
-    reduction(&& : valid)
-    for (int i = 0; i < size.x(); ++i) {
-        for (int j = 0; j < size.y(); ++j) {
-            for (int k = 0; k < size.z(); ++k) {
-                if (!particles.contains(i, j, k)) {
+    CellArray<ParticleBin>& cells = particles.cells();
+    const int local_cells = static_cast<int>(cells.local_size());
+
+#pragma omp parallel for schedule(dynamic, particles.omp_granularity()) reduction(+ : count) reduction(&& : valid)
+    for (int lc = 0; lc < local_cells; ++lc) {
+        ParticleBin& bucket = cells.data()[lc];
+        if (bucket.empty()) {
+            continue;
+        }
+        int i = 0;
+        int j = 0;
+        int k = 0;
+        cells.global_coords(lc, i, j, k);
+        count += std::ssize(bucket);
+
+        const Vector3I bucket_cell = to_node_index(Vector3I(i, j, k));
+        const Vector3I storage_origin(i - 1, j - 1, k - 1);
+        BucketFlow flow;
+        flow.origin = to_node_index(storage_origin);
+        flow.qm = qm;
+        flow.qw = qw;
+        load_patch(B, storage_origin, flow.magnetic, external_B);
+        if (E) {
+            load_patch(*E, storage_origin, flow.electric);
+        }
+        flow.current.zero();
+
+        if (reaches_wall(domain, boundaries, walls, bucket_cell)) {
+            SpeciesStepState& loss = losses[omp_get_thread_num()];
+            for (int n = static_cast<int>(bucket.size()) - 1; n >= 0 && valid; --n) {
+                Face absorbed = Face::UNAVAILABLE;
+                valid = advance_open_particle(flow, domain, walls, bucket, n, bucket_cell, impulse, flows, current,
+                                              absorbed);
+                if (absorbed == Face::UNAVAILABLE) {
                     continue;
                 }
-                ParticleBin& bucket = particles(i, j, k);
-                if (bucket.empty()) {
-                    continue;
+                loss.add_loss(absorbed, get_energy_particle(bucket.velocity(n), particles.mass(), particles.mpw()));
+                bucket.swap_and_pop(n);
+            }
+        } else {
+            int first = 0;
+            const int npart = static_cast<int>(bucket.size());
+            if (npart >= BATCH_THRESHOLD) {
+                for (; first + BATCH_WIDTH <= npart && valid; first += BATCH_WIDTH) {
+                    valid = advance_batch<BATCH_WIDTH>(flow, domain, bucket, first, bucket_cell, impulse, flows);
                 }
-                count += std::ssize(bucket);
+            }
+            for (; first < npart && valid; ++first) {
+                valid = advance_batch<1>(flow, domain, bucket, first, bucket_cell, impulse, flows);
+            }
+        }
+        flush_patch(flow.current, storage_origin, current);
 
-                const Vector3I bucket_cell = to_node_index(Vector3I(i, j, k));
-                const Vector3I storage_origin(i - 1, j - 1, k - 1);
-                BucketFlow flow;
-                flow.origin = to_node_index(storage_origin);
-                flow.qm = qm;
-                flow.qw = qw;
-                load_patch(B, storage_origin, flow.magnetic, external_B);
-                if (E) {
-                    load_patch(*E, storage_origin, flow.electric);
-                }
-                flow.current.zero();
-
-                if (reaches_wall(domain, boundaries, walls, bucket_cell)) {
-                    SpeciesStepState& loss = losses[omp_get_thread_num()];
-                    for (int n = static_cast<int>(bucket.size()) - 1; n >= 0 && valid; --n) {
-                        Face absorbed = Face::UNAVAILABLE;
-                        valid = advance_open_particle(flow, domain, walls, bucket, n, bucket_cell, impulse, flows,
-                                                      current, absorbed);
-                        if (absorbed == Face::UNAVAILABLE) {
-                            continue;
-                        }
-                        loss.add_loss(absorbed,
-                                      get_energy_particle(bucket.velocity(n), particles.mass(), particles.mpw()));
-                        bucket.swap_and_pop(n);
-                    }
-                } else {
-                    int first = 0;
-                    const int npart = static_cast<int>(bucket.size());
-                    if (npart >= BATCH_THRESHOLD) {
-                        for (; first + BATCH_WIDTH <= npart && valid; first += BATCH_WIDTH) {
-                            valid =
-                                advance_batch<BATCH_WIDTH>(flow, domain, bucket, first, bucket_cell, impulse, flows);
-                        }
-                    }
-                    for (; first < npart && valid; ++first) {
-                        valid = advance_batch<1>(flow, domain, bucket, first, bucket_cell, impulse, flows);
-                    }
-                }
-                flush_patch(flow.current, storage_origin, current);
-
-                // Particles that left the bucket cell, possibly through a periodic seam.
-                const int cell = domain.sind(i, j, k);
-                std::vector<Particle>& outbox = moved_particles[omp_get_thread_num()];
-                for (int n = static_cast<int>(bucket.size()) - 1; n >= 0; --n) {
-                    Vector3R c = bucket.coord(n);
-                    if (!domain.contains(c)) {
-                        c = boundaries.wrap_periodic(c, domain);
-                        bucket.set_coord(n, c);
-                    }
-                    const Vector3I target = domain.storage_cell_index(c);
-                    const int target_cell = domain.sind(target.x(), target.y(), target.z());
-                    if (target_cell != cell) {
-                        outbox.push_back(bucket.get(n));
-                        bucket.swap_and_pop(n);
-                    }
-                }
+        // Particles that left the bucket cell, possibly through a periodic seam.
+        const int cell = domain.sind(i, j, k);
+        std::vector<Particle>& outbox = moved_particles[omp_get_thread_num()];
+        for (int n = static_cast<int>(bucket.size()) - 1; n >= 0; --n) {
+            Vector3R c = bucket.coord(n);
+            if (!domain.contains(c)) {
+                c = boundaries.wrap_periodic(c, domain);
+                bucket.set_coord(n, c);
+            }
+            const Vector3I target = domain.storage_cell_index(c);
+            const int target_cell = domain.sind(target.x(), target.y(), target.z());
+            if (target_cell != cell) {
+                outbox.push_back(bucket.get(n));
+                bucket.swap_and_pop(n);
             }
         }
     }
@@ -491,7 +490,9 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
     }
     timer.flat.m = sizeof(Particle) * count;
 
-    return valid;
+    int all_ok = valid ? 1 : 0;
+    Mpi::allreduce(all_ok, Mpi::Op::Min);
+    return all_ok != 0;
 }
 
 double max_magnetic_divergence(const Domain& domain, const Field3d& B, const FieldBoundaryConditions* boundaries) {
@@ -508,32 +509,39 @@ double max_magnetic_divergence(const Domain& domain, const Field3d& B, const Fie
     }
     const bool masked = !periodic[0] || !periodic[1] || !periodic[2];
 
+    const IndexRange sub = owned_subbox(size, {Vector3I(0, 0, 0), size - Vector3I::Constant(1)});
+    const Vector3I b = sub.start;
+    const Vector3I e = sub.end;
+
     // B_d(i) lies on the lower d-face of cell i; the last stored plane has no upper neighbor.
+    if (b.x() < e.x() && b.y() < e.y() && b.z() < e.z()) {
 #pragma omp parallel for collapse(3) reduction(max : result)
-    for (int i = 0; i < size.x() - 1; ++i) {
-        for (int j = 0; j < size.y() - 1; ++j) {
-            for (int k = 0; k < size.z() - 1; ++k) {
-                if (masked) {
-                    bool interior = true;
-                    const Vector3I cell(i, j, k);
-                    for (int d = 0; d < 3; ++d) {
-                        Vector3I upper = cell;
-                        ++upper[d];
-                        interior &= domain.is_inside_node_periodic(i, j, k, FieldType::MAGNETIC, d, periodic) &&
-                                    domain.is_inside_node_periodic(upper.x(), upper.y(), upper.z(), FieldType::MAGNETIC,
-                                                                   d, periodic);
+        for (int i = b.x(); i < e.x(); ++i) {
+            for (int j = b.y(); j < e.y(); ++j) {
+                for (int k = b.z(); k < e.z(); ++k) {
+                    if (masked) {
+                        bool interior = true;
+                        const Vector3I cell(i, j, k);
+                        for (int d = 0; d < 3; ++d) {
+                            Vector3I upper = cell;
+                            ++upper[d];
+                            interior &= domain.is_inside_node_periodic(i, j, k, FieldType::MAGNETIC, d, periodic) &&
+                                        domain.is_inside_node_periodic(upper.x(), upper.y(), upper.z(),
+                                                                       FieldType::MAGNETIC, d, periodic);
+                        }
+                        if (!interior) {
+                            continue;
+                        }
                     }
-                    if (!interior) {
-                        continue;
-                    }
+                    const double divergence = (B(i + 1, j, k, 0) - B(i, j, k, 0)) / h.x() +
+                                              (B(i, j + 1, k, 1) - B(i, j, k, 1)) / h.y() +
+                                              (B(i, j, k + 1, 2) - B(i, j, k, 2)) / h.z();
+                    result = std::max(result, std::abs(divergence));
                 }
-                const double divergence = (B(i + 1, j, k, 0) - B(i, j, k, 0)) / h.x() +
-                                          (B(i, j + 1, k, 1) - B(i, j, k, 1)) / h.y() +
-                                          (B(i, j, k + 1, 2) - B(i, j, k, 2)) / h.z();
-                result = std::max(result, std::abs(divergence));
             }
         }
     }
+    Mpi::allreduce(result, Mpi::Op::Max);
     return result;
 }
 }   // namespace symplectic
