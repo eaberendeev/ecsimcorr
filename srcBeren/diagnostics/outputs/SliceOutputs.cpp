@@ -53,9 +53,6 @@ void Fields2DOutput::write_averages(int sequence) const {
 
 void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) {
     RECORD_TIMER;
-    if (!Mpi::is_root()) {
-        return;
-    }
     const std::string base = ".//Fields//Diag2D//";
 
     const bool write_now = interval_ > 0 && timestep % interval_ == 0;
@@ -68,15 +65,19 @@ void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
         instantaneous.count = 1;
     }
     for (const auto& selected : fields_) {
+        const auto planes = sample_slices(average_.planes(), *selected.field, selected.extra);
+        if (!Mpi::is_root()) {
+            continue;
+        }
         if (average_steps_ > 0) {
-            average_.add(selected.basename, *selected.field, selected.extra);
+            average_.add(selected.basename, planes);
         }
         if (write_now) {
-            instantaneous.add(selected.basename, *selected.field, selected.extra);
+            instantaneous.add(selected.basename, planes);
             instantaneous.write(selected.basename, base + selected.basename, timestep / interval_, false);
         }
     }
-    if (average_steps_ > 0) {
+    if (Mpi::is_root() && average_steps_ > 0) {
         ++average_.count;
     }
 
@@ -141,9 +142,6 @@ void Species2DOutput::write_averages(int sequence) const {
 
 void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
     RECORD_TIMER;
-    if (!Mpi::is_root()) {
-        return;
-    }
     const bool write_now = interval_ > 0 && timestep % interval_ == 0;
     if (!write_now && average_steps_ == 0) {
         return;
@@ -153,7 +151,10 @@ void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticM
         instantaneous.set_planes(average_.planes());
         instantaneous.count = 1;
     }
-    const auto sample = [&](const auto& field, const std::string& basename) {
+    const auto sample = [&](const FieldSlices& field, const std::string& basename) {
+        if (!Mpi::is_root()) {
+            return;
+        }
         if (average_steps_ > 0) {
             average_.add(basename, field);
         }
@@ -174,10 +175,10 @@ void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticM
         } else if (quantity_ == SpeciesGridQuantity::Density) {
             sample(measured.density_slices(name), base + "Density");
         } else {
-            sample(require_species(name).currentOnGrid, base + "Current");
+            sample(sample_slices(average_.planes(), require_species(name).currentOnGrid), base + "Current");
         }
     }
-    if (average_steps_ > 0 && ++average_.count >= average_steps_) {
+    if (Mpi::is_root() && average_steps_ > 0 && ++average_.count >= average_steps_) {
         write_averages(static_cast<int>(average_.sequence()));
         average_.reset();
     }

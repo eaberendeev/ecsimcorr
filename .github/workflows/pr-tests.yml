@@ -47,8 +47,8 @@ jobs:
           OMPI_MCA_rmaps_base_oversubscribe: "1"
           OMPI_MCA_btl_vader_single_copy_mechanism: "none"
         run: |
-          cmake --build build-mpi --parallel 2 --target beren3d
-          ctest --test-dir build-mpi --output-on-failure -V -R "^mpi_consistency$"
+          cmake --build build-mpi --parallel 2 --target beren3d mpi_halo
+          ctest --test-dir build-mpi --output-on-failure -V -R "^(mpi_consistency|mpi_halo)$"
 
   debug-tests:
     name: Debug (O2) tests with and without timers
@@ -75,8 +75,8 @@ jobs:
         run: |
           cmake -S srcBeren -B build-debug-timers-mpi -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-O2" \
             -DBUILD_TESTS=ON -DUSE_TIMERS=ON -DUSE_MPI=ON
-          cmake --build build-debug-timers-mpi --parallel 2 --target beren3d
-          ctest --test-dir build-debug-timers-mpi --output-on-failure -V -R "^mpi_consistency$"
+          cmake --build build-debug-timers-mpi --parallel 2 --target beren3d mpi_halo
+          ctest --test-dir build-debug-timers-mpi --output-on-failure -V -R "^(mpi_consistency|mpi_halo)$"
 
   cpu-benchmarks:
     name: CPU performance comparison

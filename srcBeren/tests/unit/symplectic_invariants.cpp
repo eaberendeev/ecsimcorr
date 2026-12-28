@@ -14,6 +14,7 @@
 #include "simulation/symplectic/whitney_pic.h"
 #include "symplectic_reference.h"
 #include "test_support.h"
+#include "utils/sparse.h"
 
 namespace {
 constexpr int g = GHOST_CELLS;
@@ -84,7 +85,7 @@ double max_abs(const Field3d& field) {
 
 Field3d divergence(const SimulationSymplectic& sim, const Field3d& edges) {
     Field3d result(sim.domain.size(), 1);
-    spmv(sim.maxwell.divE, edges, result);
+    spmv(assemble_maxwell_stencils(sim.domain, sim.bc_handler).divE, edges, result);
     return result;
 }
 
@@ -564,7 +565,7 @@ void exact_subflows() {
 
     // Discrete curl and Whitney reconstruction commute inside a cell.
     fill_unique_nodes(domain, state.e, 1, 0.73);
-    const Field3d curl = sim.maxwell.curlE * state.e;
+    const Field3d curl = assemble_maxwell_stencils(sim.domain, sim.bc_handler).curlE * state.e;
     const Vector3R x = state.p.coord;
     Vector3R finite_curl(0, 0, 0);
     for (int d = 0; d < 3; ++d) {
@@ -611,7 +612,7 @@ void fused_steps(double dt) {
         const Domain& domain = sim->domain;
         // The kick of one step stays well below a cell per step.
         fill_unique_nodes(domain, sim->electric, 0.08 / dt, 0.71);
-        sim->magnetic = -1.0 * (sim->maxwell.curlE * sim->electric);
+        sim->magnetic = -1.0 * (assemble_maxwell_stencils(sim->domain, sim->bc_handler).curlE * sim->electric);
         for (int64_t i = 0; i < sim->magnetic.size(); ++i) {
             sim->magnetic[i] += 0.3;
         }
@@ -705,7 +706,7 @@ double vacuum_error(double dt, int steps) {
     }
     symplectic_reference::fill_periodic_ghosts(sim->domain, sim->electric);
     const Field3d initial = sim->electric;
-    const Field3d curl = sim->maxwell.curlE * initial;
+    const Field3d curl = assemble_maxwell_stencils(sim->domain, sim->bc_handler).curlE * initial;
     for (int i = 1; i <= steps; ++i) {
         sim->make_step(i);
     }
@@ -729,7 +730,7 @@ void poisson_map(double dt) {
 
     State initial = model.save();
     fill_unique_nodes(domain, initial.e, 0.03, 0.71);
-    initial.b = -1.0 * (sim.maxwell.curlE * initial.e);
+    initial.b = -1.0 * (assemble_maxwell_stencils(sim.domain, sim.bc_handler).curlE * initial.e);
     for (int64_t i = 0; i < initial.b.size(); ++i) {
         initial.b[i] += 0.13;
     }
@@ -785,7 +786,7 @@ void poisson_map(double dt) {
             Eigen::VectorXd basis = Eigen::VectorXd::Zero(total);
             basis[r] = 1;
             State unit = unpack(basis);
-            unit.b = -1.0 * (sim.maxwell.curlE * unit.e);
+            unit.b = -1.0 * (assemble_maxwell_stencils(sim.domain, sim.bc_handler).curlE * unit.e);
             const Eigen::VectorXd column = pack(unit);
             for (int t = 0; t < nf; ++t) {
                 J(nf + t, r) = column[nf + t];

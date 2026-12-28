@@ -205,8 +205,20 @@ nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& partic
 }
 
 void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB) {
-    read_field_from_file(source / "Fields/FieldE.backup", fieldE);
-    read_field_from_file(source / "Fields/FieldB.backup", fieldB);
+    std::string error;
+    try {
+        read_field_from_file(source / "Fields/FieldE.backup", fieldE);
+        read_field_from_file(source / "Fields/FieldB.backup", fieldB);
+    } catch (const std::runtime_error& e) {
+        error = e.what();
+    }
+    // A corrupt value may be visible to only one reader. Stop all ranks
+    // before any of them enters the next particle exchange.
+    int failed = !error.empty();
+    Mpi::allreduce(failed, Mpi::Op::Max);
+    if (failed) {
+        throw std::runtime_error(error.empty() ? "Recovery field read failed on another rank" : error);
+    }
 }
 
 void read_particles_from_recovery(ParticlesArray& particles) {
@@ -214,49 +226,53 @@ void read_particles_from_recovery(ParticlesArray& particles) {
 
     const std::filesystem::path filename = source / "Particles" / (particles.name() + ".backup");
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
-    if (!file) {
-        throw std::runtime_error("Cannot open recovery particles: " + filename.string());
-    }
-
-    const int64_t size = file.tellg();
-    file.seekg(0);
-    const int64_t count = read_particle_count(file, size, filename, particles.name());
+    int64_t count = 0, payload = 0;
+    Mpi::root_io([&] {
+        if (!file) {
+            throw std::runtime_error("Cannot open recovery particles: " + filename.string());
+        }
+        const int64_t size = file.tellg();
+        file.seekg(0);
+        count = read_particle_count(file, size, filename, particles.name());
+        payload = file.tellg();
+    }, "Invalid recovery file: " + filename.string());
+    Mpi::bcast(count);
+    Mpi::bcast(payload);
 
     const Domain& domain = particles.get_domain();
-    constexpr int64_t batch_size = 4096;
-    std::vector<Particle> buffer(std::min<int64_t>(batch_size, count));
-
-    for (int64_t remaining = count; remaining > 0;) {
-        const int64_t batch = std::min(remaining, batch_size);
-        file.read(reinterpret_cast<char*>(buffer.data()), batch * sizeof(Particle));
-        if (!file) {
-            throw std::runtime_error("Truncated recovery particles: " + filename.string());
+    const int ranks = Mpi::num_procs(), rank = Mpi::proc_rank();
+    // Read consecutive pieces of the same window. Alltoallv delivers them in
+    // source-rank order, preserving file order within each cell after restart.
+    const int64_t window = std::min<int64_t>(65536LL * ranks, 1048576);
+    std::vector<Particle> batch;
+    int64_t bytes = 0;
+    for (int64_t first = 0; first < count; first += window) {
+        const int64_t length = std::min(window, count - first);
+        const int64_t begin = length * rank / ranks;
+        const int64_t end = length * (rank + 1) / ranks;
+        batch.resize(end - begin);
+        file.seekg(payload + (first + begin) * sizeof(Particle));
+        if (!batch.empty()) {
+            file.read(reinterpret_cast<char*>(batch.data()), batch.size() * sizeof(Particle));
         }
-        for (int64_t i = 0; i < batch; ++i) {
-            const Particle& particle = buffer[i];
+        bytes += batch.size() * sizeof(Particle);
+        int invalid = !file;
+        for (const Particle& p : batch) {
             for (int d = 0; d < 3; ++d) {
-                if (!std::isfinite(particle.coord[d]) || !std::isfinite(particle.velocity[d])) {
-                    throw std::runtime_error("Non-finite recovery particle: " + filename.string());
-                }
+                invalid |= !std::isfinite(p.coord[d]) || !std::isfinite(p.velocity[d]);
             }
-            if (!domain.contains(particle.coord)) {
-                throw std::runtime_error("Recovery particle outside the domain: " + filename.string());
-            }
-            // Each rank loads only particles belonging to its owned 3D box;
-            // non-owned particles are skipped (never queued in pending_).
-            const Vector3I cell_id = domain.storage_cell_index(particle.coord);
-            if (domain.grid.contains_cell_index(cell_id) && particles.contains(cell_id.x(), cell_id.y(), cell_id.z())) {
-                particles(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
+            if (invalid || !domain.contains(p.coord)) {
+                invalid = 1;
+                break;
             }
         }
-        remaining -= batch;
+        Mpi::allreduce(invalid, Mpi::Op::Max);
+        if (invalid) {
+            throw std::runtime_error("Invalid or truncated recovery particles: " + filename.string());
+        }
+        particles.restore_particles(batch);
     }
-
-    if (file.peek() != std::ifstream::traits_type::eof()) {
-        throw std::runtime_error("Trailing data in recovery particles: " + filename.string());
-    }
-
-    timer.flat.m = size;
+    timer.flat.m = bytes;
 }
 
 void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species& species, int timestep,

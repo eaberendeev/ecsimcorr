@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fields/field_boundaries.h"
+#include "fields/local_field_ops.h"
 #include "grid/domain.h"
 #include "utils/thread_partitioned_matrix.h"
 
@@ -14,18 +15,14 @@ struct MaxwellStencils {
     Operator divE;
 };
 
-MaxwellStencils assemble_maxwell_stencils(const Domain& domain, FieldBoundaryConditions& boundaries);
+MaxwellStencils assemble_maxwell_stencils(const Domain& domain, const FieldBoundaryConditions& boundaries);
 
-// Spatial Yee operators, independent of dt and particle response. Rebuild after
-// changing the grid or boundary geometry; reconstructed rather than checkpointed.
-struct MaxwellOperators {
-    void init(MaxwellStencils&& stencils);
-
-    ThreadPartitionedSparseMatrix<double> curlE;   // electric edges -> magnetic faces
-    ThreadPartitionedSparseMatrix<double> curlB;   // magnetic faces -> electric edges
-    ThreadPartitionedSparseMatrix<double> divE;    // electric/current grid -> charge nodes
-
-    // Faraday: B^{n+1} = B^n - dt/2 curl(E^n + E^{n+1}).
-    // The caller applies the magnetic boundary conditions to the result.
-    void advance_magnetic_field(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En, double dt) const;
+// Rows follow grid.local_storage_rows(), columns address the padded field.
+struct LocalCurls {
+    Operator curlE, curlB;
 };
+
+LocalCurls assemble_local_curls(const local_fields::LocalFieldGrid& grid, const FieldBoundaryConditions& boundaries);
+Operator assemble_curl_product(const local_fields::LocalFieldGrid& grid, const FieldBoundaryConditions& boundaries,
+                               const LocalCurls& curls);
+Field3d yee_divergence(const Field3d& field, const Domain& domain, const FieldBoundaryConditions& boundaries);

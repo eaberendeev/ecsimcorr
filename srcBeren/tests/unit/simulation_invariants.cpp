@@ -468,7 +468,7 @@ void wall_birth_current_carries_the_secondary_charge(bool from_wall) {
     const Field3d rho_after = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
 
     const ChargeContinuityResidual residual =
-        measure_charge_continuity(rho_before, rho_after, current, simulation->maxwell.divE, simulation->dt_);
+        measure_charge_continuity(rho_before, rho_after, current, assemble_maxwell_stencils(domain, simulation->bc_handler).divE, simulation->dt_);
     // The residual is a rate: (rho_after - rho_before) / dt + div J.
     const double born_rate = (rho_after - rho_before).data().cwiseAbs().maxCoeff() / simulation->dt_;
     check::require(born_rate > 0, "secondaries add charge on the grid");
@@ -521,7 +521,7 @@ std::pair<double, double> wall_birth_keeps_gauss_law_over_a_corr_step(bool from_
 
     const Field3d field_current = (1.0 / simulation->dt_) * (field_before - ecsim.fieldEn);
     const ChargeContinuityResidual residual =
-        measure_charge_continuity(rho_before, rho_after, field_current, simulation->maxwell.divE, simulation->dt_);
+        measure_charge_continuity(rho_before, rho_after, field_current, assemble_maxwell_stencils(domain, simulation->bc_handler).divE, simulation->dt_);
     const Field3d secondaries = measure_charge_density(simulation->species, domain, simulation->bc_handler, SHAPE_CH);
     const double born_rate = secondaries.data().cwiseAbs().maxCoeff() / simulation->dt_;
     if (from_wall) {

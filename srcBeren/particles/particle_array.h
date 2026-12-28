@@ -47,6 +47,7 @@ class ParticlesArray {
     void add_particle(const Particle& particle);
     void add_particles(const std::vector<Particle>& particles);
     void exchange_pending();
+    void restore_particles(const std::vector<Particle>& batch);
     void distribute_external_particles(std::vector<Particle>& particles);
     void reduce_step_state();
     // Scale all particle velocities in-place (SoA SIMD over velocity planes only).

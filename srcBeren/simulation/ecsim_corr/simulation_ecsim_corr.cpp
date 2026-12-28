@@ -52,7 +52,7 @@ void SimulationEcsimCorr::end_continuity_audit(const std::optional<Field3d>& cha
     field_system.gather_field(fieldJe, global_Je);
     const Field3d charge_after = measure_charge_density(species, domain, bc_handler, diagnostic_density_shape());
     // The secondaries are not in charge_after yet; their birth current is not in fieldJe.
-    continuity_ = measure_charge_continuity(*charge_before, charge_after, global_Je, maxwell.divE, dt_);
+    continuity_ = measure_charge_continuity(*charge_before, charge_after, yee_divergence(global_Je, domain, bc_handler), dt_);
 }
 
 // First half: x^n -> x^{n+1/2}; v^n is unchanged except at walls.
@@ -120,11 +120,13 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
         deposit_trial_point_current<SHAPE_CH>(*sp, electric, fieldBFull, dt_, current);
     }
     field_system.finalize_deposited_current(current, bc_handler);
-    Field3d curlB_tmp = field_system.make_zero_field();
-    Field3d storage_rhs = field_system.make_zero_field();
-    field_system.fused_predictor_rhs(fieldE, fieldB, current, dt_, curlB_tmp, storage_rhs);
-    const Field3d rhs_local = field_system.restrict_dirichlet_rhs(storage_rhs, bc_handler);
-    const Field3d im_ep = field_system.apply_IM_local(field_system.restrict_all(fieldEp));
+    // B is unchanged during refinement. Reuse the predictor curl and RHS buffer.
+    const double half_dt = 0.5 * dt_;
+    field_system.local_grid().for_each_component([&](int i) {
+        rhs_scratch_[i] = fieldE[i] + half_dt * (step_curlB_[i] - current[i]);
+    });
+    const Field3d rhs_local = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
+    const Field3d im_ep = field_system.apply_IM_local(fieldEp);
     return rhs_local - im_ep;
 }
 
@@ -152,10 +154,9 @@ void SimulationEcsimCorr::deposit_trial_current() {
 void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     RECORD_TIMER;
     Field3d endpoint_storage = field_system.make_zero_field();
-    field_system.fused_endpoint_rhs_into(fieldE, step_curlB_, fieldJe, dt_, endpoint_storage);
+    field_system.endpoint_rhs(fieldE, step_curlB_, fieldJe, dt_, endpoint_storage);
     const Field3d endpoint = field_system.restrict_dirichlet_rhs(endpoint_storage, bc_handler);
-    const Field3d diff_global = 0.5 * field_system.restrict_all(fieldE) - field_system.restrict_all(fieldEp);
-    const Field3d rhs = field_system.apply_IM_local(diff_global) + 0.5 * endpoint;
+    const Field3d rhs = field_system.apply_IM_local(0.5 * fieldE - fieldEp) + 0.5 * endpoint;
     const double rhs_norm = field_system.norm(rhs);
     if (rhs_norm == 0.0) {
         return;

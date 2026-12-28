@@ -13,7 +13,6 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <source_location>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -117,16 +116,6 @@ struct pair_hash {
         return static_cast<size_t>(p.first) << 32 | p.second;
     }
 };
-
-void raiseNumThreadException(int64_t obtainedNthr, int64_t desiredNthr, const std::source_location& location);
-
-inline void checkNumThreads(int64_t desiredNthr,
-                            const std::source_location& location = std::source_location::current()) {
-    const int64_t obtainedNthr = omp_get_num_threads();
-    if (obtainedNthr != desiredNthr) {
-        raiseNumThreadException(obtainedNthr, desiredNthr, location);
-    }
-}
 
 // returns start, end of block
 inline std::pair<int64_t, int64_t> arrayDivision(int64_t arraySize, int64_t blockIx, int64_t blockCount) {

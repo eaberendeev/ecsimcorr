@@ -94,13 +94,6 @@ class SimulationEcsimBase : public Simulation {
     void initialize_diagnostic_outputs();
     std::unique_ptr<Diagnostics> diagnostic_ptr_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
-    // Lazily allocated global field buffers used ONLY when global-field
-    // diagnostics/recovery are configured alongside local padded fields.
-    Field3d diag_fieldEn_;
-    Field3d diag_fieldBn_;
-    Field3d diag_fieldE_external_;
-    Field3d diag_fieldBInit_;
-    bool diag_uses_global_buffers_ = false;
 };
 
 #endif

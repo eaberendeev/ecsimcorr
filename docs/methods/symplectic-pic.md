@@ -17,7 +17,7 @@ The Yee locations are exactly `Domain::get_node_position`: charge at nodes,
 `E_d` on edges shifted by half a cell in `d`, `B_d` on faces shifted by half a
 cell in the transverse directions. Storage holds the `num_cells` unique
 periodic nodes and their images in the endpoint and ghost layers. The shared
-periodic Yee operators (`MaxwellOperators`) and the periodic fold of deposits
+periodic Yee operators (`assemble_local_curls`) and the periodic fold of deposits
 update every image alike, so particle kernels index storage directly, without
 wrapping. Field energies sum one physical copy (`active_range`).
 

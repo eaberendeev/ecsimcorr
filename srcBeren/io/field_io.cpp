@@ -70,41 +70,41 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
         throw std::runtime_error("Recovery field dimensions do not match: " + dataName.string());
     }
 
-    // Validate the complete payload before replacing any live field values.
-    const int64_t global_count = static_cast<int64_t>(field.nd()) * sizes.prod();
-    SmartPtr<double> data3d(global_count);
-    const int64_t bytes = global_count * static_cast<int64_t>(sizeof(double));
-    file_bin.read(reinterpret_cast<char*>(data3d.get()), bytes);
-    timer.flat.m = 3 * sizeof(int) + bytes;
-    if (!file_bin) {
-        throw std::runtime_error("Truncated recovery field payload: " + dataName.string());
-    }
-    if (file_bin.peek() != std::ifstream::traits_type::eof()) {
-        throw std::runtime_error("Trailing data in recovery field: " + dataName.string());
-    }
-    for (int64_t i = 0; i < data3d.size; ++i) {
-        if (!std::isfinite(data3d[i])) {
-            throw std::runtime_error("Non-finite recovery field value: " + dataName.string());
-        }
+    // Each rank reads its own box, including the halo. Keep the live field
+    // untouched until the entire box has been validated.
+    const auto header = file_bin.tellg();
+    const int nd = field.nd();
+    const int64_t bytes = int64_t(nd) * sizes.prod() * sizeof(double);
+    file_bin.seekg(0, std::ios::end);
+    if (file_bin.tellg() - header != bytes) {
+        throw std::runtime_error("Wrong recovery field length: " + dataName.string());
     }
 
+    Eigen::VectorXd values = Eigen::VectorXd::Zero(field.size());
+    auto read_block = [&](int64_t source, int64_t dest, int64_t count) {
+        file_bin.seekg(header + std::streamoff(source * sizeof(double)));
+        file_bin.read(reinterpret_cast<char*>(values.data() + dest), count * sizeof(double));
+        if (!file_bin) {
+            throw std::runtime_error("Cannot read recovery field: " + dataName.string());
+        }
+        timer.flat.m += count * sizeof(double);
+    };
+    timer.flat.m = 3 * sizeof(int);
     if (!field.is_local()) {
-        std::copy_n(data3d.get(), data3d.size, field.data().data());
+        read_block(0, 0, field.size());
     } else {
-        field.setZero();
-        const Vector3I b = field.storage_begin();
-        const Vector3I e = field.storage_end();
-        const int nd = field.nd();
-        const int ny = sizes.y();
-        const int nz = sizes.z();
-        const int zlen = (e.z() - b.z()) * nd;
-        for (int i = b.x(); i < e.x(); ++i) {
-            for (int j = b.y(); j < e.y(); ++j) {
-                const int64_t src_off = static_cast<int64_t>(nd) * ((static_cast<int64_t>(i) * ny + j) * nz + b.z());
-                const int dst_off = field.local_flat_index(i, j, b.z(), 0);
-                std::copy_n(data3d.get() + src_off, zlen, field.data().data() + dst_off);
+        const auto lo = field.storage_begin(), hi = field.storage_end();
+        for (int i = lo.x(); i < hi.x(); ++i) {
+            for (int j = lo.y(); j < hi.y(); ++j) {
+                const int64_t row = int64_t(i) * sizes.y() + j;
+                read_block((row * sizes.z() + lo.z()) * nd, field.local_flat_index(i, j, lo.z(), 0),
+                           (hi.z() - lo.z()) * nd);
             }
         }
     }
+    if (!values.allFinite()) {
+        throw std::runtime_error("Non-finite recovery field value: " + dataName.string());
+    }
+    field.data() = std::move(values);
     file_bin.close();
 }

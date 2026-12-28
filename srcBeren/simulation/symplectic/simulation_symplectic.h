@@ -73,11 +73,4 @@ class SimulationSymplectic : public Simulation {
     std::unique_ptr<Diagnostics> diagnostic_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
 
-    // Lazily allocated global buffers used only when global-field outputs are
-    // configured alongside local padded MPI fields.
-    Field3d diag_electric_;
-    Field3d diag_magnetic_;
-    Field3d diag_zero_field_;
-    Field3d diag_external_magnetic_;
-    bool diag_uses_global_buffers_ = false;
 };

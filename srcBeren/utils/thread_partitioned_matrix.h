@@ -182,10 +182,8 @@ struct ThreadPartitionedSparseMatrix {
             displs[r] = begin;
             counts[r] = end - begin;
         }
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-            const int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
             matrices[tid].init(A, tid, nthr, rank, nprocs);
         }
     }
@@ -211,12 +209,10 @@ struct ThreadPartitionedSparseMatrix {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.matrices[0].innerIndexes[0]));
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
 
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
-
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
             const typename ThreadPartitionedSparseMatrix<T>::SparseSubMatrix& localMat =
-                A.matrices[omp_get_thread_num()];
+                A.matrices[tid];
 
             timer::FlatTimer timerOMP(
                 "OMP section",
@@ -251,7 +247,6 @@ struct ThreadPartitionedSparseMatrix {
         void init(const Eigen::SparseMatrix<other_t, MAJOR>& A, int tid, int numThreads, int rank, int nprocs) {
             RECORD_TIMER;
 
-            threadOwner = tid;
             rowsGlobal = A.rows();
 
             const other_t* val = A.valuePtr();
@@ -288,7 +283,6 @@ struct ThreadPartitionedSparseMatrix {
         int rowsGlobal = 0;
         int rowStart = 0;
         int rowEnd = 0;
-        int threadOwner = 0;
 
         SmartPtr<int> innerIndexes;
         SmartPtr<int> outerIndexes;
@@ -313,12 +307,10 @@ struct GreedyThreadPartitionedSparseMatrix {
 
         offsetsCount = thread_partitioned_mat_impl::SetOffsets(A, colOffsets);
 
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
             timer::commonTimer timerOmp("OMP section 2");
-            matrices[omp_get_thread_num()].init(A, colOffsets, offsetsCount);
+            matrices[tid].init(A, colOffsets, offsetsCount, tid, nthr);
         }
     }
 
@@ -327,12 +319,10 @@ struct GreedyThreadPartitionedSparseMatrix {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.matrices[0].offsetInnerIndexes[0]));
         (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
-
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
             const typename GreedyThreadPartitionedSparseMatrix<T>::GreedySparseSubMatrix& localMat =
-                A.matrices[omp_get_thread_num()];
+                A.matrices[tid];
 
             timer::FlatTimer timerOMP("OMP section",
                                       (localMat.outerIndexes.back() - localMat.outerIndexes.front()) * sizeofElem,
@@ -364,12 +354,10 @@ struct GreedyThreadPartitionedSparseMatrix {
    private:
     struct GreedySparseSubMatrix {
         template <typename other_t>
-        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A, const std::array<int, 256>& offsets, int numOffsets) {
+        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A, const std::array<int, 256>& offsets, int numOffsets,
+                  int tid, int numThreads) {
             RECORD_TIMER;
-            const int numThreads = omp_get_num_threads();
-            const int tid = omp_get_thread_num();
 
-            threadOwner = tid;
             rowsGlobal = A.rows();
 
             const other_t* val = A.valuePtr();
@@ -408,7 +396,6 @@ struct GreedyThreadPartitionedSparseMatrix {
         int rowsGlobal = 0;
         int rowStart = 0;
         int rowEnd = 0;
-        int threadOwner = 0;
 
         std::vector<uint8_t> offsetInnerIndexes;
         std::vector<int> outerIndexes;
@@ -436,11 +423,8 @@ struct ThreadPartitionedSparseMatrixView {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.innerIndexesGlob[0][0]));
         (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
-
-            const int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
             const VectorView<int>& innerIndexes = A.innerIndexesGlob[tid];
             const VectorView<int>& outerIndexes = A.outerIndexesGlob[tid];
             const VectorView<T>& data = A.dataGlob[tid];
@@ -502,11 +486,8 @@ struct ThreadPartitionedSparseMatrixArray {
         rowStarts = VectorView<int>(rowStartsPtr.get(), nthr);
         rowEnds = VectorView<int>(rowEndsPtr.get(), nthr);
 
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-
-            int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
             VectorView<int>& innerIndexes = innerIndexesGlob[tid];
             VectorView<int>& outerIndexes = outerIndexesGlob[tid];
             VectorView<T1>& data1 = dataGlob1[tid];
@@ -611,11 +592,8 @@ struct GreedyThreadPartitionedSparseMatrixView {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.offsetInnerIndexesGlob[0][0]));
         (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
-
-            const int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
             const std::vector<uint8_t>& offsetInnerIndexes = A.offsetInnerIndexesGlob[tid];
             const std::vector<int>& outerIndexes = A.outerIndexesGlob[tid];
             const std::vector<T>& data = A.dataGlob[tid];
@@ -672,11 +650,8 @@ struct GreedyThreadPartitionedSparseMatrixArray {
         dataGlob1.resize(nthr);
         dataGlob2.resize(nthr);
 
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-
-            int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
             std::vector<uint8_t>& offsetInnerIndexes = offsetInnerIndexesGlob[tid];
             std::vector<int>& outerIndexes = outerIndexesGlob[tid];
             std::vector<T1>& data1 = dataGlob1[tid];

@@ -81,6 +81,7 @@ class DiagnosticMeasurements {
     std::map<std::string, FieldSlices> density_slices_;
     std::array<FieldSlices, 2> totals_;
     std::map<Point, ProbeSample> probes_;
+    void calculate_probes();
     void require_requests_open() const;
     void require_ready() const;
 };

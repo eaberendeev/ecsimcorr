@@ -20,7 +20,6 @@
 #include "io/recovery.h"
 #include "runtime/log_macros.h"
 #include "runtime/profiler.h"
-#include "simulation/diagnostic_gather.h"
 
 SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, const nlohmann::json& particles_config,
                                          int argc, char** argv)
@@ -51,7 +50,7 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
     if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
         field_system.allocate_field(rhs_scratch_, E.nd());
     }
-    field_system.fused_predictor_rhs(E, B, J, dt, step_curlB_, rhs_scratch_);
+    field_system.predictor_rhs(E, B, J, dt, step_curlB_, rhs_scratch_);
 
     // Avoid a sparse product when external field is zero.
     const bool apply_ext = has_nonzero_field(E_ex, {Vector3I(0, 0, 0), domain.size()});
@@ -81,11 +80,9 @@ void SimulationEcsimBase::init_fields() {
     RECORD_TIMER;
     damping_parameters_ = damping_parameters_from_config(system_config);
     {
-        MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
         const bool mixed_precision =
             envOptions::useMixedPrecisionEnv().value_or(system_config.value("MixedPrecision", true));
-        field_system.init(stencils, domain, dt_, bc_handler, mixed_precision);
-        maxwell.init(std::move(stencils));
+        field_system.init(domain, dt_, bc_handler, mixed_precision);
     }
 
     field_system.allocate_field(fieldJp, 3);
@@ -206,18 +203,8 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     prepare_diagnostic_currents();
     diagnostic_values(*diagnostic_ptr_);
 
-    simulation_detail::ScopedGlobalCurrents current_guard;
-    simulation_detail::prepare_global_diagnostic_data(timestep, outputs_, field_system.local_grid(),
-                                                      diag_uses_global_buffers_, fieldEn, fieldBn, diag_fieldEn_,
-                                                      diag_fieldBn_, ordered_species, current_guard);
-
-    const Field3d& out_En = diag_uses_global_buffers_ ? diag_fieldEn_ : fieldEn;
-    const Field3d& out_Bn = diag_uses_global_buffers_ ? diag_fieldBn_ : fieldBn;
-    const Field3d& out_E_ext = diag_uses_global_buffers_ ? diag_fieldE_external_ : fieldE_external;
-    const Field3d& out_BInit = diag_uses_global_buffers_ ? diag_fieldBInit_ : fieldBInit;
-
     write_diagnostics(timestep, *diagnostic_ptr_,
-                      {domain, species, out_En, out_Bn, out_E_ext, out_BInit, bc_handler, diagnostic_density_shape()},
+                      {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
                       outputs_);
 }
 
@@ -226,29 +213,8 @@ void SimulationEcsimBase::initialize_diagnostic_outputs() {
     if (!diagnostic_ptr_) {
         nlohmann::json diagnostic_config =
             system_config.contains("diagnostics") ? system_config["diagnostics"] : nlohmann::json::object();
-        const bool use_local = field_system.halo().use_local_storage();
-        // Outputs store only const Field3d& references during construction, so we can
-        // bind diag_field* up front and allocate them lazily iff any output reports uses_global_fields().
-        const Field3d& out_En = use_local ? diag_fieldEn_ : fieldEn;
-        const Field3d& out_Bn = use_local ? diag_fieldBn_ : fieldBn;
-        const Field3d& out_E_ext = use_local ? diag_fieldE_external_ : fieldE_external;
-        const Field3d& out_BInit = use_local ? diag_fieldBInit_ : fieldBInit;
-        outputs_ = OutputFactory::create(diagnostic_config, domain, species, system_config, out_En, out_Bn, out_E_ext,
-                                         out_BInit);
-        bool any_global = false;
-        for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
-            if (out->uses_global_fields()) {
-                any_global = true;
-                break;
-            }
-        }
-        diag_uses_global_buffers_ = use_local && any_global;
-        if (diag_uses_global_buffers_) {
-            diag_fieldEn_.resize(domain.size(), 3);
-            diag_fieldBn_.resize(domain.size(), 3);
-            field_system.gather_field(fieldE_external, diag_fieldE_external_);
-            field_system.gather_field(fieldBInit, diag_fieldBInit_);
-        }
+        outputs_ = OutputFactory::create(diagnostic_config, domain, species, system_config, fieldEn, fieldBn,
+                                         fieldE_external, fieldBInit);
         diagnostic_ptr_ = std::make_unique<Diagnostics>(species);
     }
 }
@@ -293,7 +259,7 @@ const Field3d& SimulationEcsimBase::total_predicted_electric_field() {
 }
 
 void SimulationEcsimBase::advance_magnetic_field() {
-    field_system.advance_magnetic_field_local(fieldBn, fieldB, fieldE, fieldEn, dt_);
+    field_system.advance_magnetic_field(fieldBn, fieldB, fieldE, fieldEn, dt_);
     bc_handler.apply_to_fields(fieldBn, FieldType::MAGNETIC, domain);
 }
 

@@ -14,7 +14,6 @@
 #include "diagnostics/OutputFactory.h"
 #include "io/recovery.h"
 #include "runtime/profiler.h"
-#include "simulation/diagnostic_gather.h"
 
 namespace {
 void validate_boundaries(const Domain& domain, const BoundaryConditionHandler& boundaries) {
@@ -149,10 +148,9 @@ void SimulationSymplectic::init_fields() {
 
     const nlohmann::json config = system_config.value("Symplectic", nlohmann::json::object());
     {
-        MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
-        curlB_local_ = local_grid_.slice_operator(stencils.curlB);
-        curlE_local_ = local_grid_.slice_operator(stencils.curlE);
-        maxwell.init(std::move(stencils));
+        auto curls = assemble_local_curls(local_grid_, bc_handler);
+        curlB_local_ = std::move(curls.curlB);
+        curlE_local_ = std::move(curls.curlE);
     }
 
     local_grid_.allocate_field(electric, 3);
@@ -228,14 +226,11 @@ double SimulationSymplectic::field_energy(const Field3d& field) const {
 
 Field3d SimulationSymplectic::gauss_defect() const {
     RECORD_TIMER;
-    Field3d defect(domain.size(), 1);
-    if (electric.is_local()) {
-        Field3d global_e;
+    Field3d global_e;
+    if (local_grid_.use_local_storage()) {
         local_grid_.gather_field(electric, global_e);
-        spmv(maxwell.divE, global_e, defect);
-    } else {
-        spmv(maxwell.divE, electric, defect);
     }
+    Field3d defect = yee_divergence(local_grid_.use_local_storage() ? global_e : electric, domain, bc_handler);
     // The Whitney nodal charge is the Linear shape of the shared density deposit.
     defect -= measure_charge_density(species, domain, bc_handler, ShapeType::Linear);
     if (open_) {
@@ -409,31 +404,9 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
     const bool has_external_B = external_magnetic_.size() > 0;
     const Field3d& local_imposed_B = has_external_B ? external_magnetic_ : zero_field_;
     if (!diagnostic_) {
-        const bool use_local = local_grid_.use_local_storage();
-        const Field3d& bind_E = use_local ? diag_electric_ : electric;
-        const Field3d& bind_B = use_local ? diag_magnetic_ : magnetic;
-        const Field3d& bind_zero = use_local ? diag_zero_field_ : zero_field_;
-        const Field3d& bind_extB =
-            use_local ? (has_external_B ? diag_external_magnetic_ : diag_zero_field_) : local_imposed_B;
         diagnostic_ = std::make_unique<Diagnostics>(species);
         outputs_ = OutputFactory::create(system_config.value("diagnostics", nlohmann::json::object()), domain, species,
-                                         system_config, bind_E, bind_B, bind_zero, bind_extB);
-        bool any_global = false;
-        for (const std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
-            if (out->uses_global_fields()) {
-                any_global = true;
-                break;
-            }
-        }
-        diag_uses_global_buffers_ = use_local && any_global;
-        if (diag_uses_global_buffers_) {
-            diag_electric_.resize(domain.size(), 3);
-            diag_magnetic_.resize(domain.size(), 3);
-            diag_zero_field_ = Field3d::Zero(domain.size(), 3);
-            if (has_external_B) {
-                local_grid_.gather_field(external_magnetic_, diag_external_magnetic_);
-            }
-        }
+                                         system_config, electric, magnetic, zero_field_, local_imposed_B);
     }
 
     // The energies and the Gauss defect cost a pass over the particles each: measure them
@@ -445,18 +418,7 @@ void SimulationSymplectic::make_diagnostic(int timestep) {
         diagnostic_values(*diagnostic_);
     }
 
-    simulation_detail::ScopedGlobalCurrents current_guard;
-    simulation_detail::prepare_global_diagnostic_data(timestep, outputs_, local_grid_, diag_uses_global_buffers_,
-                                                      electric, magnetic, diag_electric_, diag_magnetic_,
-                                                      ordered_species, current_guard);
-
-    const Field3d& out_E = diag_uses_global_buffers_ ? diag_electric_ : electric;
-    const Field3d& out_B = diag_uses_global_buffers_ ? diag_magnetic_ : magnetic;
-    const Field3d& out_zero = diag_uses_global_buffers_ ? diag_zero_field_ : zero_field_;
-    const Field3d& out_extB =
-        diag_uses_global_buffers_ ? (has_external_B ? diag_external_magnetic_ : diag_zero_field_) : local_imposed_B;
-
-    DiagnosticSources sources{domain, species, out_E, out_B, out_zero, out_extB, bc_handler, SHAPE};
+    DiagnosticSources sources{domain, species, electric, magnetic, zero_field_, local_imposed_B, bc_handler, SHAPE};
     sources.pending_dt = pending_dt_;
     write_diagnostics(timestep, *diagnostic_, sources, outputs_);
 }

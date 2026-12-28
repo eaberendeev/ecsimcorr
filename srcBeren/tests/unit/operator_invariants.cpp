@@ -235,7 +235,7 @@ void periodic_response_on_unknowns_sums_images() {
         conditions.push_back(std::make_unique<PeriodicBoundaryCondition>(Face::YMIN));
         FieldBoundaryConditions boundaries(std::move(conditions), {true, true, false});
         EcsimFieldSystem system;
-        system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.3, boundaries);
+        system.init(domain, 0.3, boundaries);
 
         Species species;
         ParticlesArray& sp =
@@ -289,7 +289,7 @@ void predictor_matrix_matches_pruned_sum() {
     domain.init(Vector3I(6, 5, 4), Vector3R(0.7, 1.1, 0.9));
     FieldBoundaryConditions boundaries;
     EcsimFieldSystem system;
-    system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.3, boundaries);
+    system.init(domain, 0.3, boundaries);
 
     // Particles in a corner only: most rows keep the compact I-M row.
     Species species;
@@ -387,7 +387,7 @@ void response_pattern_follows_occupied_cells() {
     domain.init(Vector3I(14, 12, 10), Vector3R(0.7, 1.1, 0.9));
     FieldBoundaryConditions boundaries;
     EcsimFieldSystem system;
-    system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.3, boundaries);
+    system.init(domain, 0.3, boundaries);
     check::equal(system.L.nonZeros(), system.IM.nonZeros(), "no covered cell: L has the pattern of I-M");
 
     const Vector3R corner_lo(0.7, 1.1, 0.9), corner_hi(2.1, 3.3, 2.7);
@@ -436,8 +436,8 @@ void faraday_uses_both_electric_endpoints() {
     Domain domain;
     domain.init(Vector3I(4, 5, 6), Vector3R(0.7, 1.1, 0.9));
     FieldBoundaryConditions boundaries;
-    MaxwellOperators maxwell;
-    maxwell.init(assemble_maxwell_stencils(domain, boundaries));
+    EcsimFieldSystem maxwell;
+    maxwell.init(domain, 0.2, boundaries);
     Field3d E(domain.size(), 3), En(domain.size(), 3), B(domain.size(), 3), Bn(domain.size(), 3);
     B.data().setConstant(0.3);
     for (int i = 0; i < domain.size().x(); ++i) {
@@ -473,14 +473,17 @@ void field_system_rebuilds_for_changed_timestep() {
     FieldBoundaryConditions boundaries;
     auto stencils = assemble_maxwell_stencils(domain, boundaries);
     EcsimFieldSystem system;
-    system.init(stencils, domain, 0.1, boundaries);
-    const Operator first_M = system.M;
+    system.init(domain, 0.1, boundaries);
+    Operator identity(system.unknowns(), system.unknowns());
+    identity.setIdentity();
+    const Operator first_M = identity - system.IM;
     system.L.setIdentity();
-    system.init(stencils, domain, 0.2, boundaries);
+    system.init(domain, 0.2, boundaries);
     check::require(first_M.norm() > 0, "nontrivial Maxwell operator required");
-    check::near((system.M - 4.0 * first_M).norm(), 0, 1e-13, "Maxwell combination scales as dt squared");
+    check::near((identity - system.IM - 4.0 * first_M).norm(), 0, 1e-13, "Maxwell combination scales as dt squared");
     // On the unknowns, without prescribed rows: IM = I - M restricted to the unknown rows and columns.
-    Eigen::MatrixXd expected = -Eigen::MatrixXd(system.M)(system.storage_index, system.storage_index);
+    const Operator M = -0.25 * 0.2 * 0.2 * stencils.curlB * stencils.curlE;
+    Eigen::MatrixXd expected = -Eigen::MatrixXd(M)(system.storage_index, system.storage_index);
     expected.diagonal().array() += 1.0;
     check::near((Eigen::MatrixXd(system.IM) - expected).norm(), 0, 1e-13, "unconstrained IM=I-M");
     check::near(system.L.norm(), 0, 0, "reinitialization clears the previous plasma response");

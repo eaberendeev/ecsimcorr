@@ -6,12 +6,14 @@ single-rank energy.txt to numerical precision across:
   1. Open-X / periodic-YZ (48x8x8) on np=1,3,4 for both ecsim and ecsim_corr
      (regression test for asymmetric fixed_columns_ halo-exchange deadlock).
   2. Periodic 16x16x16 with Rectangle damping along periodic axes (np=1 vs 4).
-  3. Open cylinder with CircleXY damping (12x12x12 local halo & 4x4x4 fallback).
-  4. Cross-rank Recovery checkpoint/restart (np=4 -> np=2 vs continuous np=1).
-  5. Optional unified Chrome-trace profiler JSON across all ranks.
+  3. Periodic predictor and corrector on 8 ranks with two threads per rank.
+  4. Open cylinder with CircleXY damping (12x12x12 local halo & 4x4x4 fallback).
+  5. Cross-rank Recovery checkpoint/restart (np=4 -> np=2 vs continuous np=1).
+  6. Optional per-rank Chrome-trace profiler JSON across all ranks.
 """
 
 import argparse
+from array import array
 import copy
 import json
 import math
@@ -21,6 +23,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+from validate_physics import validate_run
 
 
 def make_particles(cells, spacing, ppc=4, cylinder=False):
@@ -124,7 +128,12 @@ def parse_energy(path):
     if len(lines) < 2:
         raise RuntimeError(f"Empty energy.txt at {path}")
     header = lines[0].split()
-    rows = [[float(tok) for tok in line.split()] for line in lines[1:]]
+    rows = []
+    for number, line in enumerate(lines[1:], start=2):
+        tokens = line.split()
+        if len(tokens) != len(header):
+            raise ValueError(f"{path}:{number}: expected {len(header)} columns, got {len(tokens)}")
+        rows.append([float(tok) for tok in tokens])
     return header, rows
 
 
@@ -152,6 +161,33 @@ def compare_energy(label, ref_path, cmp_path, atol=1e-11, rtol=1e-10):
                     f"diff={diff:.3e} > tol={tol:.3e}"
                 )
     print(f"  PASS {label} (max_abs_diff={max_err:.3e}, {worst})")
+
+
+def compare_diagnostics(reference, parallel):
+    def files(root):
+        return {p.relative_to(root) for pattern in ("**/Diag2D/*", "Full3D/**/*.3d") for p in root.glob(pattern)}
+
+    paths = files(reference)
+    if paths != files(parallel) or not any(p.suffix == ".3d" for p in paths) or not any("Diag2D" in p.parts for p in paths):
+        raise AssertionError("Missing or different grid outputs")
+    for path in paths:
+        a, b = [(root / path).read_bytes() for root in (reference, parallel)]
+        volume = path.suffix == ".3d"
+        header, dtype = (12, "d") if volume else (8, "f")
+        if len(a) <= header or len(a) != len(b) or a[:header] != b[:header]:
+            raise AssertionError(f"Grid shape differs in {path}")
+        for i, (x, y) in enumerate(zip(array(dtype, a[header:]), array(dtype, b[header:]))):
+            if not math.isclose(x, y, rel_tol=1e-12 if volume else 2e-7, abs_tol=1e-12):
+                raise AssertionError(f"{path} value {i} differs: {x} vs {y}")
+
+    a, b = [(root / "Probes/probes.txt").read_text().splitlines() for root in (reference, parallel)]
+    if len(a) != len(b) or len(a) < 2 or a[0] != b[0]:
+        raise AssertionError("Probe outputs have different shapes")
+    for i, (left, right) in enumerate(zip(a[1:], b[1:]), 1):
+        x, y = left.split(), right.split()
+        if len(x) != len(a[0].split()) - 1 or len(x) != len(y) or any(
+                not math.isclose(float(u), float(v), rel_tol=2e-6, abs_tol=1e-12) for u, v in zip(x, y)):
+            raise AssertionError(f"Probe row {i} differs: {left} vs {right}")
 
 
 def main():
@@ -196,6 +232,30 @@ def main():
         run_beren(binary, mpirun, ref_dir, system, particles, 1, args.threads, args.timeout)
         run_beren(binary, mpirun, cmp_dir, system, particles, 4, args.threads, args.timeout)
         compare_energy("periodic_rect_damping np=1 vs np=4", ref_dir / "energy.txt", cmp_dir / "energy.txt")
+
+        # Exercise both residuals on a 3D partition with a hybrid MPI/OpenMP run.
+        cells = [12, 12, 12]
+        particles = make_particles(cells, 0.5, ppc=2)
+        for species in particles["particles"]:
+            region = species["distribution"][0]["dist_space"]
+            region["half_length"] = region["center"]
+        outputs = [
+            {"type": "charge_continuity", "interval": 1},
+            {"type": "probes", "points": [[0, 0, 0], [2.97, 3.01, 3], [6, 6, 6]], "interval": 1},
+            {"type": "full3d_all", "timesteps": [2]},
+        ]
+        for quantity in ("fields", "density", "current", "charge_density", "total_current", "pressure"):
+            outputs.append({"type": quantity + "_2d", "planes": {"z": [0, 3, 6]}, "interval": 1})
+        system = make_system("ecsim_corr", cells, 0.5, 0.2, 2, periodic_bc, extra_outputs=outputs)
+        system.update(CorrectorPasses=1, QuadraticPointPredictor=True)
+        ref_dir = root / "corrector_np1"
+        cmp_dir = root / "corrector_np8"
+        run_beren(binary, mpirun, ref_dir, system, particles, 1, 1, args.timeout)
+        run_beren(binary, mpirun, cmp_dir, system, particles, 8, 2, args.timeout)
+        for directory in (ref_dir, cmp_dir):
+            print(directory.name, validate_run(directory, system, particles, energy_tol=1e-8))
+        compare_diagnostics(ref_dir, cmp_dir)
+        compare_energy("corrector np=1 vs np=8 threads=2", ref_dir / "energy.txt", cmp_dir / "energy.txt")
 
         # 3. Open cylinder + CircleXY damping (12x12x12 local halo + 4x4x4 tiny fallback for both ecsim_corr and ecsim).
         cyl_bc = [{"open": [{"face": f} for f in ("CYLINDER", "XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX")]}]
@@ -396,7 +456,7 @@ def main():
                     )
         print("  PASS recovery_restart np=4->np=2 vs continuous np=1")
 
-        # 5. Optional unified Chrome-trace JSON check.
+        # 5. Optional per-rank Chrome-trace JSON check.
         if args.check_profiler:
             prof_dir = root / "profiler_np4"
             sys_prof = make_system("ecsim_corr", [12, 12, 12], 0.5, 0.5, 2, periodic_bc)
@@ -404,16 +464,22 @@ def main():
                 binary, mpirun, prof_dir, sys_prof, particles, 4, args.threads, args.timeout,
                 extra_env={"TIMER_START_STEP": "1", "TIMER_END_STEP": "2", "TIMERED_SIM_STEPS": "2"},
             )
-            prof_path = prof_dir / "profile_it_2.json"
-            if not prof_path.is_file():
-                raise AssertionError(f"Expected unified profiler output {prof_path}")
-            trace = json.loads(prof_path.read_text())
+            merger = Path(__file__).resolve().parents[2] / "PlotScripts/merge_profiles.py"
+            merged = prof_dir / "merged.json"
+            subprocess.run([sys.executable, merger, *sorted(prof_dir.glob("profile_it_2.rank-*.json")), "-o", merged],
+                           check=True)
+            trace = json.loads(merged.read_text())
+            for rank in range(4):
+                events = json.loads((prof_dir / f"profile_it_2.rank-{rank}.json").read_text())
+                if not events or any(event["pid"] != rank for event in events):
+                    raise AssertionError(f"Invalid trace for rank {rank}")
+
             pids = {ev["pid"] for ev in trace if "pid" in ev}
             if pids != {0, 1, 2, 3}:
-                raise AssertionError(f"Expected pids {{0,1,2,3}} in unified profile, got {pids}")
+                raise AssertionError(f"Expected pids {{0,1,2,3}} in rank profiles, got {pids}")
             if any(not ev.get("name") for ev in trace):
-                raise AssertionError("Found empty event name in unified profile JSON")
-            print(f"  PASS profiler_unified_json ({len(trace)} events across pids={sorted(pids)})")
+                raise AssertionError("Found empty event name in rank profiles JSON")
+            print(f"  PASS profiler_rank_json ({len(trace)} events across pids={sorted(pids)})")
 
     print("All MPI consistency checks passed.")
     return 0

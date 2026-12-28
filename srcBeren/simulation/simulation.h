@@ -25,6 +25,12 @@ class Simulation {
     Simulation(const nlohmann::json& s_config, const nlohmann::json& p_config, int argc, char** argv);
     Simulation();
 
+    // Particle species borrow this object's domain for their whole lifetime.
+    Simulation(const Simulation&) = delete;
+    Simulation& operator=(const Simulation&) = delete;
+    Simulation(Simulation&&) = delete;
+    Simulation& operator=(Simulation&&) = delete;
+
     void advance_neutral_particles(double dt);
 
     virtual ShapeType diagnostic_density_shape() const {
@@ -67,8 +73,6 @@ class Simulation {
     // Time step, read once in init() and reused by all per-step code.
     double dt_ = 0.0;
 
-    // Spatial field operators shared by the selected scheme.
-    MaxwellOperators maxwell;
     BoundaryConditionHandler bc_handler;
 
     // Particles

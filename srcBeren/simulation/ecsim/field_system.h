@@ -28,15 +28,15 @@
 //        Unknowns are ordered by 3D rank box [cuts[r], cuts[r+1]) matching CellArray.
 //        Always use norm(local_unknowns) instead of raw squaredNorm() on distributed vectors.
 //   3. Local Maxwell Operators:
-//        compute_curlB / fused_predictor_rhs / fused_endpoint_rhs_into /
-//        advance_magnetic_field_local / apply_IM_local / apply_response_local /
+//        compute_curlB / predictor_rhs / endpoint_rhs /
+//        advance_magnetic_field / apply_IM_local / apply_response_local /
 //        compute_response_field
 //   4. Response L & Linear Solves:
 //        update_coverage / zero_response / reduce_response / apply_boundaries_to_L /
 //        predictor_matrix / solve_maxwell / solve_predictor / solve_and_add_correction
 struct EcsimFieldSystem {
     // --- Lifecycle & layout queries ---
-    void init(const MaxwellStencils& stencils, const Domain& domain, double dt, FieldBoundaryConditions& boundaries,
+    void init(const Domain& domain, double dt, FieldBoundaryConditions& boundaries,
               bool mixed_precision = envOptions::useMixedPrecision());
 
     int unknowns() const {
@@ -133,9 +133,8 @@ struct EcsimFieldSystem {
     void prolong_owned(const Field3d& local_unknowns, Field3d& field) const;
 
     // --- 3. Local Maxwell & Response Operators ---
-    // Owned-row I-M * x_global product (returns local_n_ vector, zero MPI comm).
-    Field3d apply_IM_local(const Field3d& x_global) const;
-    // Owned-row L * restrict_all(external) (returns local_n_ vector).
+    // Apply the field operators to storage fields, returning only owned equations.
+    Field3d apply_IM_local(const Field3d& field) const;
     Field3d apply_response_local(const Field3d& external) const;
     // Owned-box field holding L * (fieldA + fieldB), prolonged without halo exchange (for energy diagnostics).
     Field3d compute_response_field(const Field3d& fieldA, const Field3d& fieldB) const;
@@ -143,14 +142,11 @@ struct EcsimFieldSystem {
     void apply_boundaries_to_L(const FieldBoundaryConditions& boundaries);
     // Owned-row curlB * B on local storage layout.
     void compute_curlB(const Field3d& B, Field3d& curlB_out) const;
-    // Fused local-box predictor RHS on owned rows: curlB_out = curlB * B, rhs_out = E + 0.5*dt*(curlB - J).
-    void fused_predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt, Field3d& curlB_out,
-                             Field3d& rhs_out) const;
-    // Fused local-box endpoint RHS on owned rows: E + dt*(curlB - J) + M*E (zero temporaries).
-    void fused_endpoint_rhs_into(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt,
-                                 Field3d& rhs_out) const;
-    // Fused local-box Faraday advance on owned rows: Bn = B - 0.5*dt*curlE*(E + En) + halo sync.
-    void advance_magnetic_field_local(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En, double dt);
+    // Save curl B for all subsequent corrections within this step.
+    void predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt, Field3d& curlB,
+                       Field3d& rhs) const;
+    void endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt, Field3d& rhs) const;
+    void advance_magnetic_field(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En, double dt);
 
     // --- 4. Response L & Linear Solves ---
     static constexpr int min_cover_margin = 2;
@@ -177,7 +173,6 @@ struct EcsimFieldSystem {
     std::vector<int> unknown_index;   // stored E component -> unknown, -1 if fixed
     std::vector<int> storage_index;   // unknown -> stored E component of the owner
 
-    Operator M;    // -dt^2/4 curlB curlE on storage, for right-hand sides
     Operator IM;   // I-M on owned rows [cuts[rank], cuts[rank+1]) x unknowns()
     Operator L;    // Plasma response on owned + 1-cell skin rows x unknowns()
     ecsim_response::ResponseLayout response_layout;
@@ -186,6 +181,9 @@ struct EcsimFieldSystem {
     std::vector<int> cuts;
 
    private:
+    // Each owned equation refers to a local Maxwell row, or -1 for prescribed E.
+    std::vector<int> number_equations(FieldBoundaryConditions& boundaries);
+    void assemble_maxwell_system(const std::vector<int>& equations);
     void build_response(const std::vector<int8_t>& active_rows);
     void build_skin_row_map(const std::vector<int8_t>& active_rows);
     void finalize_skin_exchange_offsets();

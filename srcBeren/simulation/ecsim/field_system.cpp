@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 
 #include "include/config.h"
@@ -18,15 +19,6 @@ Vector3I owner_node(const Grid& grid, const FieldBoundaryConditions& boundaries,
         node[axis] = grid.node_owner(node[axis], axis, boundaries.is_periodic(axis));
     }
     return node;
-}
-
-bool is_identity_row(const Operator& matrix, int row) {
-    for (Operator::InnerIterator it(matrix, row); it; ++it) {
-        if (it.value() != (it.col() == row ? 1.0 : 0.0)) {
-            return false;
-        }
-    }
-    return true;
 }
 
 void widen_flags_along_axis(const Array3D<int8_t>& flags, int axis, int radius, Array3D<int8_t>& result) {
@@ -55,120 +47,27 @@ void widen_flags(const Array3D<int8_t>& flags, int radius, Array3D<int8_t>& buff
 }
 }   // namespace
 
-void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domain, double dt,
+void EcsimFieldSystem::init(const Domain& domain, double dt,
                             FieldBoundaryConditions& boundaries, bool mixed_precision) {
     RECORD_TIMER;
-    const Grid& grid = domain.grid;
-    const int n = 3 * domain.total_size();
-    const int nprocs = Mpi::num_procs();
-    const int rank = Mpi::proc_rank();
-
     mixed_precision_ = mixed_precision;
     const std::array<bool, 3> periodic{boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)};
     local_grid_.init(domain, periodic, GHOST_CELLS);
-    const int local_field_dofs = local_grid_.local_field_dofs();
 
-    Operator identity(n, n);
-    identity.setIdentity();
-    M = -0.25 * dt * dt * stencils.curlB * stencils.curlE;
-    M.makeCompressed();
-    Operator storage_IM = identity - M;
-    storage_IM.makeCompressed();
+    auto curls = assemble_local_curls(local_grid_, boundaries);
+    M_local_ = assemble_curl_product(local_grid_, boundaries, curls);
+    curlB_local_ = std::move(curls.curlB);
+    curlE_local_ = std::move(curls.curlE);
+    M_local_ *= -0.25 * dt * dt;
 
-    const std::vector<ElectricDirichletEntry>& dirichlet = boundaries.electric_dirichlet(domain);
-    impose_dirichlet_rows(storage_IM, dirichlet);
-    std::vector<char> prescribed(n, 0);
-    for (const ElectricDirichletEntry& entry : dirichlet) {
-        prescribed[entry.row] = 1;
-    }
-
-    // Enumerate owner unknowns grouped by 3D rank box (same DomainDecomp as
-    // CellArray), so every rank owns a contiguous row slice aligned with its
-    // particles. On 1 rank this produces the exact standard (i, j, k, d) order.
-    const Mpi::DomainDecomp& decomp = local_grid_.halo().decomp();
-    std::vector<int> owner(n);
-    unknown_index.assign(n, -1);
-    storage_index.clear();
-    cuts.resize(nprocs + 1);
-    cuts[0] = 0;
-
-    for (int r = 0; r < nprocs; ++r) {
-        const std::pair<Vector3I, Vector3I> box = decomp.box_of(r);
-        const Vector3I lo = box.first;
-        const Vector3I hi = box.second;
-        for (int i = lo.x(); i < hi.x(); ++i) {
-            for (int j = lo.y(); j < hi.y(); ++j) {
-                for (int k = lo.z(); k < hi.z(); ++k) {
-                    const Vector3I node = owner_node(grid, boundaries, Vector3I(i, j, k));
-                    for (int d = 0; d < 3; ++d) {
-                        const int s = domain.vind(i, j, k, d);
-                        owner[s] = domain.vind(node.x(), node.y(), node.z(), d);
-                        if (owner[s] == s && (prescribed[s] || !is_identity_row(storage_IM, s))) {
-                            unknown_index[s] = std::ssize(storage_index);
-                            storage_index.push_back(s);
-                        }
-                    }
-                }
-            }
-        }
-        cuts[r + 1] = std::ssize(storage_index);
-    }
-
-    // A separate pass: periodic images inherit the unknown of their owner.
-    for (int s = 0; s < n; ++s) {
-        unknown_index[s] = unknown_index[owner[s]];
-    }
-
-    local_begin_ = cuts[rank];
-    local_n_ = cuts[rank + 1] - local_begin_;
-
-    local_storage_of_owned_unknown_.resize(static_cast<size_t>(local_n_));
-    for (int lr = 0; lr < local_n_; ++lr) {
-        local_storage_of_owned_unknown_[lr] = local_grid_.to_local_flat(storage_index[local_begin_ + lr]);
-    }
-
-    // Build IM and fixed_columns_ ONLY for this rank's owned rows [local_begin_, local_begin_ + local_n_).
-    // fixed_columns_ column indices are stored in local flat Field3d layout.
-    std::vector<Trip> trips;
-    std::vector<Trip> fixed;
-    trips.reserve(static_cast<size_t>(storage_IM.nonZeros()) / static_cast<size_t>(nprocs) + 1024);
-    for (int lr = 0; lr < local_n_; ++lr) {
-        const int global_row = local_begin_ + lr;
-        for (Operator::InnerIterator it(storage_IM, storage_index[global_row]); it; ++it) {
-            if (unknown_index[it.col()] >= 0) {
-                trips.emplace_back(lr, unknown_index[it.col()], it.value());
-            } else {
-                fixed.emplace_back(lr, local_grid_.to_local_flat(it.col()), it.value());
-            }
-        }
-    }
-
-    IM.resize(local_n_, unknowns());
-    IM.setFromTriplets(trips.begin(), trips.end());
-    IM.makeCompressed();
-
-    fixed_columns_.resize(local_n_, local_field_dofs);
-    fixed_columns_.setFromTriplets(fixed.begin(), fixed.end());
-    fixed_columns_.makeCompressed();
-    int any_fixed = fixed_columns_.nonZeros() != 0 ? 1 : 0;
-    Mpi::allreduce(any_fixed, Mpi::Op::Max);
-    has_fixed_columns_ = (any_fixed != 0);
+    const auto equations = number_equations(boundaries);
+    assemble_maxwell_system(equations);
 
     im_layout_.reset();
     predictor_layout_.reset();
     bound_predictor_ = nullptr;
     predictor_version_ = 0;
     bound_predictor_version_ = 0;
-
-    const std::vector<int>& global_rows = local_grid_.global_storage_rows();
-    local_row_unknown_.resize(global_rows.size());
-    for (int lr = 0; lr < std::ssize(global_rows); ++lr) {
-        local_row_unknown_[lr] = unknown_index[global_rows[lr]];
-    }
-
-    curlB_local_ = local_grid_.slice_operator(stencils.curlB);
-    curlE_local_ = local_grid_.slice_operator(stencils.curlE);
-    M_local_ = local_grid_.slice_operator(M);
 
     covered_cells_.resize(domain.size());
     node_cells_.resize(domain.size());
@@ -177,6 +76,105 @@ void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domai
     cover_margin_ = min_cover_margin;
     covers_since_rebuild_ = frequent_rebuild_covers;
     build_response(std::vector<int8_t>(unknowns(), 0));
+}
+
+std::vector<int> EcsimFieldSystem::number_equations(FieldBoundaryConditions& boundaries) {
+    const auto& domain = local_grid_.domain();
+    const auto& periodic = local_grid_.periodic();
+    const Grid& grid = domain.grid;
+    const int n = 3 * domain.total_size();
+    const int nprocs = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
+
+    // An unconstrained identity row has a known value. Dirichlet rows remain
+    // unknowns with a prescribed RHS so the other equations retain their columns.
+    const auto& rows = local_grid_.global_storage_rows();
+    std::vector<char> prescribed(n, 0);
+    for (const auto& entry : boundaries.electric_dirichlet(domain)) {
+        prescribed[entry.row] = 1;
+    }
+    std::vector<int> equations, owned;
+    local_storage_of_owned_unknown_.clear();
+    for (int r = 0; r < std::ssize(rows); ++r) {
+        const int s = rows[r];
+        const auto [i, j, k, d] = grid.pos_vind_range(s);
+        const Vector3I node(i, j, k);
+        if (owner_node(grid, boundaries, node) != node) {
+            continue;
+        }
+        bool active = prescribed[s];
+        for (Operator::InnerIterator it(M_local_, r); it && !active; ++it) {
+            active = it.value() != 0;
+        }
+        if (active) {
+            equations.push_back(prescribed[s] ? -1 : r);
+            owned.push_back(s);
+            local_storage_of_owned_unknown_.push_back(local_grid_.local_storage_rows()[r]);
+        }
+    }
+
+    // Only the equation numbering is shared. Matrix coefficients stay local.
+    local_n_ = static_cast<int>(owned.size());
+    std::vector<int> counts(nprocs, 0);
+    counts[rank] = local_n_;
+    Mpi::allreduce(counts.data(), nprocs, Mpi::Op::Sum);
+    cuts.assign(nprocs + 1, 0);
+    std::partial_sum(counts.begin(), counts.end(), cuts.begin() + 1);
+    local_begin_ = cuts[rank];
+    storage_index.resize(cuts.back());
+    Mpi::allgatherv(owned.data(), local_n_, storage_index.data(), counts.data(), cuts.data());
+    unknown_index.assign(n, -1);
+    for (int u = 0; u < unknowns(); ++u) {
+        unknown_index[storage_index[u]] = u;
+    }
+    if (periodic[0] || periodic[1] || periodic[2]) {
+        for (int s = 0; s < n; s += 3) {
+            const auto [i, j, k, d] = grid.pos_vind_range(s);
+            const auto owner = owner_node(grid, boundaries, {i, j, k});
+            const int base = domain.vind(owner.x(), owner.y(), owner.z(), 0);
+            if (base != s) {
+                std::copy_n(unknown_index.data() + base, 3, unknown_index.data() + s);
+            }
+        }
+    }
+
+    const std::vector<int>& global_rows = local_grid_.global_storage_rows();
+    local_row_unknown_.resize(global_rows.size());
+    for (int lr = 0; lr < std::ssize(global_rows); ++lr) {
+        local_row_unknown_[lr] = unknown_index[global_rows[lr]];
+    }
+    return equations;
+}
+
+void EcsimFieldSystem::assemble_maxwell_system(const std::vector<int>& equations) {
+    // Split I-M into columns solved for and fixed values moved to the RHS.
+    std::vector<Trip> trips, fixed;
+    trips.reserve(M_local_.nonZeros() + local_n_);
+    for (int lr = 0; lr < local_n_; ++lr) {
+        trips.emplace_back(lr, local_begin_ + lr, 1.0);
+        if (equations[lr] < 0) {
+            continue;
+        }
+        for (Operator::InnerIterator it(M_local_, equations[lr]); it; ++it) {
+            const int col = unknown_index[local_grid_.to_global_flat(it.col())];
+            if (col >= 0) {
+                trips.emplace_back(lr, col, -it.value());
+            } else {
+                fixed.emplace_back(lr, it.col(), -it.value());
+            }
+        }
+    }
+
+    IM.resize(local_n_, unknowns());
+    IM.setFromTriplets(trips.begin(), trips.end());
+    IM.makeCompressed();
+
+    fixed_columns_.resize(local_n_, local_grid_.local_field_dofs());
+    fixed_columns_.setFromTriplets(fixed.begin(), fixed.end());
+    fixed_columns_.makeCompressed();
+    int any_fixed = fixed_columns_.nonZeros() != 0 ? 1 : 0;
+    Mpi::allreduce(any_fixed, Mpi::Op::Max);
+    has_fixed_columns_ = (any_fixed != 0);
 }
 
 bool EcsimFieldSystem::update_coverage(const Species& species, Array3D<int8_t>& occupied_scratch) {
@@ -429,9 +427,8 @@ void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
                                          local_rows_global_, local_begin_);
     response_layout = ecsim_response::response_layout(L, domain(), unknown_index, storage_index, local_rows_global_);
 
-    // Finalize skin exchange offsets from local L row lengths and invalidate cached predictor halo layout.
     finalize_skin_exchange_offsets();
-    predictor_layout_.reset();
+    predictor_layout_ = make_matrix_layout(L, cuts);
     bound_predictor_ = nullptr;
 
     im_start_ = SmartPtr<int>(local_n_ + 1);
@@ -545,7 +542,8 @@ Field3d EcsimFieldSystem::restrict_all(const Field3d& field) const {
         return restrict(field);
     }
     Field3d y(unknowns());
-    const int* __restrict__ lidx = local_storage_of_owned_unknown_.data();
+    const int* __restrict__ lidx = field.is_local() ? local_storage_of_owned_unknown_.data()
+                                                   : storage_index.data() + local_begin_;
     const double* __restrict__ fp = field.data().data();
     double* __restrict__ dst = y.data().data() + local_begin_;
 #pragma omp parallel for schedule(static) if (local_n_ >= 16384)
@@ -562,28 +560,12 @@ Field3d EcsimFieldSystem::restrict_all(const Field3d& field) const {
     return y;
 }
 
-namespace {
-Field3d apply_owned_csr(const Operator& op, int local_n, const Field3d& x_global) {
-    Field3d y(local_n);
-    const int* __restrict__ outer = op.outerIndexPtr();
-    const int* __restrict__ inner = op.innerIndexPtr();
-    const double* __restrict__ vals = op.valuePtr();
-    const double* __restrict__ xp = x_global.data().data();
-    double* __restrict__ yp = y.data().data();
-#pragma omp parallel for schedule(static)
-    for (int lr = 0; lr < local_n; ++lr) {
-        yp[lr] = local_fields::csr_row_dot(outer, inner, vals, lr, xp);
-    }
-    return y;
-}
-}   // namespace
-
-Field3d EcsimFieldSystem::apply_response_local(const Field3d& external) const {
-    return apply_owned_csr(L, local_n_, restrict_all(external));
+Field3d EcsimFieldSystem::apply_response_local(const Field3d& field) const {
+    return apply_owned(L, restrict_local(field), *predictor_layout_);
 }
 
-Field3d EcsimFieldSystem::apply_IM_local(const Field3d& x_global) const {
-    return apply_owned_csr(IM, local_n_, x_global);
+Field3d EcsimFieldSystem::apply_IM_local(const Field3d& field) const {
+    return apply_owned(IM, restrict_local(field), *predictor_layout_);
 }
 
 Field3d EcsimFieldSystem::compute_response_field(const Field3d& fieldA, const Field3d& fieldB) const {
@@ -606,90 +588,43 @@ void EcsimFieldSystem::compute_curlB(const Field3d& B, Field3d& curlB_out) const
     local_grid_.apply_local(curlB_local_, B, curlB_out);
 }
 
-void EcsimFieldSystem::fused_predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt,
-                                           Field3d& curlB_out, Field3d& rhs_out) const {
+void EcsimFieldSystem::predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt,
+                                     Field3d& curlB, Field3d& rhs) const {
     RECORD_TIMER;
-    const std::vector<int>& rows = local_grid_.local_storage_rows();
-    const int lr_n = static_cast<int>(rows.size());
-    const int* __restrict__ srows = rows.data();
-    const int* __restrict__ outer = curlB_local_.outerIndexPtr();
-    const int* __restrict__ inner = curlB_local_.innerIndexPtr();
-    const double* __restrict__ vals = curlB_local_.valuePtr();
-    const double* __restrict__ e_ptr = E.data().data();
-    const double* __restrict__ b_ptr = B.data().data();
-    const double* __restrict__ j_ptr = J.data().data();
-    double* __restrict__ cb_out = curlB_out.data().data();
-    double* __restrict__ y = rhs_out.data().data();
-    const double half_dt = 0.5 * dt;
-#pragma omp parallel for schedule(static)
-    for (int lr = 0; lr < lr_n; ++lr) {
-        const int s = srows[lr];
-        const double cb = local_fields::csr_row_dot(outer, inner, vals, lr, b_ptr);
-        cb_out[s] = cb;
-        y[s] = e_ptr[s] + half_dt * (cb - j_ptr[s]);
-    }
+    local_grid_.apply_stencil(curlB_local_, B, [&](int i, double rotB) {
+        curlB[i] = rotB;
+        rhs[i] = E[i] + 0.5 * dt * (rotB - J[i]);
+    });
 }
 
-void EcsimFieldSystem::fused_endpoint_rhs_into(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt,
-                                               Field3d& rhs_out) const {
+void EcsimFieldSystem::endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt,
+                                    Field3d& rhs) const {
     RECORD_TIMER;
-    const std::vector<int>& rows = local_grid_.local_storage_rows();
-    const int lr_n = static_cast<int>(rows.size());
-    const int* __restrict__ srows = rows.data();
-    const int* __restrict__ outer = M_local_.outerIndexPtr();
-    const int* __restrict__ inner = M_local_.innerIndexPtr();
-    const double* __restrict__ vals = M_local_.valuePtr();
-    const double* __restrict__ e_ptr = E.data().data();
-    const double* __restrict__ cb_ptr = curlB.data().data();
-    const double* __restrict__ j_ptr = J.data().data();
-    double* __restrict__ y = rhs_out.data().data();
-#pragma omp parallel for schedule(static)
-    for (int lr = 0; lr < lr_n; ++lr) {
-        const int s = srows[lr];
-        const double me = local_fields::csr_row_dot(outer, inner, vals, lr, e_ptr);
-        y[s] = e_ptr[s] + dt * (cb_ptr[s] - j_ptr[s]) + me;
-    }
+    local_grid_.apply_stencil(M_local_, E, [&](int i, double ME) {
+        rhs[i] = E[i] + dt * (curlB[i] - J[i]) + ME;
+    });
 }
 
-void EcsimFieldSystem::advance_magnetic_field_local(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En,
-                                                    double dt) {
+void EcsimFieldSystem::advance_magnetic_field(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En,
+                                             double dt) {
     RECORD_TIMER;
-    const std::vector<int>& rows = local_grid_.local_storage_rows();
-    const int lr_n = static_cast<int>(rows.size());
-    const int* __restrict__ srows = rows.data();
-    const int* __restrict__ outer = curlE_local_.outerIndexPtr();
-    const int* __restrict__ inner = curlE_local_.innerIndexPtr();
-    const double* __restrict__ vals = curlE_local_.valuePtr();
-    const double* __restrict__ b_ptr = B.data().data();
-    const double* __restrict__ e0_ptr = E.data().data();
-    const double* __restrict__ e1_ptr = En.data().data();
-    double* __restrict__ bn_ptr = Bn.data().data();
-    const double half_dt = 0.5 * dt;
-#pragma omp parallel for schedule(static)
-    for (int lr = 0; lr < lr_n; ++lr) {
-        const int s = srows[lr];
-        const double ce = local_fields::csr_row_dot_sum(outer, inner, vals, lr, e0_ptr, e1_ptr);
-        bn_ptr[s] = b_ptr[s] - half_dt * ce;
-    }
+    const auto sum_E = [&](int i) { return E[i] + En[i]; };
+    local_grid_.apply_stencil(curlE_local_, sum_E, [&](int i, double curl_sum) {
+        Bn[i] = B[i] - 0.5 * dt * curl_sum;
+    });
     exchange_halo(Bn);
 }
 
 double EcsimFieldSystem::solve_maxwell(const Field3d& rhs, Field3d& solution) {
-    return solve_field_system(IM, rhs, solution, cuts, &im_layout_, false, /*local_rows=*/true,
-                              /*local_vectors=*/true, mixed_precision_);
+    return solve_field_system(IM, rhs, solution, cuts, &im_layout_, false, mixed_precision_);
 }
 
 double EcsimFieldSystem::solve_predictor(const Operator& A, const Field3d& rhs, Field3d& solution) {
-    if (!predictor_layout_) {
-        predictor_layout_ = make_matrix_layout(L, cuts, /*local_rows=*/true, mixed_precision_);
-        bound_predictor_ = nullptr;
-    }
     // Rebind local inner/float_values only when predictor_ was newly assembled.
     const bool need_rebind = (&A != bound_predictor_) || (predictor_version_ != bound_predictor_version_);
     bound_predictor_ = &A;
     bound_predictor_version_ = predictor_version_;
-    return solve_field_system(A, rhs, solution, cuts, &predictor_layout_, need_rebind, /*local_rows=*/true,
-                              /*local_vectors=*/true, mixed_precision_);
+    return solve_field_system(A, rhs, solution, cuts, &predictor_layout_, need_rebind, mixed_precision_);
 }
 
 double EcsimFieldSystem::solve_and_add_correction(const Operator& A, const Field3d& rhs_local, Field3d& field,
@@ -818,7 +753,8 @@ Field3d EcsimFieldSystem::restrict(const Field3d& field) const {
 Field3d EcsimFieldSystem::restrict_local(const Field3d& field) const {
     RECORD_TIMER;
     Field3d result(local_n_);
-    const int* __restrict__ lidx = local_storage_of_owned_unknown_.data();
+    const int* __restrict__ lidx = field.is_local() ? local_storage_of_owned_unknown_.data()
+                                                   : storage_index.data() + local_begin_;
     const double* __restrict__ fp = field.data().data();
     double* __restrict__ rp = result.data().data();
 #pragma omp parallel for schedule(static)
@@ -832,14 +768,9 @@ Field3d EcsimFieldSystem::restrict_rhs_local(const Field3d& rhs) const {
     RECORD_TIMER;
     Field3d result = restrict_local(rhs);
     if (fixed_columns_.nonZeros() != 0) {
-        const int* __restrict__ outer = fixed_columns_.outerIndexPtr();
-        const int* __restrict__ inner = fixed_columns_.innerIndexPtr();
-        const double* __restrict__ vals = fixed_columns_.valuePtr();
-        const double* __restrict__ rptr = rhs.data().data();
-        double* __restrict__ dst = result.data().data();
 #pragma omp parallel for schedule(static)
-        for (int lr = 0; lr < local_n_; ++lr) {
-            dst[lr] -= local_fields::csr_row_dot(outer, inner, vals, lr, rptr);
+        for (int row = 0; row < local_n_; ++row) {
+            result[row] -= local_fields::stencil_value(fixed_columns_, row, rhs);
         }
     }
     return result;

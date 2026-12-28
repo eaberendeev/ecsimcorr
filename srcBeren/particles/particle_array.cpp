@@ -157,6 +157,20 @@ void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
 }
 }   // namespace
 
+void ParticlesArray::restore_particles(const std::vector<Particle>& batch) {
+    if (Mpi::num_procs() == 1) {
+        add_particles(batch);
+        return;
+    }
+    // Include our own records in the ordered exchange.
+    std::vector<std::vector<Particle>> outgoing(Mpi::num_procs());
+    for (const Particle& p : batch) {
+        const Vector3I cell = domain_.storage_cell_index(p.coord);
+        outgoing[cells_.owner_rank(domain_.sind(cell.x(), cell.y(), cell.z()))].push_back(p);
+    }
+    exchange_buffers(cells_, domain_, outgoing);
+}
+
 void ParticlesArray::distribute_external_particles(std::vector<Particle>& particles) {
     const int nprocs = Mpi::num_procs();
     std::vector<std::vector<Particle>> send_buffers(nprocs);
@@ -301,10 +315,13 @@ void ParticlesArray::update_cells(const Domain& domain) {
             }
         }
 
-        // Phase 2: append migrants belonging to this thread's stripe of destination cells.
-        for (int src = 0; src < nthr; ++src) {
-            for (const LocalMigrant& m : local_out[src][tid]) {
-                cells_.data()[m.dst_local].push_back(m.particle);
+        // One writer per destination stripe, even if OpenMP supplied fewer workers.
+#pragma omp for schedule(static)
+        for (int stripe = 0; stripe < nthr; ++stripe) {
+            for (int src = 0; src < nthr; ++src) {
+                for (const LocalMigrant& m : local_out[src][stripe]) {
+                    cells_.data()[m.dst_local].push_back(m.particle);
+                }
             }
         }
     }

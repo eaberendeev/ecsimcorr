@@ -53,6 +53,7 @@ FieldSlices make_field_slices(const Vector3I& sizes, int components, const Slice
 
 void add_field_to_slices(FieldSlices& slices, const Field3d& field, const Field3d* extra) {
     RECORD_TIMER;
+    const Mpi::DomainDecomp partition(field.sizes());
     for (FieldSlice& plane : slices) {
         const Vector3I sizes = plane.values.sizes();
         // Each iteration updates one plane node; no shared deposition/atomics.
@@ -62,6 +63,9 @@ void add_field_to_slices(FieldSlices& slices, const Field3d& field, const Field3
                 for (int k = 0; k < sizes.z(); ++k) {
                     Vector3I node(i, j, k);
                     node[plane.axis] = plane.position;
+                    if (!partition.contains(node.x(), node.y(), node.z())) {
+                        continue;
+                    }
                     for (int d = 0; d < field.nd(); ++d) {
                         double value = field(node.x(), node.y(), node.z(), d);
                         if (extra) {
@@ -73,4 +77,17 @@ void add_field_to_slices(FieldSlices& slices, const Field3d& field, const Field3
             }
         }
     }
+}
+
+void collect_slices(FieldSlices& slices) {
+    for (auto& plane : slices) {
+        Mpi::sum_to_root(plane.values.data().data(), static_cast<int>(plane.values.size()));
+    }
+}
+
+FieldSlices sample_slices(const SliceIndices& planes, const Field3d& field, const Field3d* extra) {
+    auto result = make_field_slices(field.sizes(), field.nd(), planes);
+    add_field_to_slices(result, field, extra);
+    collect_slices(result);
+    return result;
 }

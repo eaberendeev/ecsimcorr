@@ -10,57 +10,6 @@
 
 namespace Mpi {
 
-void allreduce_sparse_sum(double* values, int count) {
-    if (count <= 0 || num_procs() <= 1) {
-        return;
-    }
-    constexpr int width = 64;
-    const int blocks = (count - 1) / width + 1;
-    std::vector<unsigned char> active(static_cast<size_t>(blocks));
-#pragma omp parallel for schedule(static)
-    for (int b = 0; b < blocks; ++b) {
-        int any = 0;
-        const int first = b * width;
-        const int len = std::min(width, count - first);
-#pragma omp simd reduction(| : any)
-        for (int i = 0; i < len; ++i) {
-            any |= values[first + i] != 0.0;
-        }
-        active[b] = static_cast<unsigned char>(any);
-    }
-    allreduce(active.data(), blocks, Op::Max);
-
-    std::vector<int> offsets(static_cast<size_t>(blocks));
-    int total = 0;
-    for (int b = 0; b < blocks; ++b) {
-        offsets[b] = total;
-        if (active[b] != 0) {
-            total += std::min(width, count - b * width);
-        }
-    }
-    if (total == 0) {
-        return;
-    }
-    if (total > count / 2) {
-        allreduce(values, count, Op::Sum);
-        return;
-    }
-    std::vector<double> packed(static_cast<size_t>(total));
-#pragma omp parallel for schedule(static)
-    for (int b = 0; b < blocks; ++b) {
-        if (active[b] != 0) {
-            std::copy_n(values + b * width, std::min(width, count - b * width), packed.data() + offsets[b]);
-        }
-    }
-    allreduce(packed.data(), total, Op::Sum);
-#pragma omp parallel for schedule(static)
-    for (int b = 0; b < blocks; ++b) {
-        if (active[b] != 0) {
-            std::copy_n(packed.data() + offsets[b], std::min(width, count - b * width), values + b * width);
-        }
-    }
-}
-
 void DomainDecomp::init(const Vector3I& size) {
     global_size = size;
     const int nprocs = num_procs();
@@ -466,7 +415,7 @@ void FieldHalo::exchange_add_current(double* data, const Vector3I& origin, const
 
     if (nprocs > 1 && !can_halo_) {
         assert(origin == Vector3I(0, 0, 0) && alloc_size == size);
-        allreduce_sparse_sum(data, size.prod() * nd);
+        allreduce(data, size.prod() * nd, Op::Sum);
         for (int a = 0; a < 3; ++a) {
             if (periodic_[a]) {
                 fold_local_periodic(data, origin, alloc_size, size, nd, Vector3I(0, 0, 0), size, a, overlap);
@@ -485,10 +434,12 @@ void FieldHalo::exchange_add_current(double* data, const Vector3I& origin, const
             if (procs[a] <= 1) {
                 continue;
             }
-            Vector3I t_lo = lo, t_hi = hi;
-            for (int prev = 0; prev < a; ++prev) {
-                t_lo[prev] = pad_lo_[prev];
-                t_hi[prev] = pad_hi_[prev];
+            // A completed sweep cleared internal halos, but deposits beyond
+            // the periodic seam still need routing along the remaining axes.
+            Vector3I t_lo = pad_lo_, t_hi = pad_hi_;
+            for (int done = a + 1; done < 3; ++done) {
+                if (lo[done] > 0) t_lo[done] = lo[done];
+                if (hi[done] < size[done]) t_hi[done] = hi[done];
             }
             exchange_internal_axis<SlabOp::PackAndZero, SlabOp::UnpackAdd>(
                 data, origin, alloc_size, nd, t_lo, t_hi, a, coords, lo[a] - halo_, lo[a], hi[a], hi[a] - halo_,
@@ -525,7 +476,7 @@ void FieldHalo::exchange_add_current(double* data, const Vector3I& origin, const
 }
 
 void FieldHalo::gather_to_global(const double* src, const Vector3I& src_origin, const Vector3I& src_alloc, double* dst,
-                                 int nd) const {
+                                 int nd, bool root_only) const {
     const Vector3I size = decomp_.global_size;
     const int nprocs = num_procs();
     if (nprocs <= 1) {
@@ -546,9 +497,18 @@ void FieldHalo::gather_to_global(const double* src, const Vector3I& src_origin, 
     }
     SlabBuffer send_buf, recv_buf;
     send_buf.ensure(static_cast<size_t>(counts[rank]));
-    recv_buf.ensure(static_cast<size_t>(total));
+    if (!root_only || is_root()) {
+        recv_buf.ensure(static_cast<size_t>(total));
+    }
     transfer_box<SlabOp::Pack>(src, src_origin, src_alloc, nd, decomp_.local_begin, decomp_.local_end, send_buf.data());
-    allgatherv(send_buf.data(), counts[rank], recv_buf.data(), counts.data(), displs.data());
+    if (root_only) {
+        gather_to_root(send_buf.data(), counts[rank], recv_buf.data(), counts.data(), displs.data());
+        if (!is_root()) {
+            return;
+        }
+    } else {
+        allgatherv(send_buf.data(), counts[rank], recv_buf.data(), counts.data(), displs.data());
+    }
     for (int r = 0; r < nprocs; ++r) {
         const std::pair<Vector3I, Vector3I> box = decomp_.box_of(r);
         transfer_box<SlabOp::Unpack>(dst, Vector3I(0, 0, 0), size, nd, box.first, box.second,

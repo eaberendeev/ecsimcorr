@@ -93,7 +93,7 @@ struct MpiMatrixLayout {
     int end = 0;
     int local_n = 0;
     int row_base = 0;   // 0 when matrix stores only owned rows [0..local_n), else `start`
-    bool local_rows = false;
+    bool local_vectors;
     int halo_size = 0;
     int serve_total = 0;
     int nthr = 1;
@@ -157,9 +157,8 @@ struct MpiMatrixLayout {
         }
     }
 
-    MpiMatrixLayout(const Operator& matrix, bool mixed, const std::vector<int>& cuts = {}, bool is_local_rows = false,
-                    bool keep_halo_map = true)
-        : A(&matrix), local_rows(is_local_rows) {
+    MpiMatrixLayout(const Operator& matrix, const std::vector<int>& cuts)
+        : A(&matrix), local_vectors(!cuts.empty()) {
         const int rank = Mpi::proc_rank();
         const int nprocs = Mpi::num_procs();
         n = A->cols();
@@ -174,7 +173,7 @@ struct MpiMatrixLayout {
         start = displs[rank];
         end = start + counts[rank];
         local_n = end - start;
-        row_base = local_rows ? 0 : start;
+        row_base = local_vectors ? 0 : start;
         assert(row_base + local_n <= A->rows() && "matrix must contain all owned rows for this rank");
 
         if (nprocs > 1) {
@@ -213,30 +212,19 @@ struct MpiMatrixLayout {
                 }
                 std::sort(off_cols.begin(), off_cols.end());
             }
-            std::vector<std::vector<int>> requested(nprocs);
-            for (int col : off_cols) {
-                const int owner =
-                    static_cast<int>(std::upper_bound(displs.begin(), displs.end(), col) - displs.begin()) - 1;
-                assert(owner >= 0 && owner < nprocs && owner != rank);
-                requested[owner].push_back(col);
+            // Unknowns are contiguous by rank. Sorted remote columns are
+            // already in the order required by Alltoallv and the halo buffer.
+            halo_size = static_cast<int>(off_cols.size());
+            halo_map.assign(n, -1);
+            for (int i = 0; i < halo_size; ++i) {
+                halo_map[off_cols[i]] = i;
             }
-            halo_map.assign(static_cast<size_t>(n), -1);
-            std::vector<int> halo_cols;
-            halo_cols.reserve(off_cols.size());
-            std::vector<int> req_counts(nprocs, 0);
-            std::vector<int> req_displs(nprocs + 1, 0);
-            int halo_count = 0;
-            for (int owner = 0; owner < nprocs; ++owner) {
-                const std::vector<int>& cols = requested[owner];
-                req_counts[owner] = static_cast<int>(cols.size());
-                for (int col : cols) {
-                    halo_map[col] = halo_count++;
-                    halo_cols.push_back(col);
-                }
-            }
-            halo_size = halo_count;
+            std::vector<int> req_counts(nprocs), req_displs(nprocs + 1);
             for (int r = 0; r < nprocs; ++r) {
-                req_displs[r + 1] = req_displs[r] + req_counts[r];
+                const int limit = displs[r] + counts[r];
+                const auto next = std::lower_bound(off_cols.begin() + req_displs[r], off_cols.end(), limit);
+                req_displs[r + 1] = static_cast<int>(next - off_cols.begin());
+                req_counts[r] = req_displs[r + 1] - req_displs[r];
                 if (r != rank && req_counts[r] > 0) {
                     recv_peers.push_back(Mpi::PeerSlice{r, local_n + req_displs[r], req_counts[r]});
                 }
@@ -253,7 +241,7 @@ struct MpiMatrixLayout {
             }
             serve_total = serve_displs[nprocs];
             SmartPtr<int> incoming = (serve_total > 0) ? SmartPtr<int>(serve_total) : SmartPtr<int>();
-            Mpi::alltoallv(halo_cols.data(), req_counts.data(), req_displs.data(), incoming.get(), serve_counts.data(),
+            Mpi::alltoallv(off_cols.data(), req_counts.data(), req_displs.data(), incoming.get(), serve_counts.data(),
                            serve_displs.data());
             resize_buffer(serve_local, serve_total);
             for (int i = 0; i < serve_total; ++i) {
@@ -262,10 +250,18 @@ struct MpiMatrixLayout {
             }
         }
 
-        bind_subpattern(matrix, mixed);
-        if (!keep_halo_map) {
-            std::vector<int>().swap(halo_map);
+    }
+
+    template <class T>
+    void exchange(T* x, T* send) const {
+        if (recv_peers.empty() && send_peers.empty()) {
+            return;
         }
+#pragma omp parallel for schedule(static) if (serve_total >= 16384)
+        for (int i = 0; i < serve_total; ++i) {
+            send[i] = x[serve_local[i]];
+        }
+        Mpi::exchange_peers(x, send, recv_peers, send_peers, Mpi::Tag::SolverHalo);
     }
 
     // Bind a matrix whose sparsity pattern on owned rows is a subset of the
@@ -324,7 +320,7 @@ struct MpiMatrixLayout {
         }
     }
 
-    void copy_to_local(const Field3d& full, DistVector<double>& local, bool local_vectors) const {
+    void copy_to_local(const Field3d& full, DistVector<double>& local) const {
         if (local.size() != static_cast<size_t>(local_n) || local.halo != static_cast<size_t>(halo_size)) {
             local.resize_local(static_cast<size_t>(local_n), static_cast<size_t>(halo_size));
         }
@@ -336,7 +332,7 @@ struct MpiMatrixLayout {
         }
     }
 
-    void copy_from_local(const DistVector<double>& local, Field3d& full, bool local_vectors) const {
+    void copy_from_local(const DistVector<double>& local, Field3d& full) const {
         double* __restrict__ data = full.data().data();
         const double* __restrict__ src = local.data.get();
         const int offset = local_vectors ? 0 : start;
@@ -366,16 +362,7 @@ struct MpiMatrixView {
         const double* dvals = L->A->valuePtr();
         const float* fvals = L->float_values.get();
         T* xp = v.data.get();
-        if (!L->recv_peers.empty() || !L->send_peers.empty()) {
-            const int serve_total = L->serve_total;
-            const int* __restrict__ sloc = L->serve_local.get();
-            T* __restrict__ sbuf = send_buf.get();
-#pragma omp parallel for schedule(static) if (serve_total >= 16384)
-            for (int i = 0; i < serve_total; ++i) {
-                sbuf[i] = xp[sloc[i]];
-            }
-            Mpi::exchange_peers(xp, sbuf, L->recv_peers, L->send_peers, Mpi::Tag::SolverHalo);
-        }
+        L->exchange(xp, send_buf.get());
         if (res.size() != static_cast<size_t>(L->local_n)) {
             res.resize_local(static_cast<size_t>(L->local_n), static_cast<size_t>(L->halo_size));
         }
@@ -390,11 +377,10 @@ struct MpiMatrixView {
         T* resp = res.data.get();
         const int nthr = L->nthr;
         const int* rstarts = L->thread_row_starts.get();
-#pragma omp parallel num_threads(nthr)
-        {
-            const int tid = omp_get_thread_num();
-            const int r0 = rstarts[tid];
-            const int r1 = rstarts[tid + 1];
+#pragma omp parallel for schedule(static)
+        for (int block = 0; block < nthr; ++block) {
+            const int r0 = rstarts[block];
+            const int r1 = rstarts[block + 1];
             for (int r = r0; r < r1; ++r) {
                 const int row = row_base + r;
                 const int begin = outer[row] - inner_start;
@@ -825,14 +811,17 @@ template <bool unit_diag>
 static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d* diagonal, size_t& iters,
                               double& tol_error, double& divergenceNorm, const std::vector<int>& cuts = {},
                               std::shared_ptr<MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false,
-                              bool local_rows = false, bool local_vectors = false,
                               bool mixed = envOptions::useMixedPrecision()) {
     RECORD_TIMER;
     timer::commonTimer timerLayout("mpi layout");
     std::shared_ptr<MpiMatrixLayout> temporary;
     std::shared_ptr<MpiMatrixLayout>& saved = cache ? *cache : temporary;
     if (!saved) {
-        saved = std::make_shared<MpiMatrixLayout>(A, mixed, cuts, local_rows, is_subpattern);
+        saved = std::make_shared<MpiMatrixLayout>(A, cuts);
+        saved->bind_subpattern(A, mixed);
+        if (!is_subpattern) {
+            std::vector<int>().swap(saved->halo_map);
+        }
     } else if (is_subpattern) {
         saved->bind_subpattern(A, mixed);
     }
@@ -843,10 +832,10 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
     DistVector<double>& rhs_d = layout.scratch_rhs;
     DistVector<double>& x_d = layout.scratch_x;
     DistVector<double> diag_d;
-    layout.copy_to_local(rhs, rhs_d, local_vectors);
-    layout.copy_to_local(x, x_d, local_vectors);
+    layout.copy_to_local(rhs, rhs_d);
+    layout.copy_to_local(x, x_d);
     if constexpr (!unit_diag) {
-        layout.copy_to_local(*diagonal, diag_d, local_vectors);
+        layout.copy_to_local(*diagonal, diag_d);
     }
     const DistVector<double>* diag_d_ptr = unit_diag ? nullptr : &diag_d;
 
@@ -869,7 +858,7 @@ static bool solve_distributed(const Operator& A, const Field3d& rhs, Field3d& x,
             layout.scratch_corr, &(*layout.scratch_work_f), [&]() { return &layout.ensure_work_d(); }, iters, tol_error,
             divergenceNorm);
     }
-    layout.copy_from_local(x_d, x, local_vectors);
+    layout.copy_from_local(x_d, x);
     return ok;
 }
 
@@ -921,21 +910,45 @@ bool bicgstab_iteration(const Operator& A, const VectorType& rhs, VectorType& x,
 template bool bicgstab_iteration<Field3d>(const Operator& A, const Field3d& rhs, Field3d& x, const Field3d& diagonal,
                                           size_t& iters, double& tol_error, double& divergenceNorm);
 
-std::shared_ptr<MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts,
-                                                    bool local_rows, bool mixed_precision) {
-    return std::make_shared<MpiMatrixLayout>(pattern, mixed_precision, cuts, local_rows,
-                                             /*keep_halo_map=*/true);
+std::shared_ptr<MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts) {
+    return std::make_shared<MpiMatrixLayout>(pattern, cuts);
+}
+
+// The predictor pattern contains both I-M and L. Import the needed columns
+// without rebinding the matrix currently used for Krylov iterations.
+Field3d apply_owned(const Operator& A, const Field3d& owned, MpiMatrixLayout& layout) {
+    assert(owned.size() == layout.local_n && A.rows() >= layout.local_n);
+    Field3d result(layout.local_n);
+    const double* x = owned.data().data();
+    if (Mpi::num_procs() > 1) {
+        layout.copy_to_local(owned, layout.scratch_x);
+        mpi_solver::resize_buffer(layout.scratch_send_d, layout.serve_total);
+        layout.exchange(layout.scratch_x.data.get(), layout.scratch_send_d.get());
+        x = layout.scratch_x.data.get();
+    }
+    const int begin = layout.start, end = layout.end;
+    const int* map = layout.halo_map.data();
+#pragma omp parallel for schedule(static)
+    for (int r = 0; r < layout.local_n; ++r) {
+        double sum = 0;
+        for (Operator::InnerIterator it(A, r); it; ++it) {
+            const int c = it.col();
+            const int local = c >= begin && c < end ? c - begin : layout.local_n + map[c];
+            sum += it.value() * x[local];
+        }
+        result[r] = sum;
+    }
+    return result;
 }
 
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution, const std::vector<int>& cuts,
-                          std::shared_ptr<MpiMatrixLayout>* cache, bool is_subpattern, bool local_rows,
-                          bool local_vectors, bool mixed_precision) {
+                          std::shared_ptr<MpiMatrixLayout>* cache, bool is_subpattern, bool mixed_precision) {
     RECORD_TIMER;
     size_t iterations = SLE_SOLVER_MAX_ITERATIONS;
     double error = SLE_SOLVER_TOLERANCE;
     double divergence = -1.0;
     if (!solve_distributed<true>(A, rhs, solution, nullptr, iterations, error, divergence, cuts, cache, is_subpattern,
-                                 local_rows, local_vectors, mixed_precision) ||
+                                 mixed_precision) ||
         !std::isfinite(error)) {
         throw std::runtime_error("field solver failed after " + std::to_string(iterations) +
                                  " iterations; relative residual=" + std::to_string(error));

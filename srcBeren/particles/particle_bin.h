@@ -242,17 +242,12 @@ class ParticleBin {
         using pointer = void;
         using reference = const Particle;
         using iterator_category = std::input_iterator_tag;
-        using iterator_concept = std::random_access_iterator_tag;
 
         const ParticleBin* bin = nullptr;
         uint32_t idx = 0;
 
         const Particle operator*() const noexcept {
             return bin->get(static_cast<int>(idx));
-        }
-
-        const Particle operator[](difference_type n) const noexcept {
-            return bin->get(static_cast<int>(idx) + static_cast<int>(n));
         }
 
         const_iterator& operator++() noexcept {
@@ -266,62 +261,7 @@ class ParticleBin {
             return tmp;
         }
 
-        const_iterator& operator--() noexcept {
-            --idx;
-            return *this;
-        }
-
-        const_iterator operator--(int) noexcept {
-            auto tmp = *this;
-            --idx;
-            return tmp;
-        }
-
-        const_iterator& operator+=(difference_type n) noexcept {
-            idx = static_cast<uint32_t>(static_cast<difference_type>(idx) + n);
-            return *this;
-        }
-
-        const_iterator& operator-=(difference_type n) noexcept {
-            idx = static_cast<uint32_t>(static_cast<difference_type>(idx) - n);
-            return *this;
-        }
-
-        const_iterator operator+(difference_type n) const noexcept {
-            return {bin, static_cast<uint32_t>(static_cast<difference_type>(idx) + n)};
-        }
-
-        const_iterator operator-(difference_type n) const noexcept {
-            return {bin, static_cast<uint32_t>(static_cast<difference_type>(idx) - n)};
-        }
-
-        difference_type operator-(const const_iterator& o) const noexcept {
-            return static_cast<difference_type>(idx) - static_cast<difference_type>(o.idx);
-        }
-
-        bool operator==(const const_iterator& o) const noexcept {
-            return idx == o.idx;
-        }
-
-        bool operator!=(const const_iterator& o) const noexcept {
-            return idx != o.idx;
-        }
-
-        bool operator<(const const_iterator& o) const noexcept {
-            return idx < o.idx;
-        }
-
-        bool operator<=(const const_iterator& o) const noexcept {
-            return idx <= o.idx;
-        }
-
-        bool operator>(const const_iterator& o) const noexcept {
-            return idx > o.idx;
-        }
-
-        bool operator>=(const const_iterator& o) const noexcept {
-            return idx >= o.idx;
-        }
+        bool operator==(const const_iterator&) const noexcept = default;
     };
 
     const_iterator begin() const noexcept {

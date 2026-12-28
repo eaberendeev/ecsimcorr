@@ -64,7 +64,7 @@ void test_constant_fields_with_zero_lmat2() {
     // A constant B has zero discrete curl; build that term explicitly instead
     // of assuming it vanishes so the production RHS is exercised.
     Field3d curl_b(simulation.domain.size(), 3);
-    curl_b = simulation.maxwell.curlB * simulation.fieldB;
+    curl_b = assemble_maxwell_stencils(simulation.domain, simulation.bc_handler).curlB * simulation.fieldB;
     check::near(curl_b.norm(), 0.0, 1e-14, "constant B must have zero discrete curl");
 
     simulation.predict_electric_field(simulation.fieldEp, simulation.fieldE, simulation.fieldE_external,
@@ -117,7 +117,7 @@ void test_synthetic_diagonal_lmat2() {
     }
 
     Field3d curl_b(simulation.domain.size(), 3);
-    curl_b = simulation.maxwell.curlB * simulation.fieldB;
+    curl_b = assemble_maxwell_stencils(simulation.domain, simulation.bc_handler).curlB * simulation.fieldB;
     check::near(curl_b.norm(), 0.0, 1e-14, "constant B must have zero discrete curl");
 
     simulation.predict_electric_field(simulation.fieldEp, simulation.fieldE, simulation.fieldE_external,
@@ -170,7 +170,7 @@ void test_external_field_path() {
     }
 
     Field3d curl_b(simulation.domain.size(), 3);
-    curl_b = simulation.maxwell.curlB * simulation.fieldB;
+    curl_b = assemble_maxwell_stencils(simulation.domain, simulation.bc_handler).curlB * simulation.fieldB;
     check::near(curl_b.norm(), 0.0, 1e-14, "constant B must have zero discrete curl");
 
     // This is the external-field predictor used by make_step: Lmat2 carries
@@ -217,10 +217,11 @@ void test_ecsim_corr_correct_e_constant_fields() {
 
     // The Corr solve_electric_field_from_deposited_current RHS is E + dt*(curlB*B - J) + Mmat*E. For constant
     // fields curlB*B=0 and Mmat*E=0, so the correction reduces to E - dt*J.
-    const Field3d curl_b = simulation.maxwell.curlB * simulation.fieldB;
+    const Field3d curl_b = assemble_maxwell_stencils(simulation.domain, simulation.bc_handler).curlB * simulation.fieldB;
     check::near(curl_b.norm(), 0.0, 1e-14, "constant B must have zero discrete curl");
-    const Field3d m_times_e = simulation.field_system.M * simulation.fieldE;
-    check::near(m_times_e.norm(), 0.0, 1e-14, "constant E must be annihilated by Mmat");
+    Field3d constant_rhs = simulation.fieldE;
+    simulation.field_system.endpoint_rhs(simulation.fieldE, curl_b, simulation.fieldJe, 0.0, constant_rhs);
+    check::near((constant_rhs - simulation.fieldE).norm(), 0.0, 1e-14, "constant E must be annihilated by Mmat");
 
     simulation.solve_electric_field_from_deposited_current(simulation.fieldEn, simulation.fieldE, simulation.fieldB,
                                                            simulation.fieldJe, simulation.dt_);

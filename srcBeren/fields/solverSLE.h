@@ -155,7 +155,7 @@ struct MpiMatrixLayout;
 }
 
 // Solve A * solution = rhs using distributed row-partitioned BiCGSTAB (with optional
-// mixed-precision refinement). Supply `cuts` for a row-distributed matrix.
+// mixed-precision refinement). With cuts, A, rhs and solution contain only owned rows.
 // - If `cache` is provided with `is_subpattern == false`, the matrix and its values are
 //   assumed immutable (e.g. I-M) and the entire layout is reused without rebuilding.
 // - If `cache` is provided with `is_subpattern == true`, the cached halo communication
@@ -163,10 +163,8 @@ struct MpiMatrixLayout;
 //   indices and float values are refreshed in one parallel pass.
 double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& solution, const std::vector<int>& cuts = {},
                           std::shared_ptr<mpi_solver::MpiMatrixLayout>* cache = nullptr, bool is_subpattern = false,
-                          bool local_rows = false, bool local_vectors = false,
                           bool mixed_precision = envOptions::useMixedPrecision());
 
 // Build a reusable halo communication layout from a superset sparsity pattern (e.g. L).
-std::shared_ptr<mpi_solver::MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts,
-                                                                bool local_rows = false,
-                                                                bool mixed_precision = envOptions::useMixedPrecision());
+std::shared_ptr<mpi_solver::MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts);
+Field3d apply_owned(const Operator& A, const Field3d& owned, mpi_solver::MpiMatrixLayout& layout);

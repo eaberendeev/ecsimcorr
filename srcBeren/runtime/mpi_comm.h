@@ -21,7 +21,7 @@
 #endif
 
 // Homogeneous-cluster MPI layer: all <mpi.h> calls and BEREN_USE_MPI compile
-// guards live in this single header. Plain POD structs (e.g. Particle, Event)
+// guards live in this single header. Plain POD structs (e.g. Particle)
 // are transferred as raw bytes assuming identical ABI/endianness across ranks.
 namespace Mpi {
 
@@ -43,10 +43,6 @@ enum class Tag : int {
     CurrentCopyHi = 495,
     RecoveryChunkSize = 610,
     RecoveryChunkData = 611,
-    ProfileHeader = 701,
-    ProfileEvents = 702,
-    ProfileNameOffsets = 703,
-    ProfileStrings = 704,
 };
 
 constexpr Tag axis_tag(Tag base, int axis) noexcept {
@@ -218,20 +214,6 @@ inline int proc_rank() noexcept {
     int value = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &value);
     return value;
-}
-
-inline double wtime() noexcept {
-    return initialized() ? MPI_Wtime() : 0.0;
-}
-
-inline bool wtime_is_global() noexcept {
-    if (!initialized()) {
-        return true;
-    }
-    void* val = nullptr;
-    int flag = 0;
-    MPI_Comm_get_attr(MPI_COMM_WORLD, MPI_WTIME_IS_GLOBAL, &val, &flag);
-    return flag != 0 && val != nullptr && (*static_cast<int*>(val) != 0);
 }
 
 template <typename T>
@@ -446,14 +428,6 @@ inline int proc_rank() noexcept {
     return 0;
 }
 
-inline double wtime() noexcept {
-    return 0.0;
-}
-
-inline bool wtime_is_global() noexcept {
-    return true;
-}
-
 template <typename T>
 inline void allreduce(T*, int, Op) noexcept {
 }
@@ -554,12 +528,32 @@ inline void root_io(Fn&& action, const std::string& fallback_error) {
     }
 }
 
-// Sparse block-masked sum allreduce for fields that are zero in most of
-// the domain (e.g. symplectic currents or tiny-grid fallback).
-void allreduce_sparse_sum(double* values, int count);
+// Output collectives. Only the writer needs the assembled samples.
+inline void sum_to_root(double* data, int count) {
+#ifdef BEREN_USE_MPI
+    if (num_procs() > 1 && count > 0) {
+        MPI_Reduce(is_root() ? MPI_IN_PLACE : data, data, count, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+    }
+#else
+    (void) data;
+    (void) count;
+#endif
+}
 
-// Single source of truth for 3D Cartesian rank decomposition shared by
-// particle containers (CellArray), local fields, and EcsimFieldSystem.
+inline void gather_to_root(const double* src, int count, double* dst, const int* counts, const int* displs) {
+#ifdef BEREN_USE_MPI
+    if (num_procs() > 1) {
+        MPI_Gatherv(src, count, MPI_DOUBLE, dst, counts, displs, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+        return;
+    }
+#else
+    (void) counts;
+    (void) displs;
+#endif
+    std::copy_n(src, count, dst);
+}
+
+// Shared Cartesian partition of field nodes and particle cells.
 struct DomainDecomp {
     Vector3I global_size{0, 0, 0};
     Vector3I procs{1, 1, 1};
@@ -687,7 +681,7 @@ class FieldHalo {
     // Gather every rank's owned box [lo, hi) from `src` (local or global layout)
     // into a globally complete buffer `dst` (global layout origin={0,0,0}, size=global_size).
     void gather_to_global(const double* src, const Vector3I& src_origin, const Vector3I& src_alloc, double* dst,
-                          int nd = 3) const;
+                          int nd = 3, bool root_only = false) const;
 
     void gather_all_global(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd = 3) const;
 

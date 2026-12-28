@@ -13,24 +13,14 @@
 
 namespace local_fields {
 
-inline double csr_row_dot(const int* __restrict__ outer, const int* __restrict__ inner, const double* __restrict__ vals,
-                          int row, const double* __restrict__ x) noexcept {
-    double sum = 0.0;
-    for (int k = outer[row]; k < outer[row + 1]; ++k) {
-        sum += vals[k] * x[inner[k]];
+// Apply one row of a Yee stencil to a field or a pointwise expression.
+template <class Field>
+inline double stencil_value(const Operator& op, int row, const Field& field) {
+    double value = 0.0;
+    for (Operator::InnerIterator term(op, row); term; ++term) {
+        value += term.value() * field(term.col());
     }
-    return sum;
-}
-
-inline double csr_row_dot_sum(const int* __restrict__ outer, const int* __restrict__ inner,
-                              const double* __restrict__ vals, int row, const double* __restrict__ a,
-                              const double* __restrict__ b) noexcept {
-    double sum = 0.0;
-    for (int k = outer[row]; k < outer[row + 1]; ++k) {
-        const int col = inner[k];
-        sum += vals[k] * (a[col] + b[col]);
-    }
-    return sum;
+    return value;
 }
 
 // Shared local-box storage, halo exchange, and owned-row stencil slicing used
@@ -110,39 +100,38 @@ class LocalFieldGrid {
                                local.nd());
     }
 
-    Operator slice_operator(const Operator& global_op) const {
-        const int lr_n = static_cast<int>(global_storage_rows_.size());
-        Operator loc(lr_n, local_field_dofs());
-        int* out_outer = loc.outerIndexPtr();
-        out_outer[0] = 0;
-        const int* g_outer = global_op.outerIndexPtr();
-        const int* g_inner = global_op.innerIndexPtr();
-        const double* g_vals = global_op.valuePtr();
-        for (int lr = 0; lr < lr_n; ++lr) {
-            const int s = global_storage_rows_[lr];
-            out_outer[lr + 1] = out_outer[lr] + (g_outer[s + 1] - g_outer[s]);
-        }
-        loc.resizeNonZeros(out_outer[lr_n]);
-        int* out_inner = loc.innerIndexPtr();
-        double* out_vals = loc.valuePtr();
+    int to_global_flat(int local) const {
+        const int node = local / 3;
+        const int z = node % local_alloc_size_.z();
+        const int y = node / local_alloc_size_.z() % local_alloc_size_.y();
+        const int x = node / local_alloc_size_.z() / local_alloc_size_.y();
+        return domain_.vind(x + local_origin_.x(), y + local_origin_.y(), z + local_origin_.z(), local % 3);
+    }
+
+    template <class Update>
+    void for_each_component(Update update) const {
 #pragma omp parallel for schedule(static)
-        for (int lr = 0; lr < lr_n; ++lr) {
-            const int s = global_storage_rows_[lr], begin = g_outer[s], len = g_outer[s + 1] - begin;
-            const int dst = out_outer[lr];
-            for (int q = 0; q < len; ++q) {
-                out_inner[dst + q] = to_local_flat(g_inner[begin + q]);
-                out_vals[dst + q] = g_vals[begin + q];
-            }
+        for (int row = 0; row < std::ssize(local_storage_rows_); ++row) {
+            update(local_storage_rows_[row]);
         }
-        return loc;
     }
 
-    void apply_local(const Operator& local_op, const Field3d& in, Field3d& out) const {
-        apply_local_impl<false>(local_op, in, 1.0, out);
+    // Consume each result immediately. No intermediate field or second grid pass.
+    template <class Field, class Update>
+    void apply_stencil(const Operator& op, const Field& field, Update update) const {
+        assert(op.rows() == std::ssize(local_storage_rows_));
+#pragma omp parallel for schedule(static)
+        for (int row = 0; row < op.rows(); ++row) {
+            update(local_storage_rows_[row], stencil_value(op, row, field));
+        }
     }
 
-    void add_scaled_local(const Operator& local_op, const Field3d& in, double alpha, Field3d& out) const {
-        apply_local_impl<true>(local_op, in, alpha, out);
+    void apply_local(const Operator& op, const Field3d& field, Field3d& out) const {
+        apply_stencil(op, field, [&](int i, double value) { out[i] = value; });
+    }
+
+    void add_scaled_local(const Operator& op, const Field3d& field, double alpha, Field3d& out) const {
+        apply_stencil(op, field, [&](int i, double value) { out[i] += alpha * value; });
     }
 
     const Domain& domain() const noexcept {
@@ -174,26 +163,6 @@ class LocalFieldGrid {
     }
 
    private:
-    template <bool Add>
-    void apply_local_impl(const Operator& local_op, const Field3d& in, double alpha, Field3d& out) const {
-        const int lr_n = static_cast<int>(local_storage_rows_.size());
-        const int* __restrict__ srows = local_storage_rows_.data();
-        const int* __restrict__ outer = local_op.outerIndexPtr();
-        const int* __restrict__ inner = local_op.innerIndexPtr();
-        const double* __restrict__ vals = local_op.valuePtr();
-        const double* __restrict__ in_ptr = in.data().data();
-        double* __restrict__ out_ptr = out.data().data();
-#pragma omp parallel for schedule(static)
-        for (int lr = 0; lr < lr_n; ++lr) {
-            const double dot = csr_row_dot(outer, inner, vals, lr, in_ptr);
-            if constexpr (Add) {
-                out_ptr[srows[lr]] += alpha * dot;
-            } else {
-                out_ptr[srows[lr]] = dot;
-            }
-        }
-    }
-
     Domain domain_;
     std::array<bool, 3> periodic_{false, false, false};
     Mpi::FieldHalo halo_;

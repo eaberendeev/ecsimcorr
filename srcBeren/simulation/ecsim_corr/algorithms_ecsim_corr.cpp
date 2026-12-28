@@ -61,12 +61,12 @@ void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& E
         field_system.allocate_field(rhs_scratch_, E.nd());
     }
     if (precomputed_curlB) {
-        field_system.fused_endpoint_rhs_into(E, *precomputed_curlB, J, dt, rhs_scratch_);
+        field_system.endpoint_rhs(E, *precomputed_curlB, J, dt, rhs_scratch_);
     } else {
         Field3d curlB_tmp;
         field_system.allocate_field(curlB_tmp, B.nd());
         field_system.compute_curlB(B, curlB_tmp);
-        field_system.fused_endpoint_rhs_into(E, curlB_tmp, J, dt, rhs_scratch_);
+        field_system.endpoint_rhs(E, curlB_tmp, J, dt, rhs_scratch_);
     }
     const Field3d rhs_local = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
     Field3d solution = field_system.restrict_local(E);
