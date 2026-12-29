@@ -10,7 +10,11 @@ namespace {
 // E uses forward Yee differences, B uses backward differences.
 template <class Add>
 void curl_row(const Domain& domain, const FieldBoundaryConditions& bc, int row, FieldType field, Add add) {
-    const auto [i, j, k, d] = domain.grid.pos_vind_range(row);
+    const std::array<int, 4> coord = domain.grid.pos_vind_range(row);
+    const int i = coord[0];
+    const int j = coord[1];
+    const int k = coord[2];
+    const int d = coord[3];
     const bool forward = field == FieldType::ELECTRIC;
     const FieldType target = forward ? FieldType::MAGNETIC : FieldType::ELECTRIC;
     bool periodic[] = {bc.is_periodic(0), bc.is_periodic(1), bc.is_periodic(2)};
@@ -47,7 +51,7 @@ void assemble_divE(Operator& mat, const Domain& domain, const FieldBoundaryCondi
     RECORD_TIMER;
 
     std::vector<Trip> trips;
-    const auto size = domain.size();
+    const Vector3I size = domain.size();
     int totalSize = size.x() * size.y() * size.z() * 6;
     trips.reserve(totalSize);
 
@@ -102,7 +106,7 @@ MaxwellStencils assemble_maxwell_stencils(const Domain& domain, const FieldBound
 }
 
 LocalCurls assemble_local_curls(const local_fields::LocalFieldGrid& grid, const FieldBoundaryConditions& bc) {
-    const auto& rows = grid.global_storage_rows();
+    const std::vector<int>& rows = grid.global_storage_rows();
     const int n = grid.local_field_dofs();
     auto assemble = [&](FieldType field) {
         std::vector<Trip> entries;
@@ -148,7 +152,7 @@ Field3d yee_divergence(const Field3d& field, const Domain& domain, const FieldBo
     assert(!field.is_local());
     bool periodic[] = {bc.is_periodic(0), bc.is_periodic(1), bc.is_periodic(2)};
     Field3d result = Field3d::Zero(domain.size(), 1);
-    const auto size = domain.size();
+    const Vector3I size = domain.size();
 #pragma omp parallel for collapse(3) schedule(static)
     for (int i = 0; i < size.x(); ++i) {
         for (int j = 0; j < size.y(); ++j) {

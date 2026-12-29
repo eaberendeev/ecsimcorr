@@ -456,7 +456,40 @@ def main():
                     )
         print("  PASS recovery_restart np=4->np=2 vs continuous np=1")
 
-        # 5. Optional per-rank Chrome-trace JSON check.
+        # 8. Rank-local failure must terminate all ranks under mpirun without hanging.
+        fail_dir = p1_dir / "restart_corrupt_np4"
+        fail_dir.mkdir(parents=True, exist_ok=True)
+        # Corrupt the particle backup for a restart copy so a non-root rank hits an invalid record.
+        corrupt_root = root / "corrupt_recovery_case"
+        corrupt_rec = corrupt_root / "Recovery"
+        shutil.copytree(p1_dir / "Recovery", corrupt_rec)
+        electrons_file = corrupt_rec / "Particles" / "Electrons.backup"
+        raw = bytearray(electrons_file.read_bytes())
+        # Overwrite the last double (vz of the last particle, read by rank 3) with NaN.
+        raw[-8:] = b"\x00\x00\x00\x00\x00\x00\xf8\x7f"
+        electrons_file.write_bytes(bytes(raw))
+        corrupt_run = corrupt_root / "run_np4"
+        corrupt_run.mkdir(parents=True, exist_ok=True)
+        (corrupt_run / "system_config.json").write_text(json.dumps(sys_p2, indent=2))
+        (corrupt_run / "particles_config.json").write_text(json.dumps(particles, indent=2))
+        env = os.environ.copy()
+        env["OMP_NUM_THREADS"] = str(args.threads)
+        env["OMP_DYNAMIC"] = "FALSE"
+        res = subprocess.run(
+            [mpirun, "-np", "4", str(binary)],
+            cwd=corrupt_run,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=args.timeout,
+        )
+        if res.returncode == 0:
+            raise AssertionError("rank_local_failure: expected non-zero exit when rank 3 reads NaN particle")
+        if "[rank " not in res.stderr and "Fatal error" not in res.stderr:
+            raise AssertionError(f"rank_local_failure: missing fatal rank diagnostic in stderr:\n{res.stderr}")
+        print(f"  PASS rank_local_failure np=4 (exit={res.returncode}, terminated cleanly)")
+
+        # 9. Optional unified Chrome-trace JSON check.
         if args.check_profiler:
             prof_dir = root / "profiler_np4"
             sys_prof = make_system("ecsim_corr", [12, 12, 12], 0.5, 0.5, 2, periodic_bc)
@@ -464,22 +497,18 @@ def main():
                 binary, mpirun, prof_dir, sys_prof, particles, 4, args.threads, args.timeout,
                 extra_env={"TIMER_START_STEP": "1", "TIMER_END_STEP": "2", "TIMERED_SIM_STEPS": "2"},
             )
-            merger = Path(__file__).resolve().parents[2] / "PlotScripts/merge_profiles.py"
-            merged = prof_dir / "merged.json"
-            subprocess.run([sys.executable, merger, *sorted(prof_dir.glob("profile_it_2.rank-*.json")), "-o", merged],
-                           check=True)
-            trace = json.loads(merged.read_text())
-            for rank in range(4):
-                events = json.loads((prof_dir / f"profile_it_2.rank-{rank}.json").read_text())
-                if not events or any(event["pid"] != rank for event in events):
-                    raise AssertionError(f"Invalid trace for rank {rank}")
-
+            profile_path = prof_dir / "profile_it_2.json"
+            if not profile_path.is_file():
+                raise AssertionError(f"Expected unified profile JSON {profile_path}")
+            if list(prof_dir.glob("profile_it_2.rank-*.json")):
+                raise AssertionError("Unexpected per-rank profile files; expected a single unified JSON")
+            trace = json.loads(profile_path.read_text())
             pids = {ev["pid"] for ev in trace if "pid" in ev}
             if pids != {0, 1, 2, 3}:
-                raise AssertionError(f"Expected pids {{0,1,2,3}} in rank profiles, got {pids}")
+                raise AssertionError(f"Expected pids {{0,1,2,3}} in unified profile JSON, got {pids}")
             if any(not ev.get("name") for ev in trace):
-                raise AssertionError("Found empty event name in rank profiles JSON")
-            print(f"  PASS profiler_rank_json ({len(trace)} events across pids={sorted(pids)})")
+                raise AssertionError("Found empty event name in unified profile JSON")
+            print(f"  PASS profiler_unified_json ({len(trace)} events across pids={sorted(pids)})")
 
     print("All MPI consistency checks passed.")
     return 0

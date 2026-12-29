@@ -147,15 +147,15 @@ class Array3D {
     }
 
    private:
-    std::vector<T> data_;
-    Vector3I size_;
-
     bool checkIndex(int i, int j, int k) const {
         assert(i >= 0 && i < size_[0]);
         assert(j >= 0 && j < size_[1]);
         assert(k >= 0 && k < size_[2]);
         return true;
     }
+
+    std::vector<T> data_;
+    Vector3I size_;
 };
 
 template <typename T>
@@ -190,7 +190,7 @@ class CellArray {
     }
 
     void resize(int n1, int n2, int n3) {
-        decomp_.init(Vector3I(n1, n2, n3));
+        decomp_ = Mpi::DomainDecomp(Vector3I(n1, n2, n3));
         data_.resize(static_cast<size_t>(decomp_.local_extent().prod()));
     }
 
@@ -230,7 +230,7 @@ class CellArray {
         k = rem % nz;
     }
 
-    void global_coords(int local, int& i, int& j, int& k) const {
+    Vector3I global_coords(int local) const {
         assert(local >= 0 && local < local_size());
         const Vector3I begin = decomp_.local_begin;
         const Vector3I ext = decomp_.local_extent();
@@ -238,17 +238,12 @@ class CellArray {
         const int rem = local % (ext.y() * ext.z());
         const int lj = rem / ext.z();
         const int lk = rem % ext.z();
-        i = begin.x() + li;
-        j = begin.y() + lj;
-        k = begin.z() + lk;
+        return Vector3I(begin.x() + li, begin.y() + lj, begin.z() + lk);
     }
 
     int global_index(int local) const {
-        int i = 0;
-        int j = 0;
-        int k = 0;
-        global_coords(local, i, j, k);
-        return (i * decomp_.global_size.y() + j) * decomp_.global_size.z() + k;
+        const Vector3I c = global_coords(local);
+        return (c.x() * decomp_.global_size.y() + c.y()) * decomp_.global_size.z() + c.z();
     }
 
     T& operator()(int i, int j, int k) {
@@ -409,14 +404,14 @@ class Array2D {
     }
 
    private:
-    std::vector<T> data_;
-    int2 size_;
-
     bool checkIndex(int i, int j) const {
         assert(i >= 0 && i < size_[0]);
         assert(j >= 0 && j < size_[1]);
         return true;
     }
+
+    std::vector<T> data_;
+    int2 size_;
 };
 
 template <typename T>

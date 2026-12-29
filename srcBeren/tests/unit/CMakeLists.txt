@@ -62,6 +62,7 @@ foreach(test_name IN LISTS UNIT_TARGETS)
             beren_io
             beren_runtime
             configuration
+            beren_test_mpi
         )
     endif()
     install(TARGETS ${test_name} DESTINATION ${BIN_PATH})

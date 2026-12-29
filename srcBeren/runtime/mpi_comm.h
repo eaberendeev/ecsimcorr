@@ -8,13 +8,16 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "core/vector3.h"
+#include "runtime/profiler.h"
 
 #ifdef BEREN_USE_MPI
 #include <mpi.h>
@@ -31,35 +34,103 @@ enum class Tag : int {
     MatrixGather = 101,
     SolverGather = 201,
     SolverHalo = 301,
-    HaloPeriodicLo = 410,
-    HaloPeriodicHi = 420,
-    HaloInternalLo = 430,
-    HaloInternalHi = 440,
-    CurrentInternalLo = 450,
-    CurrentInternalHi = 460,
-    CurrentPeriodicLo = 470,
-    CurrentPeriodicHi = 480,
-    CurrentCopyLo = 490,
-    CurrentCopyHi = 495,
+    HaloPeriodicLoX = 410,
+    HaloPeriodicLoY = 411,
+    HaloPeriodicLoZ = 412,
+    HaloPeriodicHiX = 420,
+    HaloPeriodicHiY = 421,
+    HaloPeriodicHiZ = 422,
+    HaloInternalLoX = 430,
+    HaloInternalLoY = 431,
+    HaloInternalLoZ = 432,
+    HaloInternalHiX = 440,
+    HaloInternalHiY = 441,
+    HaloInternalHiZ = 442,
+    CurrentInternalLoX = 450,
+    CurrentInternalLoY = 451,
+    CurrentInternalLoZ = 452,
+    CurrentInternalHiX = 460,
+    CurrentInternalHiY = 461,
+    CurrentInternalHiZ = 462,
+    CurrentPeriodicLoX = 470,
+    CurrentPeriodicLoY = 471,
+    CurrentPeriodicLoZ = 472,
+    CurrentPeriodicHiX = 480,
+    CurrentPeriodicHiY = 481,
+    CurrentPeriodicHiZ = 482,
+    CurrentCopyLoX = 490,
+    CurrentCopyLoY = 491,
+    CurrentCopyLoZ = 492,
+    CurrentCopyHiX = 495,
+    CurrentCopyHiY = 496,
+    CurrentCopyHiZ = 497,
     RecoveryChunkSize = 610,
     RecoveryChunkData = 611,
+    ProfileHeader = 701,
+    ProfileEvents = 702,
+    ProfileNameOffsets = 703,
+    ProfileStrings = 704,
 };
 
-constexpr Tag axis_tag(Tag base, int axis) noexcept {
-    return static_cast<Tag>(static_cast<int>(base) + axis);
-}
+using AxisTags = std::array<Tag, 3>;
 
-// Each axis-indexed tag occupies [base, base + 2]; verify ranges never overlap.
-static_assert(static_cast<int>(Tag::HaloPeriodicLo) + 3 <= static_cast<int>(Tag::HaloPeriodicHi));
-static_assert(static_cast<int>(Tag::HaloPeriodicHi) + 3 <= static_cast<int>(Tag::HaloInternalLo));
-static_assert(static_cast<int>(Tag::HaloInternalLo) + 3 <= static_cast<int>(Tag::HaloInternalHi));
-static_assert(static_cast<int>(Tag::HaloInternalHi) + 3 <= static_cast<int>(Tag::CurrentInternalLo));
-static_assert(static_cast<int>(Tag::CurrentInternalLo) + 3 <= static_cast<int>(Tag::CurrentInternalHi));
-static_assert(static_cast<int>(Tag::CurrentInternalHi) + 3 <= static_cast<int>(Tag::CurrentPeriodicLo));
-static_assert(static_cast<int>(Tag::CurrentPeriodicLo) + 3 <= static_cast<int>(Tag::CurrentPeriodicHi));
-static_assert(static_cast<int>(Tag::CurrentPeriodicHi) + 3 <= static_cast<int>(Tag::CurrentCopyLo));
-static_assert(static_cast<int>(Tag::CurrentCopyLo) + 3 <= static_cast<int>(Tag::CurrentCopyHi));
-static_assert(static_cast<int>(Tag::CurrentCopyHi) + 3 <= static_cast<int>(Tag::RecoveryChunkSize));
+inline constexpr AxisTags kHaloPeriodicLo = {Tag::HaloPeriodicLoX, Tag::HaloPeriodicLoY, Tag::HaloPeriodicLoZ};
+inline constexpr AxisTags kHaloPeriodicHi = {Tag::HaloPeriodicHiX, Tag::HaloPeriodicHiY, Tag::HaloPeriodicHiZ};
+inline constexpr AxisTags kHaloInternalLo = {Tag::HaloInternalLoX, Tag::HaloInternalLoY, Tag::HaloInternalLoZ};
+inline constexpr AxisTags kHaloInternalHi = {Tag::HaloInternalHiX, Tag::HaloInternalHiY, Tag::HaloInternalHiZ};
+inline constexpr AxisTags kCurrentInternalLo = {Tag::CurrentInternalLoX, Tag::CurrentInternalLoY,
+                                                Tag::CurrentInternalLoZ};
+inline constexpr AxisTags kCurrentInternalHi = {Tag::CurrentInternalHiX, Tag::CurrentInternalHiY,
+                                                Tag::CurrentInternalHiZ};
+inline constexpr AxisTags kCurrentPeriodicLo = {Tag::CurrentPeriodicLoX, Tag::CurrentPeriodicLoY,
+                                                Tag::CurrentPeriodicLoZ};
+inline constexpr AxisTags kCurrentPeriodicHi = {Tag::CurrentPeriodicHiX, Tag::CurrentPeriodicHiY,
+                                                Tag::CurrentPeriodicHiZ};
+inline constexpr AxisTags kCurrentCopyLo = {Tag::CurrentCopyLoX, Tag::CurrentCopyLoY, Tag::CurrentCopyLoZ};
+inline constexpr AxisTags kCurrentCopyHi = {Tag::CurrentCopyHiX, Tag::CurrentCopyHiY, Tag::CurrentCopyHiZ};
+
+// Output stream proxy that forwards writes to std::cout / std::cerr on rank 0
+// and discards writes on non-root ranks (and before MPI Session initialization).
+// Constexpr-constructible so global initialization order cannot race with Session.
+class MasterStream {
+   public:
+    constexpr MasterStream() noexcept = default;
+
+    constexpr explicit MasterStream(std::ostream* target) noexcept : target_(target) {
+    }
+
+    MasterStream(const MasterStream&) = delete;
+    MasterStream& operator=(const MasterStream&) = delete;
+
+    template <typename T>
+    MasterStream& operator<<(const T& value) {
+        if (target_ != nullptr) {
+            (*target_) << value;
+        }
+        return *this;
+    }
+
+    MasterStream& operator<<(std::ostream& (*manip)(std::ostream&) ) {
+        if (target_ != nullptr) {
+            (*target_) << manip;
+        }
+        return *this;
+    }
+
+    void attach(std::ostream& target) noexcept {
+        target_ = &target;
+    }
+
+    void detach() noexcept {
+        target_ = nullptr;
+    }
+
+   private:
+    std::ostream* target_ = nullptr;
+};
+
+extern MasterStream cout_master;
+extern MasterStream cerr_master;
 
 struct PeerSlice {
     int peer = 0;
@@ -73,8 +144,8 @@ struct NeighborSide {
     int rank = -1;
     const T* send = nullptr;
     T* recv = nullptr;
-    Tag send_tag = Tag::HaloInternalLo;
-    Tag recv_tag = Tag::HaloInternalHi;
+    Tag send_tag = Tag::HaloInternalLoX;
+    Tag recv_tag = Tag::HaloInternalHiX;
 };
 
 #ifdef BEREN_USE_MPI
@@ -109,7 +180,7 @@ inline MPI_Datatype datatype() noexcept {
     } else if constexpr (std::is_same_v<T, char>) {
         return MPI_CHAR;
     } else if constexpr (std::is_same_v<T, unsigned char> || std::is_same_v<T, uint8_t>) {
-        return MPI_UNSIGNED_CHAR;
+        return MPI_UINT8_T;
     } else if constexpr (std::is_same_v<T, signed char> || std::is_same_v<T, int8_t>) {
         return MPI_INT8_T;
     } else {
@@ -131,6 +202,7 @@ inline MPI_Op mpi_op(Op op) noexcept {
 
 template <typename T>
 inline int checked_mpi_count(int count) {
+    assert(count >= 0);
     if constexpr (is_builtin_datatype<T>()) {
         return count;
     } else {
@@ -142,14 +214,61 @@ inline int checked_mpi_count(int count) {
     }
 }
 
+template <typename T>
+inline void scale_to_bytes(const int* src, int* dst, int n) {
+    for (int r = 0; r < n; ++r) {
+        dst[r] = checked_mpi_count<T>(src[r]);
+    }
+}
+
+inline int64_t sum_counts(const int* counts, int n) noexcept {
+    int64_t total = 0;
+    for (int r = 0; r < n; ++r) {
+        assert(counts[r] >= 0);
+        total += counts[r];
+    }
+    return total;
+}
+
 }   // namespace detail
+
+inline bool initialized() noexcept {
+    int flag = 0;
+    MPI_Initialized(&flag);
+    return flag != 0;
+}
+
+inline int num_procs() noexcept {
+    assert(initialized());
+    int value = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &value);
+    return value;
+}
+
+inline int proc_rank() noexcept {
+    assert(initialized());
+    int value = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &value);
+    return value;
+}
+
+inline double wtime() noexcept {
+    assert(initialized());
+    return MPI_Wtime();
+}
+
+inline bool wtime_is_global() noexcept {
+    assert(initialized());
+    void* val = nullptr;
+    int flag = 0;
+    MPI_Comm_get_attr(MPI_COMM_WORLD, MPI_WTIME_IS_GLOBAL, &val, &flag);
+    return flag != 0 && val != nullptr && (*static_cast<int*>(val) != 0);
+}
 
 class Session {
    public:
     Session(int* argc, char*** argv) {
-        int flag = 0;
-        MPI_Initialized(&flag);
-        if (flag == 0) {
+        if (!initialized()) {
             int provided = 0;
             MPI_Init_thread(argc, argv, MPI_THREAD_MULTIPLE, &provided);
             if (provided < MPI_THREAD_MULTIPLE) {
@@ -158,6 +277,13 @@ class Session {
                 std::exit(1);
             }
             owns_init_ = true;
+        }
+        if (proc_rank() == 0) {
+            cout_master.attach(std::cout);
+            cerr_master.attach(std::cerr);
+        } else {
+            cout_master.detach();
+            cerr_master.detach();
         }
     }
 
@@ -174,54 +300,19 @@ class Session {
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
-    // Terminate all MPI ranks on an unrecoverable rank-local error so peers
-    // waiting in a collective cannot hang until batch-job timeout.
-    void abort(int code) noexcept {
-        int flag = 0;
-        MPI_Initialized(&flag);
-        if (flag != 0) {
-            int nprocs = 1;
-            MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
-            if (nprocs > 1) {
-                MPI_Abort(MPI_COMM_WORLD, code);
-            }
-        }
-    }
-
    private:
     bool owns_init_ = false;
 };
 
-inline bool initialized() noexcept {
-    int flag = 0;
-    MPI_Initialized(&flag);
-    return flag != 0;
-}
-
-inline int num_procs() noexcept {
-    if (!initialized()) {
-        return 1;
-    }
-    int value = 1;
-    MPI_Comm_size(MPI_COMM_WORLD, &value);
-    return value;
-}
-
-inline int proc_rank() noexcept {
-    if (!initialized()) {
-        return 0;
-    }
-    int value = 0;
-    MPI_Comm_rank(MPI_COMM_WORLD, &value);
-    return value;
-}
-
 template <typename T>
 inline void allreduce(T* values, int count, Op op) {
     static_assert(detail::is_builtin_datatype<T>());
-    if (count <= 0 || num_procs() <= 1) {
+    assert(count >= 0);
+    if (count == 0 || num_procs() <= 1) {
         return;
     }
+    timer::FlatTimer timer("Mpi::allreduce", static_cast<int64_t>(count) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Allreduce(MPI_IN_PLACE, values, count, detail::datatype<T>(), detail::mpi_op(op), MPI_COMM_WORLD);
 }
 
@@ -229,25 +320,33 @@ inline void barrier() {
     if (num_procs() <= 1) {
         return;
     }
+    timer::FlatTimer timer("Mpi::barrier");
     MPI_Barrier(MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void bcast(T* values, int count, int root = 0) {
-    if (count <= 0 || num_procs() <= 1) {
+    assert(count >= 0);
+    if (count == 0 || num_procs() <= 1) {
         return;
     }
+    timer::FlatTimer timer("Mpi::bcast", static_cast<int64_t>(count) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Bcast(values, detail::checked_mpi_count<T>(count), detail::datatype<T>(), root, MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void alltoall(const T* sendbuf, int count, T* recvbuf) {
-    if (num_procs() <= 1) {
+    assert(count >= 0);
+    const int nprocs = num_procs();
+    if (nprocs <= 1) {
         if (count > 0 && sendbuf != recvbuf) {
             std::copy_n(sendbuf, count, recvbuf);
         }
         return;
     }
+    timer::FlatTimer timer("Mpi::alltoall", static_cast<int64_t>(count) * nprocs * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     const int n = detail::checked_mpi_count<T>(count);
     MPI_Alltoall(sendbuf, n, detail::datatype<T>(), recvbuf, n, detail::datatype<T>(), MPI_COMM_WORLD);
 }
@@ -257,55 +356,71 @@ inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispl
                       const int* rdispls) {
     const int nprocs = num_procs();
     if (nprocs <= 1) {
+        assert(sendcounts[0] >= 0);
         if (sendcounts[0] > 0) {
             std::copy_n(sendbuf + sdispls[0], sendcounts[0], recvbuf + rdispls[0]);
         }
         return;
     }
+    const int64_t total_elems = detail::sum_counts(sendcounts, nprocs) + detail::sum_counts(recvcounts, nprocs);
+    timer::FlatTimer timer("Mpi::alltoallv", total_elems * static_cast<int64_t>(sizeof(T)), timer::MeasureUnit::byte);
     if constexpr (detail::is_builtin_datatype<T>()) {
         MPI_Alltoallv(sendbuf, sendcounts, sdispls, detail::datatype<T>(), recvbuf, recvcounts, rdispls,
                       detail::datatype<T>(), MPI_COMM_WORLD);
     } else {
-        std::vector<int> sb(nprocs), sd(nprocs), rb(nprocs), rd(nprocs);
-        for (int r = 0; r < nprocs; ++r) {
-            sb[r] = detail::checked_mpi_count<T>(sendcounts[r]);
-            sd[r] = detail::checked_mpi_count<T>(sdispls[r]);
-            rb[r] = detail::checked_mpi_count<T>(recvcounts[r]);
-            rd[r] = detail::checked_mpi_count<T>(rdispls[r]);
-        }
-        MPI_Alltoallv(sendbuf, sb.data(), sd.data(), MPI_BYTE, recvbuf, rb.data(), rd.data(), MPI_BYTE, MPI_COMM_WORLD);
+        std::unique_ptr<int[]> buf = std::make_unique_for_overwrite<int[]>(static_cast<size_t>(4 * nprocs));
+        int* sb = buf.get();
+        int* sd = sb + nprocs;
+        int* rb = sd + nprocs;
+        int* rd = rb + nprocs;
+        detail::scale_to_bytes<T>(sendcounts, sb, nprocs);
+        detail::scale_to_bytes<T>(sdispls, sd, nprocs);
+        detail::scale_to_bytes<T>(recvcounts, rb, nprocs);
+        detail::scale_to_bytes<T>(rdispls, rd, nprocs);
+        MPI_Alltoallv(sendbuf, sb, sd, MPI_BYTE, recvbuf, rb, rd, MPI_BYTE, MPI_COMM_WORLD);
     }
 }
 
 template <typename T>
 inline void allgatherv_inplace(T* data, const int* counts, const int* displs) {
     static_assert(detail::is_builtin_datatype<T>());
-    if (num_procs() <= 1) {
+    const int nprocs = num_procs();
+    if (nprocs <= 1) {
         return;
     }
+    timer::FlatTimer timer("Mpi::allgatherv_inplace",
+                           detail::sum_counts(counts, nprocs) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Allgatherv(MPI_IN_PLACE, 0, detail::datatype<T>(), data, counts, displs, detail::datatype<T>(), MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int* recvcounts, const int* displs) {
     static_assert(detail::is_builtin_datatype<T>());
-    if (num_procs() <= 1) {
+    assert(sendcount >= 0);
+    const int nprocs = num_procs();
+    if (nprocs <= 1) {
         if (sendcount > 0 && sendbuf != recvbuf + displs[0]) {
             std::copy_n(sendbuf, sendcount, recvbuf + displs[0]);
         }
         return;
     }
+    timer::FlatTimer timer("Mpi::allgatherv", detail::sum_counts(recvcounts, nprocs) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Allgatherv(sendbuf, sendcount, detail::datatype<T>(), recvbuf, recvcounts, displs, detail::datatype<T>(),
                    MPI_COMM_WORLD);
 }
 
 template <typename T>
-inline void allgather_blocks(T* data, const std::vector<int>& counts, const std::vector<int>& displs, Tag tag) {
+inline void allgather_blocks(T* data, const int* counts, const int* displs, Tag tag) {
     static_assert(detail::is_builtin_datatype<T>());
     const int nprocs = num_procs();
     if (nprocs <= 1) {
         return;
     }
+    timer::FlatTimer timer("Mpi::allgather_blocks",
+                           detail::sum_counts(counts, nprocs) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     const int rank = proc_rank();
     const int my_count = counts[rank];
     const int itag = static_cast<int>(tag);
@@ -334,18 +449,26 @@ inline void allgather_blocks(T* data, const std::vector<int>& counts, const std:
 
 template <typename T>
 inline void send(const T* data, int count, int dest, Tag tag) {
-    if (count <= 0) {
+    assert(initialized());
+    assert(count >= 0);
+    if (count == 0) {
         return;
     }
+    timer::FlatTimer timer("Mpi::send", static_cast<int64_t>(count) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Send(data, detail::checked_mpi_count<T>(count), detail::datatype<T>(), dest, static_cast<int>(tag),
              MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void recv(T* data, int count, int src, Tag tag) {
-    if (count <= 0) {
+    assert(initialized());
+    assert(count >= 0);
+    if (count == 0) {
         return;
     }
+    timer::FlatTimer timer("Mpi::recv", static_cast<int64_t>(count) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Recv(data, detail::checked_mpi_count<T>(count), detail::datatype<T>(), src, static_cast<int>(tag),
              MPI_COMM_WORLD, MPI_STATUS_IGNORE);
 }
@@ -354,10 +477,22 @@ template <typename T>
 inline void exchange_peers(T* dst_buf, const T* src_buf, const std::vector<PeerSlice>& recv_peers,
                            const std::vector<PeerSlice>& send_peers, Tag tag) {
     static_assert(detail::is_builtin_datatype<T>());
+    assert(initialized());
     const size_t total = recv_peers.size() + send_peers.size();
     if (total == 0) {
         return;
     }
+    int64_t total_elems = 0;
+    for (const PeerSlice& p : recv_peers) {
+        assert(p.count >= 0);
+        total_elems += p.count;
+    }
+    for (const PeerSlice& p : send_peers) {
+        assert(p.count >= 0);
+        total_elems += p.count;
+    }
+    timer::FlatTimer timer("Mpi::exchange_peers", total_elems * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     const int itag = static_cast<int>(tag);
     std::vector<MPI_Request> reqs(total);
     int nreq = 0;
@@ -374,6 +509,11 @@ template <typename T>
 inline void exchange_pair(const T* sendbuf, int sendcount, int dest, Tag send_tag, T* recvbuf, int recvcount, int src,
                           Tag recv_tag) {
     static_assert(detail::is_builtin_datatype<T>());
+    assert(initialized());
+    assert(sendcount >= 0 && recvcount >= 0);
+    timer::FlatTimer timer("Mpi::exchange_pair",
+                           static_cast<int64_t>(sendcount + recvcount) * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Request reqs[2];
     MPI_Irecv(recvbuf, recvcount, detail::datatype<T>(), src, static_cast<int>(recv_tag), MPI_COMM_WORLD, &reqs[0]);
     MPI_Isend(sendbuf, sendcount, detail::datatype<T>(), dest, static_cast<int>(send_tag), MPI_COMM_WORLD, &reqs[1]);
@@ -383,6 +523,15 @@ inline void exchange_pair(const T* sendbuf, int sendcount, int dest, Tag send_ta
 template <typename T>
 inline void exchange_two_neighbors(const NeighborSide<T>& lo, const NeighborSide<T>& hi, int slab_n) {
     static_assert(detail::is_builtin_datatype<T>());
+    assert(initialized());
+    assert(slab_n >= 0);
+    const int active_sides = (lo.active ? 1 : 0) + (hi.active ? 1 : 0);
+    if (active_sides == 0) {
+        return;
+    }
+    timer::FlatTimer timer("Mpi::exchange_two_neighbors",
+                           static_cast<int64_t>(2 * active_sides) * slab_n * static_cast<int64_t>(sizeof(T)),
+                           timer::MeasureUnit::byte);
     MPI_Request reqs[4];
     int nreq = 0;
     if (lo.active) {
@@ -397,24 +546,10 @@ inline void exchange_two_neighbors(const NeighborSide<T>& lo, const NeighborSide
         MPI_Isend(hi.send, slab_n, detail::datatype<T>(), hi.rank, static_cast<int>(hi.send_tag), MPI_COMM_WORLD,
                   &reqs[nreq++]);
     }
-    if (nreq > 0) {
-        MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
-    }
+    MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
 }
 
 #else   // !BEREN_USE_MPI
-
-class Session {
-   public:
-    Session(int*, char***) noexcept {
-    }
-
-    Session(const Session&) = delete;
-    Session& operator=(const Session&) = delete;
-
-    void abort(int) noexcept {
-    }
-};
 
 inline bool initialized() noexcept {
     return false;
@@ -428,19 +563,43 @@ inline int proc_rank() noexcept {
     return 0;
 }
 
+inline double wtime() noexcept {
+    return 0.0;
+}
+
+inline bool wtime_is_global() noexcept {
+    return true;
+}
+
+class Session {
+   public:
+    Session(int*, char***) noexcept {
+        cout_master.attach(std::cout);
+        cerr_master.attach(std::cerr);
+    }
+
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+};
+
 template <typename T>
-inline void allreduce(T*, int, Op) noexcept {
+inline void allreduce(T*, int count, Op) noexcept {
+    assert(count >= 0);
+    (void) count;
 }
 
 inline void barrier() noexcept {
 }
 
 template <typename T>
-inline void bcast(T*, int, int = 0) noexcept {
+inline void bcast(T*, int count, int = 0) noexcept {
+    assert(count >= 0);
+    (void) count;
 }
 
 template <typename T>
 inline void alltoall(const T* sendbuf, int count, T* recvbuf) {
+    assert(count >= 0);
     if (count > 0 && sendbuf != recvbuf) {
         std::copy_n(sendbuf, count, recvbuf);
     }
@@ -449,6 +608,7 @@ inline void alltoall(const T* sendbuf, int count, T* recvbuf) {
 template <typename T>
 inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispls, T* recvbuf, const int*,
                       const int* rdispls) {
+    assert(sendcounts[0] >= 0);
     if (sendcounts[0] > 0) {
         std::copy_n(sendbuf + sdispls[0], sendcounts[0], recvbuf + rdispls[0]);
     }
@@ -460,21 +620,26 @@ inline void allgatherv_inplace(T*, const int*, const int*) noexcept {
 
 template <typename T>
 inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int*, const int* displs) {
+    assert(sendcount >= 0);
     if (sendcount > 0 && sendbuf != recvbuf + displs[0]) {
         std::copy_n(sendbuf, sendcount, recvbuf + displs[0]);
     }
 }
 
 template <typename T>
-inline void allgather_blocks(T*, const std::vector<int>&, const std::vector<int>&, Tag) noexcept {
+inline void allgather_blocks(T*, const int*, const int*, Tag) noexcept {
 }
 
 template <typename T>
-inline void send(const T*, int, int, Tag) noexcept {
+inline void send(const T*, int count, int, Tag) noexcept {
+    assert(count >= 0);
+    (void) count;
 }
 
 template <typename T>
-inline void recv(T*, int, int, Tag) noexcept {
+inline void recv(T*, int count, int, Tag) noexcept {
+    assert(count >= 0);
+    (void) count;
 }
 
 template <typename T>
@@ -482,11 +647,16 @@ inline void exchange_peers(T*, const T*, const std::vector<PeerSlice>&, const st
 }
 
 template <typename T>
-inline void exchange_pair(const T*, int, int, Tag, T*, int, int, Tag) noexcept {
+inline void exchange_pair(const T*, int sendcount, int, Tag, T*, int recvcount, int, Tag) noexcept {
+    assert(sendcount >= 0 && recvcount >= 0);
+    (void) sendcount;
+    (void) recvcount;
 }
 
 template <typename T>
-inline void exchange_two_neighbors(const NeighborSide<T>&, const NeighborSide<T>&, int) noexcept {
+inline void exchange_two_neighbors(const NeighborSide<T>&, const NeighborSide<T>&, int slab_n) noexcept {
+    assert(slab_n >= 0);
+    (void) slab_n;
 }
 
 #endif   // BEREN_USE_MPI
@@ -506,32 +676,13 @@ inline void bcast(T& value, int root = 0) {
     bcast(&value, 1, root);
 }
 
-// Run an I/O action on rank 0, broadcast its success status, and throw on all
-// ranks if it failed so peers never hang waiting in subsequent collectives.
-template <typename Fn>
-inline void root_io(Fn&& action, const std::string& fallback_error) {
-    int ok = 1;
-    std::string root_error;
-    if (is_root()) {
-        try {
-            action();
-        } catch (const std::exception& e) {
-            ok = 0;
-            root_error = e.what();
-        } catch (...) {
-            ok = 0;
-        }
-    }
-    bcast(ok, 0);
-    if (ok == 0) {
-        throw std::runtime_error(root_error.empty() ? fallback_error : root_error);
-    }
-}
-
 // Output collectives. Only the writer needs the assembled samples.
 inline void sum_to_root(double* data, int count) {
+    assert(count >= 0);
 #ifdef BEREN_USE_MPI
     if (num_procs() > 1 && count > 0) {
+        timer::FlatTimer timer("Mpi::sum_to_root", static_cast<int64_t>(count) * static_cast<int64_t>(sizeof(double)),
+                               timer::MeasureUnit::byte);
         MPI_Reduce(is_root() ? MPI_IN_PLACE : data, data, count, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
     }
 #else
@@ -541,8 +692,12 @@ inline void sum_to_root(double* data, int count) {
 }
 
 inline void gather_to_root(const double* src, int count, double* dst, const int* counts, const int* displs) {
+    assert(count >= 0);
 #ifdef BEREN_USE_MPI
     if (num_procs() > 1) {
+        timer::FlatTimer timer("Mpi::gather_to_root",
+                               static_cast<int64_t>(count) * static_cast<int64_t>(sizeof(double)),
+                               timer::MeasureUnit::byte);
         MPI_Gatherv(src, count, MPI_DOUBLE, dst, counts, displs, MPI_DOUBLE, 0, MPI_COMM_WORLD);
         return;
     }
@@ -550,23 +705,15 @@ inline void gather_to_root(const double* src, int count, double* dst, const int*
     (void) counts;
     (void) displs;
 #endif
-    std::copy_n(src, count, dst);
+    if (count > 0 && src != dst) {
+        std::copy_n(src, count, dst);
+    }
 }
 
 // Shared Cartesian partition of field nodes and particle cells.
 struct DomainDecomp {
-    Vector3I global_size{0, 0, 0};
-    Vector3I procs{1, 1, 1};
-    Vector3I local_begin{0, 0, 0};
-    Vector3I local_end{0, 0, 0};
-
     DomainDecomp() = default;
-
-    explicit DomainDecomp(const Vector3I& size) {
-        init(size);
-    }
-
-    void init(const Vector3I& size);
+    explicit DomainDecomp(const Vector3I& size);
 
     std::pair<Vector3I, Vector3I> box_of(int r) const noexcept {
         const Vector3I c = coords_of(r);
@@ -619,6 +766,11 @@ struct DomainDecomp {
     int rank_of(int cx, int cy, int cz) const noexcept {
         return (cz * procs.y() + cy) * procs.x() + cx;
     }
+
+    Vector3I global_size{0, 0, 0};
+    Vector3I procs{1, 1, 1};
+    Vector3I local_begin{0, 0, 0};
+    Vector3I local_end{0, 0, 0};
 };
 
 // 3D Cartesian face-halo exchanger for Field3d buffers (both local-box and global)
@@ -630,8 +782,11 @@ class FieldHalo {
     static constexpr int kDefaultHalo = 3;
 
     FieldHalo() = default;
-
-    void init(const Vector3I& size, const std::array<bool, 3>& periodic, int ghost_cells, int halo = kDefaultHalo);
+    FieldHalo(const Vector3I& size, const std::array<bool, 3>& periodic, int ghost_cells, int halo = kDefaultHalo);
+    FieldHalo(const FieldHalo&) = delete;
+    FieldHalo(FieldHalo&&) noexcept = default;
+    FieldHalo& operator=(const FieldHalo&) = delete;
+    FieldHalo& operator=(FieldHalo&&) noexcept = default;
 
     const DomainDecomp& decomp() const noexcept {
         return decomp_;
@@ -688,20 +843,14 @@ class FieldHalo {
    private:
     enum class SlabOp { Pack, PackAndZero, Unpack, UnpackAdd };
 
-    // Extra 1-cell wrap margin on split periodic axes when ghost_ == 1 so the
-    // 4-node Esirkepov envelope at a periodic seam never writes past local storage.
-    int periodic_wrap_extra() const noexcept {
-        return (ghost_ < 2) ? 1 : 0;
-    }
-
     // Non-initializing 64-byte-aligned reusable scratch buffer for halo slabs.
     class SlabBuffer {
        public:
         SlabBuffer() = default;
         ~SlabBuffer();
         SlabBuffer(const SlabBuffer&) = delete;
-        SlabBuffer& operator=(const SlabBuffer&) = delete;
         SlabBuffer(SlabBuffer&& o) noexcept;
+        SlabBuffer& operator=(const SlabBuffer&) = delete;
         SlabBuffer& operator=(SlabBuffer&& o) noexcept;
 
         void ensure(size_t n);
@@ -715,20 +864,27 @@ class FieldHalo {
         size_t cap_ = 0;
     };
 
+    // Extra 1-cell wrap margin on split periodic axes when ghost_ == 1 so the
+    // 4-node Esirkepov envelope at a periodic seam never writes past local storage.
+    int periodic_wrap_extra() const noexcept {
+        return (ghost_ < 2) ? 1 : 0;
+    }
+
     template <SlabOp PackOp, SlabOp UnpackOp>
     void exchange_internal_axis(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
                                 const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
-                                int send_lo_a0, int recv_lo_a0, int send_hi_a0, int recv_hi_a0, Tag tag_lo, Tag tag_hi);
+                                int send_lo_a0, int recv_lo_a0, int send_hi_a0, int recv_hi_a0, const AxisTags& tags_lo,
+                                const AxisTags& tags_hi);
 
     template <SlabOp PackOp, SlabOp UnpackOp>
     void exchange_periodic_ends(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
                                 const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
                                 int lo_send_a0, int lo_send_w, int lo_recv_a0, int lo_recv_w, int hi_send_a0,
-                                int hi_recv_a0, Tag tag_lo, Tag tag_hi);
+                                int hi_recv_a0, const AxisTags& tags_lo, const AxisTags& tags_hi);
 
     void copy_periodic_faces(double* data, const Vector3I& origin, const Vector3I& alloc_size, int nd,
-                             const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords, Tag tag_lo,
-                             Tag tag_hi);
+                             const Vector3I& t_lo, const Vector3I& t_hi, int axis, const Vector3I& coords,
+                             const AxisTags& tags_lo, const AxisTags& tags_hi);
 
     DomainDecomp decomp_;
     std::array<bool, 3> periodic_{false, false, false};

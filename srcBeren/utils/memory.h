@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <memory>
+#include <new>
 #include <source_location>
 #include <vector>
 
@@ -11,24 +12,41 @@ template <typename T>
 struct SmartPtr : public timer::FlatTimer, public std::unique_ptr<T[], decltype(&std::free)> {
     static constexpr int64_t memoryAlign = 128;
 
-    static int64_t adjustAllocSize(int64_t minSize) {
-        return (minSize + memoryAlign - 1) / memoryAlign * memoryAlign;
-    }
-
     using basePtr = std::unique_ptr<T[], decltype(&std::free)>;
 
     SmartPtr() : timer::FlatTimer(timer::NoStart{}), basePtr(nullptr, std::free), size(0) {
     }
 
-    SmartPtr(SmartPtr&& other) : timer::FlatTimer(timer::NoStart{}), basePtr(std::move(other)), size(other.size) {
+    SmartPtr(SmartPtr&& other) noexcept
+        : timer::FlatTimer(timer::NoStart{}), basePtr(std::move(other)), size(other.size) {
         other.size = 0;
     }
 
-    SmartPtr(int64_t sizeIn)
+    explicit SmartPtr(int64_t sizeIn)
         : timer::FlatTimer(std::source_location::current().function_name()),
-          basePtr(static_cast<T*>(std::aligned_alloc(memoryAlign, adjustAllocSize(sizeof(T) * sizeIn))), std::free),
+          basePtr(sizeIn > 0 ? static_cast<T*>(std::aligned_alloc(memoryAlign, adjustAllocSize(sizeof(T) * sizeIn)))
+                             : nullptr,
+                  std::free),
           size(sizeIn) {
         timer::FlatTimer::finish();
+        if (sizeIn > 0 && !get()) {
+            size = 0;
+            throw std::bad_alloc();
+        }
+    }
+
+    ~SmartPtr() {
+        if (size > 0) {
+            timer::FlatTimer::start(std::source_location::current().function_name(), size * sizeof(T),
+                                    timer::MeasureUnit::byte_no_bandwidth);
+        }
+    }
+
+    SmartPtr& operator=(SmartPtr&& other) noexcept {
+        basePtr::operator=(std::move(other));
+        size = other.size;
+        other.size = 0;
+        return *this;
     }
 
     T& operator()(int64_t ix) {
@@ -51,11 +69,8 @@ struct SmartPtr : public timer::FlatTimer, public std::unique_ptr<T[], decltype(
         return get()[ix];
     }
 
-    SmartPtr& operator=(SmartPtr&& other) {
-        basePtr::operator=(std::move(other));
-        size = other.size;
-        other.size = 0;
-        return *this;
+    static int64_t adjustAllocSize(int64_t minSize) {
+        return (minSize + memoryAlign - 1) / memoryAlign * memoryAlign;
     }
 
     T* get() {
@@ -64,11 +79,6 @@ struct SmartPtr : public timer::FlatTimer, public std::unique_ptr<T[], decltype(
 
     const T* get() const {
         return basePtr::get();
-    }
-
-    ~SmartPtr() {
-        timer::FlatTimer::start(std::source_location::current().function_name(), size * sizeof(T),
-                                timer::MeasureUnit::byte_no_bandwidth);
     }
 
     int64_t size;
@@ -80,11 +90,10 @@ struct SimpleArrayBuffer : public std::vector<T> {
     using std::vector<T>::capacity;
     using std::vector<T>::reserve;
 
-    SimpleArrayBuffer(int64_t size) : std::vector<T>(size) {
+    explicit SimpleArrayBuffer(int64_t size) : std::vector<T>(size) {
     }
 
-    SimpleArrayBuffer() {
-    }
+    SimpleArrayBuffer() = default;
 
     T& operator()(const int64_t i) {
         assert(i >= 0 && i < std::ssize(*this));
@@ -132,24 +141,36 @@ struct SimpleArrayBuffer : public std::vector<T> {
 template <typename T>
 class VectorView {
    public:
-    VectorView() : data(nullptr), size(0) {
+    VectorView() : data_(nullptr), size_(0) {
     }
 
-    VectorView(T* dataIn, int64_t sizeIn) : data(dataIn), size(sizeIn) {
+    VectorView(T* dataIn, int64_t sizeIn) : data_(dataIn), size_(sizeIn) {
     }
 
     T& operator()(int64_t ix) const {
-        assert(ix >= 0 && ix < size);
-        return data[ix];
+        assert(ix >= 0 && ix < size_);
+        return data_[ix];
     }
 
     T& operator[](int64_t ix) const {
-        assert(ix >= 0 && ix < size);
-        return data[ix];
+        assert(ix >= 0 && ix < size_);
+        return data_[ix];
+    }
+
+    int64_t rows() const noexcept {
+        return size_;
+    }
+
+    int64_t size() const noexcept {
+        return size_;
+    }
+
+    T* data() const noexcept {
+        return data_;
     }
 
     T& back() const {
-        return operator()(size - 1);
+        return operator()(size_ - 1);
     }
 
     T& front() const {
@@ -157,6 +178,6 @@ class VectorView {
     }
 
    private:
-    T* data;
-    int64_t size;
+    T* data_;
+    int64_t size_;
 };

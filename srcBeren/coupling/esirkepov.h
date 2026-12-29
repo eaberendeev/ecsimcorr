@@ -636,8 +636,10 @@ inline void move_and_calc_current_impl(CellArray<ParticleBin>& particlesData, co
             if (npart == 0) {
                 continue;
             }
-            int i, j, k;
-            particlesData.global_coords(lc, i, j, k);
+            const Vector3I gc = particlesData.global_coords(lc);
+            const int i = gc.x();
+            const int j = gc.y();
+            const int k = gc.z();
             const int cell_id = domain.sind(i, j, k);
             const Vector3I point_origin(i - GHOST_CELLS, j - GHOST_CELLS, k - GHOST_CELLS);
             const Vector3I cell_origin = deposition_origin(point_origin);

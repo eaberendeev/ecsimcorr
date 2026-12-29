@@ -148,9 +148,8 @@ void predict_velocity_impl_linear(ParticlesArray& particles, const Field3d& fiel
             }
             continue;
         }
-        int ix = 0, iy = 0, iz = 0;
-        cells.global_coords(lc, ix, iy, iz);
-        push_bin_octant_simd(bin, ix, iy, iz, coords, fieldEp, fieldB, alpha);
+        const Vector3I gc = cells.global_coords(lc);
+        push_bin_octant_simd(bin, gc.x(), gc.y(), gc.z(), coords, fieldEp, fieldB, alpha);
     }
 }
 

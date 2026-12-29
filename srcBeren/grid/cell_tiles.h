@@ -62,9 +62,15 @@ class CellTiles {
             }
             return {t0, t1};
         };
-        const auto [tx0, tx1] = axis_range(0);
-        const auto [ty0, ty1] = axis_range(1);
-        const auto [tz0, tz1] = axis_range(2);
+        const std::pair<int, int> tx_range = axis_range(0);
+        const std::pair<int, int> ty_range = axis_range(1);
+        const std::pair<int, int> tz_range = axis_range(2);
+        const int tx0 = tx_range.first;
+        const int tx1 = tx_range.second;
+        const int ty0 = ty_range.first;
+        const int ty1 = ty_range.second;
+        const int tz0 = tz_range.first;
+        const int tz1 = tz_range.second;
         for (int tx = tx0; tx < tx1; ++tx) {
             const int cx = tile_color(tx, tiles_.x());
             const int x0 = std::max(starts_[0][tx], box_begin.x());

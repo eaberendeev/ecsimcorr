@@ -71,20 +71,20 @@ inline void update_v_move_and_calc_current_impl(std::conditional_t<commit, Parti
     const double qy = charge * h.y() / (6 * half_dt) * mpw;
     const double qz = charge * h.z() / (6 * half_dt) * mpw;
 
-    auto& cells = sp.cells();
-    const int local_cells = cells.local_size();
+    std::conditional_t<commit, CellArray<ParticleBin>&, const CellArray<ParticleBin>&> cells = sp.cells();
+    const int local_cells = static_cast<int>(cells.local_size());
 
 #pragma omp parallel for schedule(dynamic, 32) reduction(+ : predictor_power, energy)
     for (int lc = 0; lc < local_cells; ++lc) {
-        auto& bin = cells.data()[lc];
+        std::conditional_t<commit, ParticleBin&, const ParticleBin&> bin = cells.data()[lc];
         const int npart = static_cast<int>(bin.size());
         if (npart == 0) {
             continue;
         }
-        int ix = 0;
-        int iy = 0;
-        int iz = 0;
-        cells.global_coords(lc, ix, iy, iz);
+        const Vector3I gc = cells.global_coords(lc);
+        const int ix = gc.x();
+        const int iy = gc.y();
+        const int iz = gc.z();
         const int cell_id = domain.sind(ix, iy, iz);
         const Vector3I point_origin(ix - GHOST_CELLS, iy - GHOST_CELLS, iz - GHOST_CELLS);
         const Vector3I cell_origin = deposition_origin(point_origin);
@@ -259,8 +259,8 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
     const Vector3I local_begin = particlesData.local_begin();
     const Vector3I local_end = local_begin + particlesData.local_extent();
     const CellTiles tiles(particlesData.sizes(), domain.num_cells(), 3, omp_get_max_threads());
-    const auto active_colors = tiles.active_colors_in(
-        local_begin, local_end, [&](int x, int y, int z) { return !particlesData(x, y, z).empty(); });
+    const std::array<std::vector<Vector3I>, 27> active_colors = tiles.active_colors_in(
+        local_begin, local_end, [&](int x, int y, int z) -> bool { return !particlesData(x, y, z).empty(); });
 
     auto deposit_cell = [&](const Vector3I& cell) {
         const ParticleBin& particles = particlesData(cell.x(), cell.y(), cell.z());
@@ -278,10 +278,9 @@ inline void deposit_trial_point_current(const ParticlesArray& sp, const Field3d&
             const Stencil3D<2> no = make_linear_stencil_at(coord, point_origin);
             const Stencil3D<2> sh =
                 make_linear_stencil_at(coord, linear_half_shifted_origin(coord, point_origin), Vector3R::Constant(0.5));
-            Particle trial = particle;
-            borisPusher::update_vEB(trial, qm, gather_quadratic_electric(fieldE, shape, sh),
-                                    interpolateB(fieldB, no, sh), dt);
-            decompose_quadratic_point_current(shape, sh, 0.5 * weight * (particle.velocity + trial.velocity), cellBuf);
+            const Vector3R trial_velocity = borisPusher::updated_velocity(
+                particle.velocity, dt * qm, gather_quadratic_electric(fieldE, shape, sh), interpolateB(fieldB, no, sh));
+            decompose_quadratic_point_current(shape, sh, 0.5 * weight * (particle.velocity + trial_velocity), cellBuf);
         }
         add_current_buffer(fieldJ, cellBuf, to_storage_index(cell_origin));
     };

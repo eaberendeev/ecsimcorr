@@ -16,34 +16,29 @@
 #include "utils/containers.h"
 
 class ParticlesArray {
-   private:
-    const SpeciesParameters parameters_;
-    // One shared simulation domain; its address and grid layout outlive this species.
-    const Domain& domain_;
-    CellArray<ParticleBin> cells_;
-    std::vector<Particle> pending_;
-
-    struct LocalMigrant {
-        int dst_local;
-        Particle particle;
-    };
-
-    std::vector<std::vector<std::vector<LocalMigrant>>> update_local_out_;
-    std::vector<std::vector<std::vector<Particle>>> update_remote_out_;
-
    public:
     ParticlesArray(const nlohmann::json& config, const Domain& domain);
     ParticlesArray(const nlohmann::json& config, const Domain&& domain) = delete;
-
     ParticlesArray(ParticlesArray&& other) = default;
     ParticlesArray(const ParticlesArray& other) = delete;
+    virtual ~ParticlesArray() = default;
 
-    // Accumulated current and energy/events belong to the numerical step.
-    // begin_step() snapshots kinetic energy and resets current/events before injection;
-    // reading diagnostics does not consume them. These are not restart payloads.
-    Field3d currentOnGrid;
+    ParticleBin& operator()(int i) {
+        return cells_(i);
+    }
 
-    SpeciesStepState step_state;
+    const ParticleBin& operator()(int i) const {
+        return cells_(i);
+    }
+
+    ParticleBin& operator()(int i, int j, int k) {
+        return cells_(i, j, k);
+    }
+
+    const ParticleBin& operator()(int i, int j, int k) const {
+        return cells_(i, j, k);
+    }
+
     void add_particle(const Particle& particle);
     void add_particles(const std::vector<Particle>& particles);
     void exchange_pending();
@@ -107,30 +102,12 @@ class ParticlesArray {
         cells_(cell).swap_and_pop(index);
     }
 
-    virtual ~ParticlesArray() = default;
-
     double mass() const {
         return parameters_.mass;
     }
 
     double mpw() const {
         return parameters_.macro_weight;
-    }
-
-    ParticleBin& operator()(int i) {
-        return cells_(i);
-    }
-
-    const ParticleBin& operator()(int i) const {
-        return cells_(i);
-    }
-
-    ParticleBin& operator()(int i, int j, int k) {
-        return cells_(i, j, k);
-    }
-
-    const ParticleBin& operator()(int i, int j, int k) const {
-        return cells_(i, j, k);
     }
 
     int64_t size() const {
@@ -156,7 +133,7 @@ class ParticlesArray {
         int64_t count = 0;
 #pragma omp parallel for schedule(dynamic, omp_granularity()) reduction(+ : count)
         for (int cell = 0; cell < cells_.local_size(); ++cell) {
-            count += std::ssize(cells_.data()[cell]);
+            count += cells_.data()[cell].size();
         }
         Mpi::allreduce(count, Mpi::Op::Sum);
         return count;
@@ -177,11 +154,7 @@ class ParticlesArray {
     void for_each_cell(Fn&& fn) {
         const int ncells = static_cast<int>(cells_.local_size());
         for (int lc = 0; lc < ncells; ++lc) {
-            int i = 0;
-            int j = 0;
-            int k = 0;
-            cells_.global_coords(lc, i, j, k);
-            fn(Vector3I(i, j, k), cells_.data()[lc]);
+            fn(cells_.global_coords(lc), cells_.data()[lc]);
         }
     }
 
@@ -189,11 +162,7 @@ class ParticlesArray {
     void for_each_cell(Fn&& fn) const {
         const int ncells = static_cast<int>(cells_.local_size());
         for (int lc = 0; lc < ncells; ++lc) {
-            int i = 0;
-            int j = 0;
-            int k = 0;
-            cells_.global_coords(lc, i, j, k);
-            fn(Vector3I(i, j, k), cells_.data()[lc]);
+            fn(cells_.global_coords(lc), cells_.data()[lc]);
         }
     }
 
@@ -221,6 +190,26 @@ class ParticlesArray {
             }
         }
     }
+
+    // Accumulated current and energy/events belong to the numerical step.
+    // begin_step() snapshots kinetic energy and resets current/events before injection;
+    // reading diagnostics does not consume them. These are not restart payloads.
+    Field3d currentOnGrid;
+    SpeciesStepState step_state;
+
+   private:
+    struct LocalMigrant {
+        int dst_local;
+        Particle particle;
+    };
+
+    const SpeciesParameters parameters_;
+    // One shared simulation domain; its address and grid layout outlive this species.
+    const Domain& domain_;
+    CellArray<ParticleBin> cells_;
+    std::vector<Particle> pending_;
+    std::vector<std::vector<std::vector<LocalMigrant>>> update_local_out_;
+    std::vector<std::vector<std::vector<Particle>>> update_remote_out_;
 };
 
 // Keyed by ParticlesArray::name() (species name from config)

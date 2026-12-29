@@ -13,4 +13,5 @@ target_link_libraries(symplectic_weibel PRIVATE
     beren_io
     beren_runtime
     configuration
+    beren_test_mpi
 )

@@ -67,6 +67,11 @@ class DiagnosticMeasurements {
 
    private:
     using Point = std::array<double, 3>;
+
+    void calculate_probes();
+    void require_requests_open() const;
+    void require_ready() const;
+
     DiagnosticSources sources_;
     bool ready_ = false;
     std::map<std::string, SliceIndices> moment_requests_;
@@ -81,9 +86,6 @@ class DiagnosticMeasurements {
     std::map<std::string, FieldSlices> density_slices_;
     std::array<FieldSlices, 2> totals_;
     std::map<Point, ProbeSample> probes_;
-    void calculate_probes();
-    void require_requests_open() const;
-    void require_ready() const;
 };
 
 void write_diagnostics(int timestep, const Diagnostics& values, DiagnosticSources sources,

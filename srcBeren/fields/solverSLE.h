@@ -167,4 +167,7 @@ double solve_field_system(const Operator& A, const Field3d& rhs, Field3d& soluti
 
 // Build a reusable halo communication layout from a superset sparsity pattern (e.g. L).
 std::shared_ptr<mpi_solver::MpiMatrixLayout> make_matrix_layout(const Operator& pattern, const std::vector<int>& cuts);
+// Build and bind a layout once for an immutable matrix (e.g. I-M).
+std::shared_ptr<mpi_solver::MpiMatrixLayout> make_constant_matrix_layout(
+    const Operator& matrix, const std::vector<int>& cuts, bool mixed_precision = envOptions::useMixedPrecision());
 Field3d apply_owned(const Operator& A, const Field3d& owned, mpi_solver::MpiMatrixLayout& layout);

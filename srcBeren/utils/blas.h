@@ -1,3 +1,5 @@
+#pragma once
+
 #include <omp.h>
 
 #include <Eigen/Dense>
@@ -13,11 +15,10 @@ static inline bool useOmp(int size) {
 
 // Dot of 2 vectors with run-to run reproducibility in the same vector and omp configuration
 template <typename x_t, typename y_t, typename inner_t = double>
-static inline auto dot(const x_t& x, const y_t& y) {
+static inline inner_t dot(const x_t& x, const y_t& y) {
     assert(x.rows() == y.rows());
     const int size = x.rows();
-    using T = std::remove_reference_t<decltype(x[0])>;
-    RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(2 * size * sizeof(x[0]), timer::MeasureUnit::byte);
 
     inner_t res = inner_t{0};
 
@@ -51,15 +52,14 @@ static inline auto dot(const x_t& x, const y_t& y) {
         }
     }
 
-    return static_cast<T>(res);
+    return res;
 }
 
 // Squared norm of vector with run-to run reproducibility in the same vector and omp configuration
 template <typename x_t, typename inner_t = double>
-static inline auto squaredNorm(const x_t& x) {
+static inline inner_t squaredNorm(const x_t& x) {
     const int size = x.rows();
-    using T = std::remove_reference_t<decltype(x[0])>;
-    RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(size * sizeof(x[0]), timer::MeasureUnit::byte);
 
     inner_t res = inner_t{0};
 
@@ -89,17 +89,16 @@ static inline auto squaredNorm(const x_t& x) {
         }
     }
 
-    return static_cast<T>(res);
+    return res;
 }
 
 // If ||x||!=0, then returns dot(x, y)/||x||^2; else returns 0. Hold run-to run reproducibility for the same vectors and
 // omp configuration
 template <typename x_t, typename y_t, typename inner_t = double>
-static inline auto normalizedDot(const x_t& x, const y_t& y) {
+static inline inner_t normalizedDot(const x_t& x, const y_t& y) {
     assert(x.rows() == y.rows());
     const int size = x.rows();
-    using T = std::remove_reference_t<decltype(x[0])>;
-    RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(2 * size * sizeof(x[0]), timer::MeasureUnit::byte);
 
     inner_t dot = inner_t{0};
     inner_t squaredNorm = inner_t{0};
@@ -145,9 +144,9 @@ static inline auto normalizedDot(const x_t& x, const y_t& y) {
     }
 
     if (squaredNorm == 0) {
-        return T{0};
+        return inner_t{0};
     } else {
-        return static_cast<T>(dot / squaredNorm);
+        return dot / squaredNorm;
     }
 }
 

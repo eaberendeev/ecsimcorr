@@ -58,9 +58,9 @@ def main():
     )
     parser.add_argument(
         "--mpi",
-        default="auto",
-        choices=["auto", "on", "off"],
-        help="MPI build mode: auto (use MPI if found, default), on (require MPI), off (serial/OpenMP only)",
+        default="on",
+        choices=["on", "off"],
+        help="MPI build mode: on (require MPI, default), off (serial/OpenMP only)",
     )
     parser.add_argument(
         "--config",

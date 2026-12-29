@@ -80,7 +80,7 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
     }
     std::vector<Particle> produced;
     produced.reserve(produced_count);
-    for (auto& buffer : particleBuffers) {
+    for (std::vector<Particle>& buffer : particleBuffers) {
         produced.insert(produced.end(), buffer.begin(), buffer.end());
     }
     species.distribute_external_particles(produced);

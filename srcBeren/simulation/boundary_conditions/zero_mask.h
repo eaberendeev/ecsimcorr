@@ -73,25 +73,28 @@ class ZeroMask {
 
    private:
     struct GeomKey {
+        bool operator==(const GeomKey&) const = default;
+
         Vector3I size{0, 0, 0};
         Vector3R cell_size{0.0, 0.0, 0.0};
         bool has_cylinder = false;
         double cyl_radius = 0.0;
-        bool operator==(const GeomKey&) const = default;
     };
 
     struct FieldKey {
+        bool operator==(const FieldKey&) const = default;
+
         GeomKey geom;
         Vector3I origin{0, 0, 0};
         Vector3I alloc_size{0, 0, 0};
-        bool operator==(const FieldKey&) const = default;
     };
 
     struct OperatorKey {
+        bool operator==(const OperatorKey&) const = default;
+
         GeomKey geom;
         const int* storage_ptr = nullptr;
         size_t storage_len = 0;
-        bool operator==(const OperatorKey&) const = default;
     };
 
     static GeomKey make_geom_key(const Domain& domain, const Vector3I& size) noexcept {

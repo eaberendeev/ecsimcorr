@@ -2,6 +2,7 @@
 // Email: evgeny.berendeev@gmail.com
 // Copyright: (C) 2023, for licensing details see the LICENSE file
 
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -19,11 +20,7 @@ int main(int argc, char** argv) {
         std::ifstream particles_config_file("particles_config.json");
 
         if (!system_config_file.is_open() || !particles_config_file.is_open()) {
-            if (Mpi::is_root()) {
-                std::cerr << "Cannot open JSON file: system_config.json / particles_config.json" << std::endl;
-            }
-            mpi_session.abort(1);
-            return 1;
+            throw std::runtime_error("Cannot open JSON file: system_config.json / particles_config.json");
         }
 
         nlohmann::json system_config;
@@ -37,11 +34,19 @@ int main(int argc, char** argv) {
         simulation->finalize();
     } catch (const std::exception& e) {
         std::cerr << "[rank " << Mpi::proc_rank() << "] Fatal error: " << e.what() << std::endl;
-        mpi_session.abort(1);
+        std::cerr.flush();
+        // Exit without calling collective MPI_Finalize so mpirun terminates peers
+        // immediately if only a subset of ranks failed.
+        if (Mpi::num_procs() > 1) {
+            std::_Exit(1);
+        }
         return 1;
     } catch (...) {
         std::cerr << "[rank " << Mpi::proc_rank() << "] Fatal unknown exception" << std::endl;
-        mpi_session.abort(1);
+        std::cerr.flush();
+        if (Mpi::num_procs() > 1) {
+            std::_Exit(1);
+        }
         return 1;
     }
 

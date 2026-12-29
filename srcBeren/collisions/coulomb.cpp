@@ -62,14 +62,9 @@ inline uint64_t cell_stream_seed(uint64_t opSeed, uint64_t applyIndex, int cellI
     return splitmix64(x + 0xD1B54A32D192ED03ULL * static_cast<uint64_t>(cellIndex + 1));
 }
 
-// Read on rank 0 and broadcast once so every rank agrees on collective logging;
-// disabled statistics add only predictable branches to the pair loop.
+// Disabled statistics add only predictable branches to the pair loop.
 bool collision_stats_enabled() {
-    static const bool enabled = []() {
-        int flag = Mpi::is_root() ? (envOptions::getenvParsed<bool>("COLLISION_STATS", false) ? 1 : 0) : 0;
-        Mpi::bcast(flag, 0);
-        return flag != 0;
-    }();
+    static const bool enabled = envOptions::getenvParsed<bool>("COLLISION_STATS", false);
     return enabled;
 }
 
@@ -101,7 +96,7 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
     double tMax = times.back();
     const double tMedian = (nthreads % 2) ? times[nthreads / 2] : 0.5 * (times[nthreads / 2 - 1] + times[nthreads / 2]);
 
-    // Every rank enters here identically because collision_stats_enabled() broadcasts rank 0's flag.
+    // COLLISION_STATS is a launch-level option assumed uniform across MPI ranks.
     Mpi::allreduce(total.pairs, Mpi::Op::Sum);
     Mpi::allreduce(total.variance_ge1, Mpi::Op::Sum);
     Mpi::allreduce(total.modu_small, Mpi::Op::Sum);

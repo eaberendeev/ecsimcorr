@@ -72,7 +72,7 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
 
     // Each rank reads its own box, including the halo. Keep the live field
     // untouched until the entire box has been validated.
-    const auto header = file_bin.tellg();
+    const std::streampos header = file_bin.tellg();
     const int nd = field.nd();
     const int64_t bytes = int64_t(nd) * sizes.prod() * sizeof(double);
     file_bin.seekg(0, std::ios::end);
@@ -93,7 +93,8 @@ void read_field_from_file(const std::filesystem::path& dataName, Field3d& field)
     if (!field.is_local()) {
         read_block(0, 0, field.size());
     } else {
-        const auto lo = field.storage_begin(), hi = field.storage_end();
+        const Vector3I lo = field.storage_begin();
+        const Vector3I hi = field.storage_end();
         for (int i = lo.x(); i < hi.x(); ++i) {
             for (int j = lo.y(); j < hi.y(); ++j) {
                 const int64_t row = int64_t(i) * sizes.y() + j;

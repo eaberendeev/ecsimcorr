@@ -80,13 +80,13 @@ void add_field_to_slices(FieldSlices& slices, const Field3d& field, const Field3
 }
 
 void collect_slices(FieldSlices& slices) {
-    for (auto& plane : slices) {
+    for (FieldSlice& plane : slices) {
         Mpi::sum_to_root(plane.values.data().data(), static_cast<int>(plane.values.size()));
     }
 }
 
 FieldSlices sample_slices(const SliceIndices& planes, const Field3d& field, const Field3d* extra) {
-    auto result = make_field_slices(field.sizes(), field.nd(), planes);
+    FieldSlices result = make_field_slices(field.sizes(), field.nd(), planes);
     add_field_to_slices(result, field, extra);
     collect_slices(result);
     return result;

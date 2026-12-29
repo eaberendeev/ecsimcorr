@@ -1,5 +1,8 @@
 find_package(Python3 COMPONENTS Interpreter)
 
+add_library(beren_test_mpi OBJECT test_mpi_session.cpp)
+target_link_libraries(beren_test_mpi PUBLIC beren_runtime)
+
 add_subdirectory(coulomb)
 add_subdirectory(symplectic_weibel)
 add_subdirectory(step_timing)

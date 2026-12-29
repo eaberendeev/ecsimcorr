@@ -13,13 +13,14 @@
 #include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "utils/containers.h"
+#include "utils/memory.h"
 #include "utils/util.h"
 
 ParticlesArray::ParticlesArray(const nlohmann::json& config, const Domain& domain)
-    : parameters_(species_parameters_from_config(config)),
+    : currentOnGrid(domain.size(), 3),
+      parameters_(species_parameters_from_config(config)),
       domain_(domain),
-      cells_(domain.size()),
-      currentOnGrid(domain.size(), 3) {
+      cells_(domain.size()) {
 }
 
 ParticlesArray* find_species(Species& species, const std::string& name) {
@@ -118,7 +119,7 @@ void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
         return;
     }
     int local_send = 0;
-    for (const auto& buffer : send_buffers) {
+    for (const std::vector<Particle>& buffer : send_buffers) {
         local_send += static_cast<int>(buffer.size());
     }
     int any_send = local_send;
@@ -126,15 +127,18 @@ void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
     if (any_send == 0) {
         return;
     }
-    std::vector<int> send_counts(nprocs, 0);
-    std::vector<int> recv_counts(nprocs, 0);
+    SmartPtr<int> send_counts(nprocs);
+    SmartPtr<int> recv_counts(nprocs);
+    std::fill_n(recv_counts.get(), nprocs, 0);
     for (int r = 0; r < nprocs; ++r) {
         send_counts[r] = static_cast<int>(send_buffers[r].size());
     }
-    Mpi::alltoall(send_counts.data(), 1, recv_counts.data());
+    Mpi::alltoall(send_counts.get(), 1, recv_counts.get());
 
-    std::vector<int> send_displs(nprocs + 1, 0);
-    std::vector<int> recv_displs(nprocs + 1, 0);
+    SmartPtr<int> send_displs(nprocs + 1);
+    SmartPtr<int> recv_displs(nprocs + 1);
+    send_displs[0] = 0;
+    recv_displs[0] = 0;
     for (int r = 0; r < nprocs; ++r) {
         send_displs[r + 1] = send_displs[r] + send_counts[r];
         recv_displs[r + 1] = recv_displs[r] + recv_counts[r];
@@ -146,8 +150,8 @@ void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
         std::copy(send_buffers[r].begin(), send_buffers[r].end(), send_flat.begin() + send_displs[r]);
     }
     std::vector<Particle> recv_flat(static_cast<size_t>(recv_total));
-    Mpi::alltoallv(send_flat.data(), send_counts.data(), send_displs.data(), recv_flat.data(), recv_counts.data(),
-                   recv_displs.data());
+    Mpi::alltoallv(send_flat.data(), send_counts.get(), send_displs.get(), recv_flat.data(), recv_counts.get(),
+                   recv_displs.get());
     for (const Particle& particle : recv_flat) {
         const Vector3I cell_id = domain.storage_cell_index(particle.coord);
         assert(domain.grid.contains_cell_index(cell_id));
@@ -201,11 +205,11 @@ void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& 
     RECORD_TIMER;
     std::vector<Particle> all;
     size_t total = 0;
-    for (const auto& list : particles) {
+    for (const std::vector<Particle>& list : particles) {
         total += list.size();
     }
     all.reserve(total);
-    for (const auto& list : particles) {
+    for (const std::vector<Particle>& list : particles) {
         all.insert(all.end(), list.begin(), list.end());
     }
     distribute_external_particles(all);
@@ -253,7 +257,7 @@ void ParticlesArray::update_cells(const Domain& domain) {
 #pragma omp parallel num_threads(nthr)
     {
         const int tid = omp_get_thread_num();
-        auto& my_local = local_out[tid];
+        std::vector<std::vector<LocalMigrant>>& my_local = local_out[tid];
 
 #pragma omp for schedule(dynamic, 64)
         for (int lc = 0; lc < local_cells; ++lc) {
@@ -261,8 +265,10 @@ void ParticlesArray::update_cells(const Domain& domain) {
             if (bin.empty()) {
                 continue;
             }
-            int ix, iy, iz;
-            cells_.global_coords(lc, ix, iy, iz);
+            const Vector3I gc = cells_.global_coords(lc);
+            const int ix = gc.x();
+            const int iy = gc.y();
+            const int iz = gc.z();
             const double x0 = (ix - GHOST_CELLS) * h.x();
             const double x1 = (ix - GHOST_CELLS + 1) * h.x();
             const double y0 = (iy - GHOST_CELLS) * h.y();
@@ -330,7 +336,7 @@ void ParticlesArray::update_cells(const Domain& domain) {
     if (nprocs > 1) {
         for (int t = 0; t < nthr; ++t) {
             for (int r = 0; r < nprocs; ++r) {
-                auto& src = remote_out[t][r];
+                std::vector<Particle>& src = remote_out[t][r];
                 if (!src.empty()) {
                     remote_by_rank[r].insert(remote_by_rank[r].end(), src.begin(), src.end());
                 }

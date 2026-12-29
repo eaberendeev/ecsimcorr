@@ -41,9 +41,10 @@ void write_local_particles_to_stream(const ParticlesArray& particles, std::ofstr
     for (int64_t lc = 0; lc < cells.local_size(); ++lc) {
         const ParticleBin& bucket = cells.data()[lc];
         if (!bucket.empty()) {
-            buffer.resize(bucket.size());
-            for (size_t i = 0; i < bucket.size(); ++i) {
-                buffer[i] = bucket.get(static_cast<int>(i));
+            const int count = static_cast<int>(bucket.size());
+            buffer.resize(static_cast<size_t>(count));
+            for (int i = 0; i < count; ++i) {
+                buffer[static_cast<size_t>(i)] = bucket.get(i);
             }
             file.write(reinterpret_cast<const char*>(buffer.data()),
                        static_cast<std::streamsize>(buffer.size() * sizeof(Particle)));
@@ -59,23 +60,19 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
     const int64_t count = particles.get_total_num_of_particles();
     const std::string header = particle_header(particles.name());
 
-    // Open on rank 0 first and broadcast status so peers never hang in Mpi::send
-    // if rank 0 cannot create the checkpoint file.
     std::ofstream file;
-    Mpi::root_io(
-        [&]() {
-            file.open(filename, std::ios::binary);
-            if (!file) {
-                throw std::runtime_error("Cannot open " + filename.string());
-            }
-        },
-        "Cannot open " + filename.string());
+    if (Mpi::is_root()) {
+        file.open(filename, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("Cannot open " + filename.string());
+        }
+    }
 
     if (rank != 0) {
         const CellArray<ParticleBin>& cells = particles.cells();
         std::vector<Particle> chunk;
         chunk.reserve(static_cast<size_t>(mpi_particle_chunk));
-        auto flush_chunk = [&]() {
+        auto flush_chunk = [&]() -> void {
             if (chunk.empty()) {
                 return;
             }
@@ -86,8 +83,9 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
         };
         for (int64_t lc = 0; lc < cells.local_size(); ++lc) {
             const ParticleBin& bucket = cells.data()[lc];
-            for (size_t i = 0; i < bucket.size(); ++i) {
-                chunk.push_back(bucket.get(static_cast<int>(i)));
+            const int bucket_size = static_cast<int>(bucket.size());
+            for (int i = 0; i < bucket_size; ++i) {
+                chunk.push_back(bucket.get(i));
                 if (static_cast<int64_t>(chunk.size()) == mpi_particle_chunk) {
                     flush_chunk();
                 }
@@ -101,7 +99,6 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
         file.write(reinterpret_cast<const char*>(&count), sizeof(count));
         write_local_particles_to_stream(particles, file);
 
-        // Always drain all peer chunks even if writing fails so peers cannot deadlock.
         std::vector<Particle> recv_chunk;
         for (int r = 1; r < nprocs; ++r) {
             while (true) {
@@ -112,15 +109,12 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
                 }
                 recv_chunk.resize(static_cast<size_t>(n));
                 Mpi::recv(recv_chunk.data(), n, r, Mpi::Tag::RecoveryChunkData);
-                if (file) {
-                    file.write(reinterpret_cast<const char*>(recv_chunk.data()),
-                               static_cast<std::streamsize>(recv_chunk.size() * sizeof(Particle)));
-                }
+                file.write(reinterpret_cast<const char*>(recv_chunk.data()),
+                           static_cast<std::streamsize>(recv_chunk.size() * sizeof(Particle)));
             }
         }
+        close_output(file, filename);
     }
-
-    Mpi::root_io([&]() { close_output(file, filename); }, "Cannot write " + filename.string());
 
     if (rank != 0) {
         return 0;
@@ -205,20 +199,8 @@ nlohmann::json read_recovery_manifest(int timestep, const nlohmann::json& partic
 }
 
 void read_fields_from_recovery(Field3d& fieldE, Field3d& fieldB) {
-    std::string error;
-    try {
-        read_field_from_file(source / "Fields/FieldE.backup", fieldE);
-        read_field_from_file(source / "Fields/FieldB.backup", fieldB);
-    } catch (const std::runtime_error& e) {
-        error = e.what();
-    }
-    // A corrupt value may be visible to only one reader. Stop all ranks
-    // before any of them enters the next particle exchange.
-    int failed = !error.empty();
-    Mpi::allreduce(failed, Mpi::Op::Max);
-    if (failed) {
-        throw std::runtime_error(error.empty() ? "Recovery field read failed on another rank" : error);
-    }
+    read_field_from_file(source / "Fields/FieldE.backup", fieldE);
+    read_field_from_file(source / "Fields/FieldB.backup", fieldB);
 }
 
 void read_particles_from_recovery(ParticlesArray& particles) {
@@ -226,21 +208,24 @@ void read_particles_from_recovery(ParticlesArray& particles) {
 
     const std::filesystem::path filename = source / "Particles" / (particles.name() + ".backup");
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
-    int64_t count = 0, payload = 0;
-    Mpi::root_io([&] {
-        if (!file) {
-            throw std::runtime_error("Cannot open recovery particles: " + filename.string());
-        }
+    if (!file) {
+        throw std::runtime_error("Cannot open recovery particles: " + filename.string());
+    }
+
+    int64_t count = 0;
+    int64_t payload = 0;
+    if (Mpi::is_root()) {
         const int64_t size = file.tellg();
         file.seekg(0);
         count = read_particle_count(file, size, filename, particles.name());
         payload = file.tellg();
-    }, "Invalid recovery file: " + filename.string());
+    }
     Mpi::bcast(count);
     Mpi::bcast(payload);
 
     const Domain& domain = particles.get_domain();
-    const int ranks = Mpi::num_procs(), rank = Mpi::proc_rank();
+    const int ranks = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
     // Read consecutive pieces of the same window. Alltoallv delivers them in
     // source-rank order, preserving file order within each cell after restart.
     const int64_t window = std::min<int64_t>(65536LL * ranks, 1048576);
@@ -250,25 +235,24 @@ void read_particles_from_recovery(ParticlesArray& particles) {
         const int64_t length = std::min(window, count - first);
         const int64_t begin = length * rank / ranks;
         const int64_t end = length * (rank + 1) / ranks;
-        batch.resize(end - begin);
-        file.seekg(payload + (first + begin) * sizeof(Particle));
+        batch.resize(static_cast<size_t>(end - begin));
+        file.seekg(payload + (first + begin) * static_cast<int64_t>(sizeof(Particle)));
         if (!batch.empty()) {
-            file.read(reinterpret_cast<char*>(batch.data()), batch.size() * sizeof(Particle));
+            file.read(reinterpret_cast<char*>(batch.data()),
+                      static_cast<std::streamsize>(batch.size() * sizeof(Particle)));
         }
-        bytes += batch.size() * sizeof(Particle);
-        int invalid = !file;
+        bytes += static_cast<int64_t>(batch.size() * sizeof(Particle));
+        if (!file) {
+            throw std::runtime_error("Truncated recovery particles: " + filename.string());
+        }
         for (const Particle& p : batch) {
+            bool valid = domain.contains(p.coord);
             for (int d = 0; d < 3; ++d) {
-                invalid |= !std::isfinite(p.coord[d]) || !std::isfinite(p.velocity[d]);
+                valid = valid && std::isfinite(p.coord[d]) && std::isfinite(p.velocity[d]);
             }
-            if (invalid || !domain.contains(p.coord)) {
-                invalid = 1;
-                break;
+            if (!valid) {
+                throw std::runtime_error("Invalid recovery particle: " + filename.string());
             }
-        }
-        Mpi::allreduce(invalid, Mpi::Op::Max);
-        if (invalid) {
-            throw std::runtime_error("Invalid or truncated recovery particles: " + filename.string());
         }
         particles.restore_particles(batch);
     }
@@ -279,7 +263,6 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
                     std::optional<double> pending_dt) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
 
-    const bool is_root = Mpi::is_root();
     int64_t bytes = 0;
 
     // Species is an unordered_map whose iteration order can differ across ranks;
@@ -289,52 +272,49 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
         names.insert(entry.first);
     }
 
-    Mpi::root_io(
-        [&]() {
-            std::filesystem::remove_all(staging);
-            std::filesystem::create_directories(staging / "Fields");
-            std::filesystem::create_directories(staging / "Particles");
-        },
-        "Failed to prepare recovery staging directory");
-
-    try {
-        for (const std::string& name : names) {
-            const ParticlesArray& particles = *species.at(name);
-            bytes += write_particles(particles, staging / "Particles" / (particles.name() + ".backup"));
+    struct StagingGuard {
+        ~StagingGuard() {
+            if (active) {
+                std::error_code ec;
+                std::filesystem::remove_all(staging, ec);
+            }
         }
 
-        Mpi::root_io(
-            [&]() {
-                write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
-                write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
+        bool active = false;
+    };
 
-                nlohmann::json checkpoint = {
-                    {"step", timestep}, {"species", names}, {"particle_format", particle_format}};
-                if (pending_dt) {
-                    checkpoint["pending_dt"] = *pending_dt;
-                }
-                bytes += write_manifest(staging / manifest, checkpoint);
-            },
-            "Failed to write recovery fields/manifest");
-    } catch (...) {
-        if (is_root) {
-            std::error_code ec;
-            std::filesystem::remove_all(staging, ec);
-        }
-        throw;
+    StagingGuard staging_guard;
+    if (Mpi::is_root()) {
+        std::filesystem::remove_all(staging);
+        std::filesystem::create_directories(staging / "Fields");
+        std::filesystem::create_directories(staging / "Particles");
+        staging_guard.active = true;
     }
 
-    Mpi::root_io(
-        [&]() {
-            // Replace the previous checkpoint only after every new file is closed, then drop the old data.
-            std::filesystem::remove_all(previous);
-            if (std::filesystem::exists(destination)) {
-                std::filesystem::rename(destination, previous);
-            }
-            std::filesystem::rename(staging, destination);
-            std::filesystem::remove_all(previous);
-        },
-        "Failed to commit recovery directory");
+    for (const std::string& name : names) {
+        const ParticlesArray& particles = *species.at(name);
+        bytes += write_particles(particles, staging / "Particles" / (particles.name() + ".backup"));
+    }
+
+    if (Mpi::is_root()) {
+        write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
+        write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
+
+        nlohmann::json checkpoint = {{"step", timestep}, {"species", names}, {"particle_format", particle_format}};
+        if (pending_dt) {
+            checkpoint["pending_dt"] = *pending_dt;
+        }
+        bytes += write_manifest(staging / manifest, checkpoint);
+
+        // Replace the previous checkpoint only after every new file is closed, then drop the old data.
+        std::filesystem::remove_all(previous);
+        if (std::filesystem::exists(destination)) {
+            std::filesystem::rename(destination, previous);
+        }
+        std::filesystem::rename(staging, destination);
+        staging_guard.active = false;
+        std::filesystem::remove_all(previous);
+    }
     Mpi::barrier();
 
     timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (fieldE.size() + fieldB.size());

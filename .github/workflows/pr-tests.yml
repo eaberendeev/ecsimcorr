@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
 
       - name: Configure CMake
-        run: cmake -S srcBeren -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
+        run: cmake -S srcBeren -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DUSE_MPI=OFF
 
       - name: Build and run tests
         run: cmake --build build --parallel 2 --target run_tests
@@ -101,7 +101,7 @@ jobs:
         run: |
           cmake -S benchmark-base/srcBeren -B benchmark-base/build -DCMAKE_BUILD_TYPE=Release
           cmake --build benchmark-base/build --parallel 2 --target beren3d
-          cmake -S srcBeren -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S srcBeren -B build -DCMAKE_BUILD_TYPE=Release -DUSE_MPI=OFF
           cmake --build build --parallel 2 --target beren3d
 
       - name: Compare ECSIM-Corr step times

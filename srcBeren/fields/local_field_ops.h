@@ -30,7 +30,7 @@ class LocalFieldGrid {
     void init(const Domain& domain, const std::array<bool, 3>& periodic, int ghost_cells = GHOST_CELLS) {
         domain_ = domain;
         periodic_ = periodic;
-        halo_.init(domain.size(), periodic, ghost_cells);
+        halo_ = Mpi::FieldHalo(domain.size(), periodic, ghost_cells);
         local_origin_ = halo_.use_local_storage() ? halo_.pad_lo() : Vector3I(0, 0, 0);
         local_alloc_size_ = halo_.use_local_storage() ? (halo_.pad_hi() - halo_.pad_lo()) : domain.size();
 

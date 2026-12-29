@@ -718,14 +718,9 @@ flushes an incomplete batch. The timer tree of each batch goes to
 `TIMERED_SIM_STEPS=0` rewrites an accumulating `profile.json` each profiled step.
 Step wall-time logging is independent of this window.
 
-MPI writes one trace per rank. To view a batch in a single timeline, run
-
-```bash
-python PlotScripts/merge_profiles.py profile_it_120.rank-*.json -o profile_it_120.json
-```
-
-Each rank keeps its local clock. Compare durations within a rank. Absolute offsets
-between ranks do not measure communication latency.
+MPI ranks transfer their events to rank 0, which writes one unified
+`profile_it_<step>.json` (each rank appears under its own `pid`, with timestamps
+aligned via `MPI_Wtime` when `MPI_WTIME_IS_GLOBAL` is set).
 
 Long runs can sample the profile periodically inside the window:
 

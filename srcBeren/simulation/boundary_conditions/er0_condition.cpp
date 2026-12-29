@@ -158,8 +158,8 @@ void Er0Condition::apply_to_operator(Operator& mat, const Domain& domain, const 
     // на предписанное граничное поле.
 #pragma omp parallel for schedule(dynamic, 1024)
     for (int row = 0; row < rows; ++row) {
-        const auto [i, j, k, d] = domain.grid.pos_vind_range(storage_index[row_offset + row]);
-        const Vector3R pos = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d);
+        const std::array<int, 4> coord = domain.grid.pos_vind_range(storage_index[row_offset + row]);
+        const Vector3R pos = domain.storage_node_position(coord[0], coord[1], coord[2], FieldType::ELECTRIC, coord[3]);
         if (domain.geom.is_outside_face(face_, pos, -gap_ + eps_)) {
             for (int p = outer[row]; p < outer[row + 1]; ++p) {
                 values[p] = 0.0;

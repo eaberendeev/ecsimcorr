@@ -4,34 +4,72 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <iterator>
-#include <new>
+#include <limits>
+#include <utility>
 
 #include "particles/Particle.h"
+#include "utils/memory.h"
 
 // One cell's particles in Structure-of-Arrays (SoA) layout:
-// six contiguous, 64-byte-aligned planes (x, y, z, vx, vy, vz) backed by a
-// single aligned allocation. Empty cells allocate nothing (sizeof == 16).
+// six contiguous, 128-byte-aligned planes (x, y, z, vx, vy, vz) backed by a
+// single SmartPtr<double> allocation. Empty cells allocate nothing.
 class ParticleBin {
    public:
-    static constexpr std::size_t kAlignment = 64;
-    static constexpr uint32_t kLaneAlign = 8;   // 8 doubles == 64 bytes per plane
+    static constexpr int kLaneAlign = 8;   // 8 doubles == 64 bytes per plane
+
+    // Read-only value iterator: allows `for (const Particle& p : bin)` everywhere.
+    class const_iterator {
+       public:
+        using difference_type = std::ptrdiff_t;
+        using value_type = Particle;
+        using pointer = void;
+        using reference = const Particle;
+        using iterator_category = std::input_iterator_tag;
+
+        const_iterator() noexcept = default;
+
+        const_iterator(const ParticleBin* bin, int idx) noexcept : bin_(bin), idx_(idx) {
+        }
+
+        const Particle operator*() const noexcept {
+            return bin_->get(idx_);
+        }
+
+        const_iterator& operator++() noexcept {
+            ++idx_;
+            return *this;
+        }
+
+        const_iterator operator++(int) noexcept {
+            const_iterator tmp = *this;
+            ++idx_;
+            return tmp;
+        }
+
+        bool operator==(const const_iterator&) const noexcept = default;
+
+       private:
+        const ParticleBin* bin_ = nullptr;
+        int idx_ = 0;
+    };
 
     ParticleBin() noexcept = default;
-
-    ~ParticleBin() {
-        release();
-    }
+    ~ParticleBin() = default;
 
     ParticleBin(const ParticleBin& other) {
         if (other.size_ > 0) {
             allocate(round_up_capacity(other.size_));
             size_ = other.size_;
             for (int p = 0; p < 6; ++p) {
-                std::memcpy(plane(p), other.plane(p), static_cast<std::size_t>(size_) * sizeof(double));
+                std::copy_n(other.plane(p), size_, plane(p));
             }
         }
+    }
+
+    ParticleBin(ParticleBin&& other) noexcept : data_(std::move(other.data_)), size_(other.size_), cap_(other.cap_) {
+        other.size_ = 0;
+        other.cap_ = 0;
     }
 
     ParticleBin& operator=(const ParticleBin& other) {
@@ -43,90 +81,87 @@ class ParticleBin {
             return *this;
         }
         if (cap_ < other.size_) {
-            release();
             allocate(round_up_capacity(other.size_));
         }
         size_ = other.size_;
         for (int p = 0; p < 6; ++p) {
-            std::memcpy(plane(p), other.plane(p), static_cast<std::size_t>(size_) * sizeof(double));
+            std::copy_n(other.plane(p), size_, plane(p));
         }
         return *this;
-    }
-
-    ParticleBin(ParticleBin&& other) noexcept : data_(other.data_), size_(other.size_), cap_(other.cap_) {
-        other.data_ = nullptr;
-        other.size_ = 0;
-        other.cap_ = 0;
     }
 
     ParticleBin& operator=(ParticleBin&& other) noexcept {
         if (this == &other) {
             return *this;
         }
-        release();
-        data_ = other.data_;
+        data_ = std::move(other.data_);
         size_ = other.size_;
         cap_ = other.cap_;
-        other.data_ = nullptr;
         other.size_ = 0;
         other.cap_ = 0;
         return *this;
     }
 
-    // Raw 64-byte-aligned plane pointers for vectorized kernels.
+    // Read-only value accessor: returns `const Particle` so accidental writes
+    // like `bin[i].velocity = v` fail to compile instead of mutating a temporary.
+    const Particle operator[](int i) const noexcept {
+        return get(i);
+    }
+
+    // Raw aligned plane pointers for vectorized kernels.
     double* x() noexcept {
-        return data_;
+        return data_.get();
     }
 
     double* y() noexcept {
-        return data_ + cap_;
+        return data_.get() + cap_;
     }
 
     double* z() noexcept {
-        return data_ + 2 * static_cast<std::size_t>(cap_);
+        return data_.get() + 2 * cap_;
     }
 
     double* vx() noexcept {
-        return data_ + 3 * static_cast<std::size_t>(cap_);
+        return data_.get() + 3 * cap_;
     }
 
     double* vy() noexcept {
-        return data_ + 4 * static_cast<std::size_t>(cap_);
+        return data_.get() + 4 * cap_;
     }
 
     double* vz() noexcept {
-        return data_ + 5 * static_cast<std::size_t>(cap_);
+        return data_.get() + 5 * cap_;
     }
 
     const double* x() const noexcept {
-        return data_;
+        return data_.get();
     }
 
     const double* y() const noexcept {
-        return data_ + cap_;
+        return data_.get() + cap_;
     }
 
     const double* z() const noexcept {
-        return data_ + 2 * static_cast<std::size_t>(cap_);
+        return data_.get() + 2 * cap_;
     }
 
     const double* vx() const noexcept {
-        return data_ + 3 * static_cast<std::size_t>(cap_);
+        return data_.get() + 3 * cap_;
     }
 
     const double* vy() const noexcept {
-        return data_ + 4 * static_cast<std::size_t>(cap_);
+        return data_.get() + 4 * cap_;
     }
 
     const double* vz() const noexcept {
-        return data_ + 5 * static_cast<std::size_t>(cap_);
+        return data_.get() + 5 * cap_;
     }
 
     const double* raw_data() const noexcept {
-        return data_;
+        return data_.get();
     }
 
-    std::size_t size() const noexcept {
+    int64_t size() const noexcept {
         return size_;
     }
 
@@ -138,7 +173,8 @@ class ParticleBin {
         size_ = 0;
     }
 
-    void reserve(uint32_t requested) {
+    void reserve(int requested) {
+        assert(requested >= 0);
         if (requested <= cap_) {
             return;
         }
@@ -147,10 +183,10 @@ class ParticleBin {
 
     void push_back(double px, double py, double pz, double pvx, double pvy, double pvz) {
         if (size_ == cap_) {
-            const uint32_t next_cap = cap_ == 0 ? 16 : round_up_capacity(cap_ + std::max<uint32_t>(cap_ / 2, 16));
+            const int next_cap = cap_ == 0 ? 16 : round_up_capacity(cap_ + std::max(cap_ / 2, 16));
             grow_to(next_cap);
         }
-        const uint32_t idx = size_++;
+        const int idx = size_++;
         x()[idx] = px;
         y()[idx] = py;
         z()[idx] = pz;
@@ -164,17 +200,14 @@ class ParticleBin {
     }
 
     void swap_and_pop(int index) noexcept {
-        assert(index >= 0 && static_cast<uint32_t>(index) < size_);
-        const uint32_t last = --size_;
-        const uint32_t i = static_cast<uint32_t>(index);
-        if (i != last) {
-            x()[i] = x()[last];
-            y()[i] = y()[last];
-            z()[i] = z()[last];
-            vx()[i] = vx()[last];
-            vy()[i] = vy()[last];
-            vz()[i] = vz()[last];
-        }
+        assert(index >= 0 && index < size_);
+        const int last = --size_;
+        x()[index] = x()[last];
+        y()[index] = y()[last];
+        z()[index] = z()[last];
+        vx()[index] = vx()[last];
+        vy()[index] = vy()[last];
+        vz()[index] = vz()[last];
     }
 
     void pop_back() noexcept {
@@ -183,12 +216,12 @@ class ParticleBin {
     }
 
     Particle get(int i) const noexcept {
-        assert(i >= 0 && static_cast<uint32_t>(i) < size_);
+        assert(i >= 0 && i < size_);
         return Particle(x()[i], y()[i], z()[i], vx()[i], vy()[i], vz()[i]);
     }
 
     void set(int i, const Particle& p) noexcept {
-        assert(i >= 0 && static_cast<uint32_t>(i) < size_);
+        assert(i >= 0 && i < size_);
         x()[i] = p.coord.x();
         y()[i] = p.coord.y();
         z()[i] = p.coord.z();
@@ -198,33 +231,27 @@ class ParticleBin {
     }
 
     Vector3R coord(int i) const noexcept {
-        assert(i >= 0 && static_cast<uint32_t>(i) < size_);
+        assert(i >= 0 && i < size_);
         return Vector3R(x()[i], y()[i], z()[i]);
     }
 
     Vector3R velocity(int i) const noexcept {
-        assert(i >= 0 && static_cast<uint32_t>(i) < size_);
+        assert(i >= 0 && i < size_);
         return Vector3R(vx()[i], vy()[i], vz()[i]);
     }
 
     void set_coord(int i, const Vector3R& c) noexcept {
-        assert(i >= 0 && static_cast<uint32_t>(i) < size_);
+        assert(i >= 0 && i < size_);
         x()[i] = c.x();
         y()[i] = c.y();
         z()[i] = c.z();
     }
 
     void set_velocity(int i, const Vector3R& v) noexcept {
-        assert(i >= 0 && static_cast<uint32_t>(i) < size_);
+        assert(i >= 0 && i < size_);
         vx()[i] = v.x();
         vy()[i] = v.y();
         vz()[i] = v.z();
-    }
-
-    // Read-only value accessors: return `const Particle` so accidental writes
-    // like `bin[i].velocity = v` fail to compile instead of mutating a temporary.
-    const Particle operator[](std::size_t i) const noexcept {
-        return get(static_cast<int>(i));
     }
 
     const Particle front() const noexcept {
@@ -232,101 +259,58 @@ class ParticleBin {
     }
 
     const Particle back() const noexcept {
-        return get(static_cast<int>(size_) - 1);
+        return get(size_ - 1);
     }
 
-    // Read-only value iterator: allows `for (const Particle& p : bin)` everywhere.
-    struct const_iterator {
-        using difference_type = std::ptrdiff_t;
-        using value_type = Particle;
-        using pointer = void;
-        using reference = const Particle;
-        using iterator_category = std::input_iterator_tag;
-
-        const ParticleBin* bin = nullptr;
-        uint32_t idx = 0;
-
-        const Particle operator*() const noexcept {
-            return bin->get(static_cast<int>(idx));
-        }
-
-        const_iterator& operator++() noexcept {
-            ++idx;
-            return *this;
-        }
-
-        const_iterator operator++(int) noexcept {
-            auto tmp = *this;
-            ++idx;
-            return tmp;
-        }
-
-        bool operator==(const const_iterator&) const noexcept = default;
-    };
-
     const_iterator begin() const noexcept {
-        return {this, 0};
+        return const_iterator(this, 0);
     }
 
     const_iterator end() const noexcept {
-        return {this, size_};
+        return const_iterator(this, size_);
     }
 
     const_iterator cbegin() const noexcept {
-        return {this, 0};
+        return const_iterator(this, 0);
     }
 
     const_iterator cend() const noexcept {
-        return {this, size_};
+        return const_iterator(this, size_);
     }
 
    private:
-    static uint32_t round_up_capacity(uint32_t n) noexcept {
+    static int round_up_capacity(int n) noexcept {
+        assert(n >= 0 && n <= std::numeric_limits<int>::max() / 6 - kLaneAlign);
         return ((n + kLaneAlign - 1) / kLaneAlign) * kLaneAlign;
     }
 
     double* plane(int p) noexcept {
-        return data_ + static_cast<std::size_t>(p) * cap_;
+        return data_.get() + p * cap_;
     }
 
     const double* plane(int p) const noexcept {
-        return data_ + static_cast<std::size_t>(p) * cap_;
+        return data_.get() + p * cap_;
     }
 
-    void allocate(uint32_t new_cap) {
-        assert(new_cap % kLaneAlign == 0);
-        const std::size_t bytes = 6 * static_cast<std::size_t>(new_cap) * sizeof(double);
-        data_ = static_cast<double*>(::operator new(bytes, std::align_val_t{kAlignment}));
+    void allocate(int new_cap) {
+        assert(new_cap > 0 && new_cap % kLaneAlign == 0);
+        data_ = SmartPtr<double>(6 * static_cast<int64_t>(new_cap));
         cap_ = new_cap;
     }
 
-    void release() noexcept {
-        if (data_ != nullptr) {
-            ::operator delete(data_, std::align_val_t{kAlignment});
-            data_ = nullptr;
-        }
-        size_ = 0;
-        cap_ = 0;
-    }
-
-    void grow_to(uint32_t new_cap) {
-        const std::size_t bytes = 6 * static_cast<std::size_t>(new_cap) * sizeof(double);
-        double* next = static_cast<double*>(::operator new(bytes, std::align_val_t{kAlignment}));
+    void grow_to(int new_cap) {
+        assert(new_cap > 0 && new_cap % kLaneAlign == 0);
+        SmartPtr<double> next(6 * static_cast<int64_t>(new_cap));
         if (size_ > 0) {
-            const std::size_t copy_bytes = static_cast<std::size_t>(size_) * sizeof(double);
             for (int p = 0; p < 6; ++p) {
-                std::memcpy(next + static_cast<std::size_t>(p) * new_cap, data_ + static_cast<std::size_t>(p) * cap_,
-                            copy_bytes);
+                std::copy_n(plane(p), size_, next.get() + p * new_cap);
             }
         }
-        if (data_ != nullptr) {
-            ::operator delete(data_, std::align_val_t{kAlignment});
-        }
-        data_ = next;
+        data_ = std::move(next);
         cap_ = new_cap;
     }
 
-    double* data_ = nullptr;
-    uint32_t size_ = 0;
-    uint32_t cap_ = 0;
+    SmartPtr<double> data_;
+    int size_ = 0;
+    int cap_ = 0;
 };

@@ -422,14 +422,11 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
         if (bucket.empty()) {
             continue;
         }
-        int i = 0;
-        int j = 0;
-        int k = 0;
-        cells.global_coords(lc, i, j, k);
+        const Vector3I gc = cells.global_coords(lc);
         count += std::ssize(bucket);
 
-        const Vector3I bucket_cell = to_node_index(Vector3I(i, j, k));
-        const Vector3I storage_origin(i - 1, j - 1, k - 1);
+        const Vector3I bucket_cell = to_node_index(gc);
+        const Vector3I storage_origin(gc.x() - 1, gc.y() - 1, gc.z() - 1);
         BucketFlow flow;
         flow.origin = to_node_index(storage_origin);
         flow.qm = qm;
@@ -467,7 +464,7 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
         flush_patch(flow.current, storage_origin, current);
 
         // Particles that left the bucket cell, possibly through a periodic seam.
-        const int cell = domain.sind(i, j, k);
+        const int cell = domain.sind(gc.x(), gc.y(), gc.z());
         std::vector<Particle>& outbox = moved_particles[omp_get_thread_num()];
         for (int n = static_cast<int>(bucket.size()) - 1; n >= 0; --n) {
             Vector3R c = bucket.coord(n);

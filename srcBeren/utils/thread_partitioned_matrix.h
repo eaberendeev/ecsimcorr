@@ -28,35 +28,32 @@ inline auto* raw_data(Vector& v) {
 }
 
 /* Used to find best partitions of thread-partitioned matrix */
-template <typename T>
-inline int findBestPos(const Eigen::SparseMatrix<T, MAJOR>& A, int blockId, int numBlocks) {
+inline int findBestPos(int rows, const int* outer, int blockId, int numBlocks) {
     RECORD_TIMER;
     if (blockId == 0) {
         return 0;
     }
     // Provides the exact end index even when trailing rows of A are empty.
     if (blockId == numBlocks) {
-        return A.rows();
+        return rows;
     }
 
-    const int nnz = A.nonZeros();
+    const int nnz = outer[rows];
     const int bestValue = static_cast<int>(static_cast<int64_t>(nnz) * blockId / numBlocks);
 
-    const int* outer = A.outerIndexPtr();
-
     int step = 8 * 1024;
-    int position = static_cast<int>(static_cast<int64_t>(A.rows()) * blockId / numBlocks);
+    int position = static_cast<int>(static_cast<int64_t>(rows) * blockId / numBlocks);
     bool prevComp1 = outer[position] < bestValue;
 
     while (step > 0) {
         const bool comp1 = outer[position] <= bestValue;
-        const bool comp2 = position == A.rows() || bestValue <= outer[position + 1];
+        const bool comp2 = position == rows || bestValue <= outer[position + 1];
         if (comp1 && comp2) {
             return position;
         } else if (!comp1 && !prevComp1) {
             position = std::max<int>(0, position - step);
         } else if (comp1 && prevComp1) {
-            position = std::min<int>(A.rows(), position + step);
+            position = std::min<int>(rows, position + step);
         } else {
             step /= 2;
         }
@@ -64,6 +61,11 @@ inline int findBestPos(const Eigen::SparseMatrix<T, MAJOR>& A, int blockId, int 
     }
 
     return std::numeric_limits<int>::min();
+}
+
+template <typename T>
+inline int findBestPos(const Eigen::SparseMatrix<T, MAJOR>& A, int blockId, int numBlocks) {
+    return findBestPos(A.rows(), A.outerIndexPtr(), blockId, numBlocks);
 }
 
 inline int mergeSorted(const std::vector<std::array<int, 256>>& inArrays, std::vector<int> sizes,
@@ -211,8 +213,7 @@ struct ThreadPartitionedSparseMatrix {
 
 #pragma omp parallel for schedule(static)
         for (int tid = 0; tid < A.nthr; ++tid) {
-            const typename ThreadPartitionedSparseMatrix<T>::SparseSubMatrix& localMat =
-                A.matrices[tid];
+            const typename ThreadPartitionedSparseMatrix<T>::SparseSubMatrix& localMat = A.matrices[tid];
 
             timer::FlatTimer timerOMP(
                 "OMP section",
@@ -232,7 +233,8 @@ struct ThreadPartitionedSparseMatrix {
                 res[i] = static_cast<T>(sum);
             }
         }
-        Mpi::allgather_blocks(thread_partitioned_mat_impl::raw_data(res), A.counts, A.displs, Mpi::Tag::MatrixGather);
+        Mpi::allgather_blocks(thread_partitioned_mat_impl::raw_data(res), A.counts.data(), A.displs.data(),
+                              Mpi::Tag::MatrixGather);
     }
 
     int nthr = 0;
@@ -321,8 +323,7 @@ struct GreedyThreadPartitionedSparseMatrix {
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
 #pragma omp parallel for schedule(static)
         for (int tid = 0; tid < A.nthr; ++tid) {
-            const typename GreedyThreadPartitionedSparseMatrix<T>::GreedySparseSubMatrix& localMat =
-                A.matrices[tid];
+            const typename GreedyThreadPartitionedSparseMatrix<T>::GreedySparseSubMatrix& localMat = A.matrices[tid];
 
             timer::FlatTimer timerOMP("OMP section",
                                       (localMat.outerIndexes.back() - localMat.outerIndexes.front()) * sizeofElem,

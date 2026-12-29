@@ -148,8 +148,8 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
         constexpr int ompGranularity = std::max(1, 64 / blockWidth / blockWidth / blockWidth);
         constexpr int bufferSize = N + blockWidth - 1;
         const Vector3I sizes = cells.sizes();
-        const auto first = cells.local_begin();
-        const auto last = first + cells.local_extent();
+        const Vector3I first = cells.local_begin();
+        const Vector3I last = first + cells.local_extent();
 
 #pragma omp for collapse(3) schedule(dynamic, ompGranularity)
         for (int i = first.x(); i < last.x(); i += blockWidth) {
@@ -210,7 +210,6 @@ void deposit_density_impl(const ParticlesArray& species, Field3d& densityOnGrid,
             }
         }
     }
-
 }
 
 }   // namespace

@@ -14,7 +14,7 @@ inline void move_and_calc_current_impl_original(CellArray<ParticleBin>& particle
                                                 double charge, double mpw, const double dt, Field3d& fieldJ,
                                                 const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
-    constexpr auto SMAX = 2 * ShapeSize;
+    constexpr int SMAX = 2 * ShapeSize;
 
     const double conx = domain.cell_size().x() / (6 * dt) * mpw;
     const double cony = domain.cell_size().y() / (6 * dt) * mpw;

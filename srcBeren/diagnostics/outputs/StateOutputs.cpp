@@ -13,8 +13,7 @@
 namespace {
 // Full volumes are materialized only by the writer and only on output steps.
 Field3d gather_volume(const Field3d& field) {
-    Mpi::FieldHalo halo;
-    halo.init(field.sizes(), {}, GHOST_CELLS);
+    Mpi::FieldHalo halo(field.sizes(), {}, GHOST_CELLS);
     Field3d volume;
     if (Mpi::is_root()) {
         volume.resize(field.sizes(), field.nd());
@@ -29,8 +28,10 @@ void dump_volume(const Field3d& field, const std::string& path) {
         write_field_to_file(path, field);
         return;
     }
-    const auto volume = gather_volume(field);
-    Mpi::root_io([&] { write_field_to_file(path, volume); }, "Cannot write " + path);
+    const Field3d volume = gather_volume(field);
+    if (Mpi::is_root()) {
+        write_field_to_file(path, volume);
+    }
 }
 }   // namespace
 
@@ -57,8 +58,8 @@ void RecoveryOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
         if (Mpi::num_procs() == 1) {
             write_recovery(fieldEn_, fieldBn_, species_, timestep, measurements.pending_dt());
         } else {
-            auto electric = gather_volume(fieldEn_);
-            auto magnetic = gather_volume(fieldBn_);
+            const Field3d electric = gather_volume(fieldEn_);
+            const Field3d magnetic = gather_volume(fieldBn_);
             write_recovery(electric, magnetic, species_, timestep, measurements.pending_dt());
         }
     }
@@ -81,7 +82,7 @@ void Fields3DOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
     if (std::find(timesteps_.begin(), timesteps_.end(), timestep) == timesteps_.end()) {
         return;
     }
-    for (const auto& selected : fields_) {
+    for (const OutputField& selected : fields_) {
         const std::string filename =
             ".//Fields//Diag3D//" + std::string(selected.basename) + "_" + std::to_string(timestep) + ".3d";
         if (selected.extra) {
@@ -109,7 +110,7 @@ Full3DAllOutput::Full3DAllOutput(const Field3d& fieldEn, const Field3d& fieldBn,
         ensure_directory(".//Full3D");
         ensure_directory(".//Full3D//Fields");
         ensure_directory(".//Full3D//Particles");
-        for (const auto& kv : species_) {
+        for (const Species::value_type& kv : species_) {
             ensure_directory(".//Full3D//Particles//" + kv.second->name());
         }
     }
@@ -117,8 +118,8 @@ Full3DAllOutput::Full3DAllOutput(const Field3d& fieldEn, const Field3d& fieldBn,
 
 void Full3DAllOutput::request_measurements(int timestep, DiagnosticMeasurements& measured) const {
     if (std::find(timesteps_.begin(), timesteps_.end(), timestep) != timesteps_.end()) {
-        for (const auto& [name, species] : species_) {
-            measured.request_density(name);
+        for (const Species::value_type& kv : species_) {
+            measured.request_density(kv.first);
         }
     }
 }
@@ -129,7 +130,7 @@ void Full3DAllOutput::output(int timestep, const Diagnostics&, const DiagnosticM
         return;
     }
 
-    std::string tstr = std::to_string(timestep);
+    const std::string tstr = std::to_string(timestep);
 
     const std::string base = ".//Full3D//Fields//";
     dump_volume(fieldEn_, base + "En_" + tstr + ".3d");
@@ -139,11 +140,11 @@ void Full3DAllOutput::output(int timestep, const Diagnostics&, const DiagnosticM
     dump_volume(fieldEn_ + fieldE_external_, base + "E_" + tstr + ".3d");
     dump_volume(fieldBn_ + fieldBInit_, base + "B_" + tstr + ".3d");
     std::set<std::string> names;
-    for (const auto& [name, sp] : species_) {
-        names.insert(name);
+    for (const Species::value_type& kv : species_) {
+        names.insert(kv.first);
     }
-    for (const auto& name : names) {
-        const auto& sp = *species_.at(name);
+    for (const std::string& name : names) {
+        const ParticlesArray& sp = *species_.at(name);
         const std::string dir = ".//Full3D//Particles//" + sp.name() + "//";
         dump_volume(measured.density(name), dir + "Density_" + tstr + ".3d");
         dump_volume(sp.currentOnGrid, dir + "Current_" + tstr + ".3d");

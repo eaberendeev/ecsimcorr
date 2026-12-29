@@ -138,9 +138,7 @@ void SimulationEcsimBase::init_fields() {
         const double norm =
             std::sqrt(dot_product_sum(fieldE_external, fieldE_external, {Vector3I(0, 0, 0), domain.size()}));
         has_external_E_ = (norm != 0.0);
-        if (Mpi::is_root()) {
-            std::cout << "Electric field config: " << norm << std::endl;
-        }
+        Mpi::cout_master << "Electric field config: " << norm << std::endl;
     }
     field_system.allocate_field(step_curlB_, 3);
     step_curlB_.setZero();
@@ -203,9 +201,10 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
     prepare_diagnostic_currents();
     diagnostic_values(*diagnostic_ptr_);
 
-    write_diagnostics(timestep, *diagnostic_ptr_,
-                      {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
-                      outputs_);
+    write_diagnostics(
+        timestep, *diagnostic_ptr_,
+        {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
+        outputs_);
 }
 
 void SimulationEcsimBase::initialize_diagnostic_outputs() {

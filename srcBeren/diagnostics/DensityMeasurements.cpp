@@ -53,8 +53,8 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
             }
         }
     }
-    Mpi::FieldHalo halo;
-    halo.init(nodes, {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)}, GHOST_CELLS);
+    Mpi::FieldHalo halo(nodes, {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)},
+                        GHOST_CELLS);
     Field3d density;
     if (halo.use_local_storage()) {
         density.resize_local(nodes, halo.pad_lo(), halo.pad_hi(), 1);

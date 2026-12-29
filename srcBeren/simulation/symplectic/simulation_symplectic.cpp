@@ -148,7 +148,7 @@ void SimulationSymplectic::init_fields() {
 
     const nlohmann::json config = system_config.value("Symplectic", nlohmann::json::object());
     {
-        auto curls = assemble_local_curls(local_grid_, bc_handler);
+        LocalCurls curls = assemble_local_curls(local_grid_, bc_handler);
         curlB_local_ = std::move(curls.curlB);
         curlE_local_ = std::move(curls.curlE);
     }

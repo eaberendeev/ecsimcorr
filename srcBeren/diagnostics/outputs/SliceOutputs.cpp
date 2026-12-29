@@ -64,8 +64,8 @@ void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
         instantaneous.set_planes(average_.planes());
         instantaneous.count = 1;
     }
-    for (const auto& selected : fields_) {
-        const auto planes = sample_slices(average_.planes(), *selected.field, selected.extra);
+    for (const OutputField& selected : fields_) {
+        const FieldSlices planes = sample_slices(average_.planes(), *selected.field, selected.extra);
         if (!Mpi::is_root()) {
             continue;
         }

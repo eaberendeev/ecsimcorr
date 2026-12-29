@@ -18,7 +18,7 @@ double CoilsArray::get_integ_r(double z, double r, double R) {
     double sum = 0;
     double znam;
 #pragma omp simd reduction(+ : sum)
-    for (auto i = 0; i < N; i++) {
+    for (int i = 0; i < N; i++) {
         znam = R * R + z * z + r * r - 2 * R * r * cs[i];
         znam = (fabs(znam) < EPS) ? EPS : znam;
         const double denom = znam * sqrt(znam);
@@ -33,7 +33,7 @@ double CoilsArray::get_integ_z(double z, double r, double R) {
     double znam;
 
 #pragma omp simd reduction(+ : sum)
-    for (auto i = 0; i < N; i++) {
+    for (int i = 0; i < N; i++) {
         znam = R * R + z * z + r * r - 2 * R * r * cs[i];
         znam = (fabs(znam) < EPS) ? EPS : znam;
         const double denom = znam * sqrt(znam);
@@ -45,7 +45,7 @@ double CoilsArray::get_integ_z(double z, double r, double R) {
 
 double CoilsArray::get_Bz(double z, double r) {
     double Bz = 0;
-    for (const auto& coil : coils) {
+    for (const Coil& coil : coils) {
         double zc = z - coil.z0;
         Bz += coil.I * coil.R * get_integ_z(zc, r, coil.R);
     }
@@ -54,7 +54,7 @@ double CoilsArray::get_Bz(double z, double r) {
 
 double CoilsArray::get_Br(double z, double r) {
     double Br = 0;
-    for (const auto& coil : coils) {
+    for (const Coil& coil : coils) {
         double zc = z - coil.z0;
         Br += coil.I * coil.R * zc * get_integ_r(zc, r, coil.R);
     }
@@ -107,7 +107,5 @@ void set_coils(Field3d& fieldB, const Domain& domain, const std::vector<Coil>& p
         }
     }
 
-    if (Mpi::is_root()) {
-        std::cout << "Coils configuration set successfull!\n";
-    }
+    Mpi::cout_master << "Coils configuration set successfull!\n";
 }
