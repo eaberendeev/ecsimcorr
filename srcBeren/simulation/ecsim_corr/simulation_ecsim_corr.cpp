@@ -11,6 +11,7 @@
 
 #include "algorithms_ecsim_corr.h"
 #include "coupling/current.h"
+#include "coupling/image_z.h"
 #include "diagnostics/DensityMeasurements.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/EnergyMeasurements.h"
@@ -27,6 +28,39 @@
 #include "utils/containers.h"
 
 void SimulationEcsimCorr::init_fields() {
+    domain.image_z = system_config.value("ImageZ", false);
+    if (system_config.value("ImageZZeroGather", false) != domain.image_z) {
+        throw std::invalid_argument("Enable ImageZ and ImageZZeroGather together for absorbing Z electrodes");
+    }
+    if (domain.image_z) {
+        int lower = 0, upper = 0;
+        const auto count_face = [&](const nlohmann::json& bc) {
+            const std::string face = bc.at("face");
+            if (bc.value("gap", 0.0) != 0) {
+                throw std::invalid_argument("ImageZ requires zero gap");
+            }
+            if (face == "ZMIN") {
+                ++lower;
+            }
+            if (face == "ZMAX") {
+                ++upper;
+            }
+        };
+        for (const nlohmann::json& bc : system_config.at("Boundary_conditions")) {
+            if (bc.contains("open")) {
+                for (const nlohmann::json& item : bc.at("open")) {
+                    count_face(item);
+                }
+            } else if (bc.contains("er0") && bc.at("er0").value("mode", "") == "solv") {
+                count_face(bc.at("er0"));
+            } else {
+                throw std::invalid_argument("ImageZ supports only open and er0 solv");
+            }
+        }
+        if (lower != 1 || upper != 1 || domain.num_cells().z() < 3 || GHOST_CELLS < 1) {
+            throw std::invalid_argument("ImageZ requires both absorbing Z faces and at least three cells");
+        }
+    }
     SimulationEcsimBase::init_fields();
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
     if (corrector_passes_ < 0) {
@@ -59,6 +93,7 @@ SimulationEcsimCorr::SecondHalfStepResults SimulationEcsimCorr::advance_velociti
         fused_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt, sp.currentOnGrid, result.predictor_power,
                                          bc_handler.path_policy(sp, domain, &result.boundary_events));
         sp.currentOnGrid *= 0.5;
+        fold_image_z(sp.currentOnGrid, domain);
         bc_handler.apply_to_fields(sp.currentOnGrid, FieldType::CURRENT, domain);
     }
 
@@ -81,6 +116,7 @@ void SimulationEcsimCorr::deposit_trial_current() {
         trial_push_and_deposit<SHAPE_CH>(sp, fieldE_full, fieldBFull, dt_, trial_current_,
                                          bc_handler.path_policy(sp, domain));
         trial_current_ *= 0.5;
+        fold_image_z(trial_current_, domain);
         bc_handler.apply_to_fields(trial_current_, FieldType::CURRENT, domain);
         fieldJe += trial_current_;
     }
@@ -97,6 +133,7 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
     for (const std::pair<const std::string, std::reference_wrapper<ParticlesArray>>& entry : charged_species) {
         deposit_trial_point_current<SHAPE_CH>(entry.second.get(), electric, fieldBFull, dt, current);
     }
+    fold_image_z(current, domain);
     bc_handler.apply_to_fields(current, FieldType::CURRENT, domain);
     Field3d storage_rhs = fieldE + 0.5 * dt * (maxwell.curlB * fieldB - current);
     return restrict_field_rhs(storage_rhs) - field_system.IM * field_system.restrict(fieldEp);

@@ -367,6 +367,9 @@ inline ParticleCurrentPath current_particle_path(const Vector3R& start, const Pa
         result.end = cylinder_absorbed_path_end(domain, result.turn, support_radius);
         result.tail = true;
     } else if (fate.fate == ParticleFate::Removed) {
+        if (domain.image_z && (result.crossing.face == Face::ZMIN || result.crossing.face == Face::ZMAX)) {
+            return result;   // The image and particle coincide at impact, cancelling the endpoint charge.
+        }
         extend_absorbed_path_end(result.crossing.face, domain, result.end);
         result.turn = result.end;
     }
