@@ -642,9 +642,9 @@ The former `diagnostics/Timer` and its `Performance/globalFunctions.time` output
 have been removed; existing `RECORD_TIMER` measurements cover the step and kernels.
 `USE_TIMERS=OFF` compiles those detailed measurements out.
 
-The `init_particles` timer includes particle loading. During bulk reservation,
-initial distribution and recovery, individual cell allocations are omitted
-from the trace to leave room for step events. Later bin growth is profiled.
+Per-cell particle buffers skip the `SmartPtr` allocation and release timers.
+Particle initialization and recovery retain their profiling scopes. Explicit
+memory instrumentation (`MEMORY_TIMERS_LEVEL>0`) still traces wrapped allocator calls.
 MPI ranks must agree on solver precision, collision statistics and the trace
 schedule. The program compares the effective settings at startup.
 

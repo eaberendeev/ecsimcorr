@@ -4,12 +4,13 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 #include "runtime/log_macros.h"
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
 #include "simulation/simulation.h"
-#include "test_support.h"
+#include "test_case.h"
 
 namespace {
 #ifdef USE_TIMERS
@@ -115,20 +116,25 @@ class TimedSteps : public Simulation {
 };
 
 #ifdef USE_TIMERS
-void bulk_reservation_preserves_trace() {
-    TimedSteps simulation(0);
-    simulation.domain.init(Vector3I(16, 16, 16), Vector3R(1, 1, 1));
-    simulation.system_config["k_particles_reservation"] = 1;
-    simulation.system_config["StartFromTime"] = 0;
+void bin_storage_preserves_trace() {
     timer::clearFullProfile();
     timer::profiling_enabled = true;
-    simulation.init_particles({{"particles", nlohmann::json::array({check::species("electrons")})}});
-    const int64_t count = timer::currEvents[0].val;
-    check::require(count < simulation.domain.total_size(), "bulk reserve must not record a timer per cell");
     {
-        timer::FlatTimer step("first step");
+        ParticleBin bin;
+        bin.reserve(8);
+        bin.push_back(1, 2, 3, 4, 5, 6);
+        bin.reserve(32);
+        const ParticleBin copy(bin);
     }
-    check::equal(timer::currEvents[0].val, count + 1, "step timers resume after bulk reserve");
+    const int64_t count = timer::currEvents[0].val;
+    for (int64_t i = 0; i < count; ++i) {
+        check::require(std::string_view(timer::events[i].name).find("SmartPtr") == std::string_view::npos,
+                       "per-cell allocation must not write SmartPtr timers");
+    }
+    {
+        SmartPtr<double> field(128);
+    }
+    check::require(timer::currEvents[0].val >= count + 2, "other buffers retain allocation and release timers");
 }
 #endif
 
@@ -288,7 +294,7 @@ int main(int argc, char** argv) {
         }
 #ifdef USE_TIMERS
         if (!include_zero) {
-            check::scenario("bulk reservation preserves trace", bulk_reservation_preserves_trace);
+            check::scenario("bulk reservation preserves trace", bin_storage_preserves_trace);
             check::scenario("disabled timers and nested timer lifetime", disabled_and_nested_timers);
         }
 #endif

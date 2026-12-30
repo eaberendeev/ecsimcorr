@@ -11,11 +11,7 @@ static_assert(std::is_same_v<decltype(std::declval<ParticlesArray&>().parameters
 
 static_assert(std::is_nothrow_move_constructible_v<ParticleBin>);
 static_assert(std::is_nothrow_move_assignable_v<ParticleBin>);
-#ifdef USE_TIMERS
-static_assert(sizeof(ParticleBin) == 80);
-#else
-static_assert(sizeof(ParticleBin) == 48);
-#endif
+static_assert(sizeof(ParticleBin) == 24);
 
 namespace {
 void generation_preserves_sampling_energy_and_rng(int count, bool bound, bool neutral) {

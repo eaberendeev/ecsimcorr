@@ -12,8 +12,8 @@
 #include "utils/memory.h"
 
 // One cell's particles in Structure-of-Arrays (SoA) layout:
-// six contiguous, 128-byte-aligned planes (x, y, z, vx, vy, vz) backed by a
-// single SmartPtr<double> allocation. Empty cells allocate nothing.
+// Six contiguous planes (x, y, z, vx, vy, vz) in one aligned allocation.
+// Empty cells allocate nothing.
 class ParticleBin {
    public:
     static constexpr int kLaneAlign = 8;   // 8 doubles == 64 bytes per plane
@@ -279,6 +279,9 @@ class ParticleBin {
     }
 
    private:
+    // A timer per allocation can fill the entire thread trace during cell reservation.
+    using Storage = SmartPtr<double, false>;
+
     static int round_up_capacity(int n) noexcept {
         assert(n >= 0 && n <= std::numeric_limits<int>::max() / 6 - kLaneAlign);
         return ((n + kLaneAlign - 1) / kLaneAlign) * kLaneAlign;
@@ -294,13 +297,13 @@ class ParticleBin {
 
     void allocate(int new_cap) {
         assert(new_cap > 0 && new_cap % kLaneAlign == 0);
-        data_ = SmartPtr<double>(6 * static_cast<int64_t>(new_cap));
+        data_ = Storage(6 * static_cast<int64_t>(new_cap));
         cap_ = new_cap;
     }
 
     void grow_to(int new_cap) {
         assert(new_cap > 0 && new_cap % kLaneAlign == 0);
-        SmartPtr<double> next(6 * static_cast<int64_t>(new_cap));
+        Storage next(6 * static_cast<int64_t>(new_cap));
         if (size_ > 0) {
             for (int p = 0; p < 6; ++p) {
                 std::copy_n(plane(p), size_, next.get() + p * new_cap);
@@ -310,7 +313,7 @@ class ParticleBin {
         cap_ = new_cap;
     }
 
-    SmartPtr<double> data_;
+    Storage data_;
     int size_ = 0;
     int cap_ = 0;
 };

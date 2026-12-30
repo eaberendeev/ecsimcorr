@@ -60,6 +60,7 @@ int periodic_owner(int k, int ghost, int period) noexcept {
 void copy_periodic_axis(Field3d& field, Vector3I lo, Vector3I hi, int axis, int ghost) {
     const int size = field.sizes()[axis];
     const int period = size - (2 * ghost + 1);
+    assert(period > 0);
     for (int k = 0; k < size; ++k) {
         const int owner = periodic_owner(k, ghost, period);
         if (owner == k) {
@@ -82,6 +83,7 @@ void fold_periodic_axis(Field3d& field, Vector3I lo, Vector3I hi, int axis, int 
     const int size = field.sizes()[axis];
     const int overlap = 2 * ghost + 1;
     const int period = size - overlap;
+    assert(period > 0);
     if (period < overlap) {
         // The two bands of images overlap: a node can have more than two images.
         SmartPtr<double> sums(period);
@@ -243,6 +245,8 @@ void FieldHalo::exchange_halo(Field3d& field) {
         return;
     }
 
+    assert(field.origin() == pad_lo_ && field.alloc_end() == pad_hi_);
+
     // Each sweep includes the layers received by the previous ones, which fills edges and corners.
     Vector3I box_lo = lo();
     Vector3I box_hi = hi();
@@ -279,6 +283,8 @@ void FieldHalo::exchange_add_current(Field3d& field) {
         return;
     }
 
+    assert(field.origin() == pad_lo_ && field.alloc_end() == pad_hi_);
+
     // Internal halos, z to x. A finished axis keeps its owned layers and the
     // deposits past a periodic seam, which still travel along the other axes.
     Vector3I box_lo = pad_lo_;
@@ -304,8 +310,8 @@ void FieldHalo::exchange_add_current(Field3d& field) {
         Vector3I seam_hi = hi();
         for (int next = a + 1; next < 3; ++next) {
             if (periodic_[next] && decomp_.procs[next] > 1) {
-                seam_lo[next] = pad_lo_[next];
-                seam_hi[next] = pad_hi_[next];
+                seam_lo[next] = lo()[next] > 0 ? lo()[next] : pad_lo_[next];
+                seam_hi[next] = hi()[next] < size[next] ? hi()[next] : pad_hi_[next];
             }
         }
         if (decomp_.procs[a] == 1) {

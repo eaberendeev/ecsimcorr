@@ -53,19 +53,21 @@ void check_collective_options(const nlohmann::json& config) {
     const bool ecsim = config.at("Scheme") == "ecsim" || config.at("Scheme") == "ecsim_corr";
     const bool mixed = ecsim && envOptions::useMixedPrecisionEnv().value_or(config.value("MixedPrecision", true));
     const bool stats = config.contains("Collisions") && envOptions::getenvParsed<bool>("COLLISION_STATS", false);
-    std::array minimum{int(mixed),
-                       int(stats),
 #ifdef USE_TIMERS
-                       envOptions::timerStartStep(),
-                       envOptions::timerEndStep(),
-                       envOptions::timeredSimSteps(),
-                       envOptions::timerPeriodSteps(),
-                       envOptions::timerPeriodLength()
+    constexpr int kCollectiveOptionCount = 7;
+#else
+    constexpr int kCollectiveOptionCount = 2;
+#endif
+    std::array<int, kCollectiveOptionCount> minimum = {
+        static_cast<int>(mixed),        static_cast<int>(stats),
+#ifdef USE_TIMERS
+        envOptions::timerStartStep(),   envOptions::timerEndStep(),      envOptions::timeredSimSteps(),
+        envOptions::timerPeriodSteps(), envOptions::timerPeriodLength(),
 #endif
     };
-    std::array maximum = minimum;
-    Mpi::allreduce(minimum.data(), minimum.size(), Mpi::Op::Min);
-    Mpi::allreduce(maximum.data(), maximum.size(), Mpi::Op::Max);
+    std::array<int, kCollectiveOptionCount> maximum = minimum;
+    Mpi::allreduce(minimum.data(), kCollectiveOptionCount, Mpi::Op::Min);
+    Mpi::allreduce(maximum.data(), kCollectiveOptionCount, Mpi::Op::Max);
     if (minimum != maximum) {
         throw std::runtime_error("MPI ranks disagree on solver precision, COLLISION_STATS or profiling schedule");
     }
@@ -256,8 +258,6 @@ void Simulation::init_particles(const nlohmann::json& j) {
     const bool restart = get_checked<double>(system_config, "StartFromTime") > 0;
     for (ParticlesArray* sp_ptr : ordered_species) {
         ParticlesArray& sp = *sp_ptr;
-        // One allocation event per bin can exhaust the thread's trace before step one.
-        const timer::ProfilingPause pause;
         if (reservation > 0) {
             const int count = static_cast<int>(reservation * sp.particles_per_cell());
             CellArray<ParticleBin>& cells = sp.cells();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cassert>
+#include <cstdlib>
 #include <memory>
 #include <new>
 #include <source_location>
@@ -8,37 +9,38 @@
 
 #include "runtime/profiler.h"
 
-template <typename T>
-struct SmartPtr : public timer::FlatTimer, public std::unique_ptr<T[], decltype(&std::free)> {
-    static constexpr int64_t memoryAlign = 128;
-
-    using basePtr = std::unique_ptr<T[], decltype(&std::free)>;
-
-    SmartPtr() : timer::FlatTimer(timer::NoStart{}), basePtr(nullptr, std::free), size(0) {
+struct FreeDeleter {
+    void operator()(void* ptr) const noexcept {
+        std::free(ptr);
     }
+};
 
-    SmartPtr(SmartPtr&& other) noexcept
-        : timer::FlatTimer(timer::NoStart{}), basePtr(std::move(other)), size(other.size) {
+template <typename T, bool Profile = true>
+struct SmartPtr : public std::unique_ptr<T[], FreeDeleter> {
+    using basePtr = std::unique_ptr<T[], FreeDeleter>;
+
+    SmartPtr() = default;
+
+    SmartPtr(SmartPtr&& other) noexcept : basePtr(std::move(other)), size(other.size) {
         other.size = 0;
     }
 
-    explicit SmartPtr(int64_t sizeIn)
-        : timer::FlatTimer(std::source_location::current().function_name()),
-          basePtr(sizeIn > 0 ? static_cast<T*>(std::aligned_alloc(memoryAlign, adjustAllocSize(sizeof(T) * sizeIn)))
-                             : nullptr,
-                  std::free),
-          size(sizeIn) {
-        timer::FlatTimer::finish();
-        if (sizeIn > 0 && !get()) {
-            size = 0;
-            throw std::bad_alloc();
+    explicit SmartPtr(int64_t count) : size(count) {
+        if constexpr (Profile) {
+            timer::FlatTimer timer(std::source_location::current().function_name());
+            allocate();
+        } else {
+            allocate();
         }
     }
 
     ~SmartPtr() {
-        if (size > 0) {
-            timer::FlatTimer::start(std::source_location::current().function_name(), size * sizeof(T),
-                                    timer::MeasureUnit::byte_no_bandwidth);
+        if constexpr (Profile) {
+            if (size > 0) {
+                timer::FlatTimer timer(std::source_location::current().function_name(), size * sizeof(T),
+                                       timer::MeasureUnit::byte_no_bandwidth);
+                basePtr::reset();
+            }
         }
     }
 
@@ -84,7 +86,18 @@ struct SmartPtr : public timer::FlatTimer, public std::unique_ptr<T[], decltype(
         return basePtr::get();
     }
 
-    int64_t size;
+    static constexpr int64_t memoryAlign = 128;
+    int64_t size = 0;
+
+   private:
+    void allocate() {
+        if (size > 0) {
+            basePtr::reset(static_cast<T*>(std::aligned_alloc(memoryAlign, adjustAllocSize(sizeof(T) * size))));
+            if (!get()) {
+                throw std::bad_alloc();
+            }
+        }
+    }
 };
 
 template <typename T>

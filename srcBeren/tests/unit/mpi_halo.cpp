@@ -83,6 +83,10 @@ int check_cylinder_tail(double dy, double angle, double radius, double y) {
     local_fields::LocalFieldGrid grid;
     grid.init(domain, {});
     const Mpi::DomainDecomp& split = grid.halo().decomp();
+    if (!grid.halo().use_local_storage() || split.procs.x() < 2) {
+        std::cerr << "Expected local storage split along x\n";
+        return 1;
+    }
     Field3d local;
     grid.allocate_field(local);
     local.setZero();

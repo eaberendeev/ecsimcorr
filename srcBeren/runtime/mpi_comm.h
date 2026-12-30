@@ -202,17 +202,26 @@ inline void allreduce(T* values, int count, Op op) {
 // Only the writer needs the assembled samples.
 inline void sum_to_root(double* data, int count) {
     assert(count >= 0);
+    if (num_procs() == 1) {
+        return;
+    }
     timer::FlatTimer timer("Mpi::sum_to_root", byte_size<double>(count), timer::MeasureUnit::byte);
     MPI_Reduce(proc_rank() == 0 ? MPI_IN_PLACE : data, data, count, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
 }
 
 inline void barrier() {
+    if (num_procs() == 1) {
+        return;
+    }
     timer::FlatTimer timer("Mpi::barrier");
     MPI_Barrier(MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void bcast(T& value) {
+    if (num_procs() == 1) {
+        return;
+    }
     timer::FlatTimer timer("Mpi::bcast", byte_size<T>(1), timer::MeasureUnit::byte);
     MPI_Bcast(&value, 1, detail::datatype<T>(), 0, MPI_COMM_WORLD);
 }
@@ -220,7 +229,14 @@ inline void bcast(T& value) {
 // One element per pair of ranks.
 template <typename T>
 inline void alltoall(const T* sendbuf, T* recvbuf) {
-    timer::FlatTimer timer("Mpi::alltoall", byte_size<T>(num_procs()), timer::MeasureUnit::byte);
+    const int nprocs = num_procs();
+    if (nprocs == 1) {
+        if (recvbuf != sendbuf) {
+            recvbuf[0] = sendbuf[0];
+        }
+        return;
+    }
+    timer::FlatTimer timer("Mpi::alltoall", byte_size<T>(nprocs), timer::MeasureUnit::byte);
     MPI_Alltoall(sendbuf, 1, detail::datatype<T>(), recvbuf, 1, detail::datatype<T>(), MPI_COMM_WORLD);
 }
 
@@ -228,6 +244,15 @@ template <typename T>
 inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispls, T* recvbuf, const int* recvcounts,
                       const int* rdispls) {
     const int nprocs = num_procs();
+    if (nprocs == 1) {
+        assert(sendcounts[0] >= 0 && recvcounts[0] == sendcounts[0]);
+        const T* src = sendbuf + sdispls[0];
+        T* dst = recvbuf + rdispls[0];
+        if (sendcounts[0] > 0 && dst != src) {
+            std::copy_n(src, sendcounts[0], dst);
+        }
+        return;
+    }
     [[maybe_unused]] const int64_t total = std::accumulate(sendcounts, sendcounts + nprocs, int64_t{0}) +
                                            std::accumulate(recvcounts, recvcounts + nprocs, int64_t{0});
     timer::FlatTimer timer("Mpi::alltoallv", byte_size<T>(total), timer::MeasureUnit::byte);
@@ -239,6 +264,14 @@ inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispl
 template <typename T>
 inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int* recvcounts, const int* displs) {
     assert(sendcount >= 0);
+    if (num_procs() == 1) {
+        assert(recvcounts[0] == sendcount);
+        T* dst = recvbuf + displs[0];
+        if (sendcount > 0 && dst != sendbuf) {
+            std::copy_n(sendbuf, sendcount, dst);
+        }
+        return;
+    }
     timer::FlatTimer timer("Mpi::allgatherv", byte_size<T>(sendcount), timer::MeasureUnit::byte);
     MPI_Allgatherv(sendbuf, sendcount, detail::datatype<T>(), recvbuf, recvcounts, displs, detail::datatype<T>(),
                    MPI_COMM_WORLD);
@@ -247,12 +280,23 @@ inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int* r
 // Every rank already holds its own block in `data`.
 template <typename T>
 inline void allgatherv_inplace(T* data, const int* counts, const int* displs) {
+    if (num_procs() == 1) {
+        return;
+    }
     timer::FlatTimer timer("Mpi::allgatherv_inplace", byte_size<T>(counts[proc_rank()]), timer::MeasureUnit::byte);
     MPI_Allgatherv(MPI_IN_PLACE, 0, detail::datatype<T>(), data, counts, displs, detail::datatype<T>(), MPI_COMM_WORLD);
 }
 
 inline void gather_to_root(const double* src, int count, double* dst, const int* counts, const int* displs) {
     assert(count >= 0);
+    if (num_procs() == 1) {
+        assert(counts[0] == count);
+        double* out = dst + displs[0];
+        if (count > 0 && out != src) {
+            std::copy_n(src, count, out);
+        }
+        return;
+    }
     timer::FlatTimer timer("Mpi::gather_to_root", byte_size<double>(count), timer::MeasureUnit::byte);
     MPI_Gatherv(src, count, MPI_DOUBLE, dst, counts, displs, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 }
@@ -357,25 +401,43 @@ inline void bcast(T&) noexcept {
 
 template <typename T>
 inline void alltoall(const T* sendbuf, T* recvbuf) noexcept {
-    recvbuf[0] = sendbuf[0];
+    if (recvbuf != sendbuf) {
+        recvbuf[0] = sendbuf[0];
+    }
 }
 
 template <typename T>
-inline void alltoallv(const T* sendbuf, const int* sendcounts, const int*, T* recvbuf, const int*, const int*) {
-    std::copy_n(sendbuf, sendcounts[0], recvbuf);
+inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispls, T* recvbuf,
+                      [[maybe_unused]] const int* recvcounts, const int* rdispls) {
+    assert(sendcounts[0] >= 0 && recvcounts[0] == sendcounts[0]);
+    const T* src = sendbuf + sdispls[0];
+    T* dst = recvbuf + rdispls[0];
+    if (sendcounts[0] > 0 && dst != src) {
+        std::copy_n(src, sendcounts[0], dst);
+    }
 }
 
 template <typename T>
-inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int*, const int*) {
-    std::copy_n(sendbuf, sendcount, recvbuf);
+inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, [[maybe_unused]] const int* recvcounts,
+                       const int* displs) {
+    assert(sendcount >= 0 && recvcounts[0] == sendcount);
+    T* dst = recvbuf + displs[0];
+    if (sendcount > 0 && dst != sendbuf) {
+        std::copy_n(sendbuf, sendcount, dst);
+    }
 }
 
 template <typename T>
 inline void allgatherv_inplace(T*, const int*, const int*) noexcept {
 }
 
-inline void gather_to_root(const double* src, int count, double* dst, const int*, const int*) {
-    std::copy_n(src, count, dst);
+inline void gather_to_root(const double* src, int count, double* dst, [[maybe_unused]] const int* counts,
+                           const int* displs) {
+    assert(count >= 0 && counts[0] == count);
+    double* out = dst + displs[0];
+    if (count > 0 && out != src) {
+        std::copy_n(src, count, out);
+    }
 }
 
 // Point-to-point calls have no peer here.
