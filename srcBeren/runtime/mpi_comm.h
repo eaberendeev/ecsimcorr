@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <numeric>
 #include <type_traits>
 #include <utility>
@@ -28,10 +29,44 @@ enum class Op { Sum, Max, Min };
 // messages that can be in flight between the same two ranks.
 enum class Tag : int { SolverHalo, HaloDown, HaloUp, Recovery, Profile };
 
-// Write only on rank 0: a stream without a buffer discards its output.
-// Session attaches the buffers once the rank is known.
-inline std::ostream cout_master(nullptr);
-inline std::ostream cerr_master(nullptr);
+// Output stream proxy that forwards writes to std::cout / std::cerr on rank 0
+// and skips formatting on non-root ranks (and before Session attaches a target).
+class MasterStream {
+   public:
+    constexpr MasterStream() noexcept = default;
+
+    MasterStream(const MasterStream&) = delete;
+    MasterStream& operator=(const MasterStream&) = delete;
+
+    template <typename T>
+    MasterStream& operator<<(const T& value) {
+        if (target_ != nullptr) {
+            (*target_) << value;
+        }
+        return *this;
+    }
+
+    MasterStream& operator<<(std::ostream& (*manip)(std::ostream&) ) {
+        if (target_ != nullptr) {
+            (*target_) << manip;
+        }
+        return *this;
+    }
+
+    void attach(std::ostream& target) noexcept {
+        target_ = &target;
+    }
+
+    void detach() noexcept {
+        target_ = nullptr;
+    }
+
+   private:
+    std::ostream* target_ = nullptr;
+};
+
+inline constinit MasterStream cout_master;
+inline constinit MasterStream cerr_master;
 
 struct PeerSlice {
     int peer = 0;
@@ -54,6 +89,17 @@ constexpr int64_t byte_size(int64_t count) noexcept {
     return count * static_cast<int64_t>(sizeof(T));
 }
 
+namespace detail {
+
+template <typename T>
+inline void copy_if_needed(const T* src, int count, T* dst) {
+    if (count > 0 && dst != src) {
+        std::copy_n(src, count, dst);
+    }
+}
+
+}   // namespace detail
+
 #ifdef BEREN_USE_MPI
 
 namespace detail {
@@ -71,6 +117,8 @@ inline MPI_Datatype datatype() {
         return MPI_INT64_T;
     } else if constexpr (std::is_same_v<T, int8_t>) {
         return MPI_INT8_T;
+    } else if constexpr (std::is_same_v<T, uint8_t>) {
+        return MPI_UINT8_T;
     } else if constexpr (std::is_same_v<T, uint32_t>) {
         return MPI_UINT32_T;
     } else {
@@ -79,31 +127,50 @@ inline MPI_Datatype datatype() {
     }
 }
 
-// Struct counts and displacements stay in elements, even for transfers over 2 GiB.
-template <typename T>
-class TransferType {
-   public:
-    TransferType() {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if constexpr (std::is_arithmetic_v<T>) {
-            type = datatype<T>();
-        } else {
-            MPI_Type_contiguous(sizeof(T), MPI_BYTE, &type);
-            MPI_Type_commit(&type);
-        }
-    }
-
-    ~TransferType() {
-        if constexpr (!std::is_arithmetic_v<T>) {
-            MPI_Type_free(&type);
-        }
-    }
-
-    TransferType(const TransferType&) = delete;
-    TransferType& operator=(const TransferType&) = delete;
-
-    MPI_Datatype type;
+struct TransferTypeRegistry {
+    static constexpr int kMaxTypes = 32;
+    MPI_Datatype* slots[kMaxTypes] = {};
+    int count = 0;
 };
+
+inline TransferTypeRegistry& transfer_type_registry() noexcept {
+    static TransferTypeRegistry registry;
+    return registry;
+}
+
+inline void free_transfer_types() noexcept {
+    int finalized = 0;
+    MPI_Finalized(&finalized);
+    TransferTypeRegistry& registry = transfer_type_registry();
+    for (int i = 0; i < registry.count; ++i) {
+        MPI_Datatype* slot = registry.slots[i];
+        if (finalized == 0 && *slot != MPI_DATATYPE_NULL) {
+            MPI_Type_free(slot);
+        }
+        *slot = MPI_DATATYPE_NULL;
+    }
+    registry.count = 0;
+}
+
+// Struct counts and displacements stay in elements, even for transfers over 2 GiB.
+// Committed datatypes are cached per T and freed in Session::~Session().
+template <typename T>
+inline MPI_Datatype transfer_datatype() {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if constexpr (std::is_arithmetic_v<T>) {
+        return datatype<T>();
+    } else {
+        static MPI_Datatype cached = MPI_DATATYPE_NULL;
+        if (cached == MPI_DATATYPE_NULL) {
+            MPI_Type_contiguous(sizeof(T), MPI_BYTE, &cached);
+            MPI_Type_commit(&cached);
+            TransferTypeRegistry& registry = transfer_type_registry();
+            assert(registry.count < TransferTypeRegistry::kMaxTypes);
+            registry.slots[registry.count++] = &cached;
+        }
+        return cached;
+    }
+}
 
 inline MPI_Op mpi_op(Op op) noexcept {
     switch (op) {
@@ -166,8 +233,8 @@ class Session {
             owns_init_ = true;
         }
         if (proc_rank() == 0) {
-            cout_master.rdbuf(std::cout.rdbuf());
-            cerr_master.rdbuf(std::cerr.rdbuf());
+            cout_master.attach(std::cout);
+            cerr_master.attach(std::cerr);
         }
     }
 
@@ -176,6 +243,7 @@ class Session {
             int finalized = 0;
             MPI_Finalized(&finalized);
             if (finalized == 0) {
+                detail::free_transfer_types();
                 MPI_Finalize();
             }
         }
@@ -246,19 +314,14 @@ inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispl
     const int nprocs = num_procs();
     if (nprocs == 1) {
         assert(sendcounts[0] >= 0 && recvcounts[0] == sendcounts[0]);
-        const T* src = sendbuf + sdispls[0];
-        T* dst = recvbuf + rdispls[0];
-        if (sendcounts[0] > 0 && dst != src) {
-            std::copy_n(src, sendcounts[0], dst);
-        }
+        detail::copy_if_needed(sendbuf + sdispls[0], sendcounts[0], recvbuf + rdispls[0]);
         return;
     }
     [[maybe_unused]] const int64_t total = std::accumulate(sendcounts, sendcounts + nprocs, int64_t{0}) +
                                            std::accumulate(recvcounts, recvcounts + nprocs, int64_t{0});
     timer::FlatTimer timer("Mpi::alltoallv", byte_size<T>(total), timer::MeasureUnit::byte);
-    const detail::TransferType<T> transfer;
-    MPI_Alltoallv(sendbuf, sendcounts, sdispls, transfer.type, recvbuf, recvcounts, rdispls, transfer.type,
-                  MPI_COMM_WORLD);
+    const MPI_Datatype type = detail::transfer_datatype<T>();
+    MPI_Alltoallv(sendbuf, sendcounts, sdispls, type, recvbuf, recvcounts, rdispls, type, MPI_COMM_WORLD);
 }
 
 template <typename T>
@@ -266,10 +329,7 @@ inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int* r
     assert(sendcount >= 0);
     if (num_procs() == 1) {
         assert(recvcounts[0] == sendcount);
-        T* dst = recvbuf + displs[0];
-        if (sendcount > 0 && dst != sendbuf) {
-            std::copy_n(sendbuf, sendcount, dst);
-        }
+        detail::copy_if_needed(sendbuf, sendcount, recvbuf + displs[0]);
         return;
     }
     timer::FlatTimer timer("Mpi::allgatherv", byte_size<T>(sendcount), timer::MeasureUnit::byte);
@@ -291,10 +351,7 @@ inline void gather_to_root(const double* src, int count, double* dst, const int*
     assert(count >= 0);
     if (num_procs() == 1) {
         assert(counts[0] == count);
-        double* out = dst + displs[0];
-        if (count > 0 && out != src) {
-            std::copy_n(src, count, out);
-        }
+        detail::copy_if_needed(src, count, dst + displs[0]);
         return;
     }
     timer::FlatTimer timer("Mpi::gather_to_root", byte_size<double>(count), timer::MeasureUnit::byte);
@@ -305,24 +362,36 @@ template <typename T>
 inline void send(const T* data, int count, int dest, Tag tag) {
     assert(count >= 0);
     timer::FlatTimer timer("Mpi::send", byte_size<T>(count), timer::MeasureUnit::byte);
-    const detail::TransferType<T> transfer;
-    MPI_Send(data, count, transfer.type, dest, static_cast<int>(tag), MPI_COMM_WORLD);
+    MPI_Send(data, count, detail::transfer_datatype<T>(), dest, static_cast<int>(tag), MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void recv(T* data, int count, int src, Tag tag) {
     assert(count >= 0);
     timer::FlatTimer timer("Mpi::recv", byte_size<T>(count), timer::MeasureUnit::byte);
-    const detail::TransferType<T> transfer;
-    MPI_Recv(data, count, transfer.type, src, static_cast<int>(tag), MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    MPI_Recv(data, count, detail::transfer_datatype<T>(), src, static_cast<int>(tag), MPI_COMM_WORLD,
+             MPI_STATUS_IGNORE);
 }
 
 template <typename T>
 inline void exchange_peers(T* dst_buf, const T* src_buf, const std::vector<PeerSlice>& recv_peers,
                            const std::vector<PeerSlice>& send_peers, Tag tag) {
+    const int total = static_cast<int>(recv_peers.size() + send_peers.size());
+    if (total == 0) {
+        return;
+    }
     timer::FlatTimer timer("Mpi::exchange_peers", 0, timer::MeasureUnit::byte);
     const int itag = static_cast<int>(tag);
-    std::vector<MPI_Request> requests(recv_peers.size() + send_peers.size());
+    // 3D subdomains have at most 26 neighbors (52 bidirectional requests);
+    // keep the common case off the heap in hot SpMV calls.
+    constexpr int kStackRequests = 64;
+    MPI_Request stack_requests[kStackRequests];
+    std::unique_ptr<MPI_Request[]> heap_requests;
+    MPI_Request* requests = stack_requests;
+    if (total > kStackRequests) {
+        heap_requests = std::make_unique<MPI_Request[]>(static_cast<std::size_t>(total));
+        requests = heap_requests.get();
+    }
     int n = 0;
     for (const PeerSlice& p : recv_peers) {
         MPI_Irecv(dst_buf + p.offset, p.count, detail::datatype<T>(), p.peer, itag, MPI_COMM_WORLD, &requests[n++]);
@@ -332,7 +401,7 @@ inline void exchange_peers(T* dst_buf, const T* src_buf, const std::vector<PeerS
         MPI_Isend(src_buf + p.offset, p.count, detail::datatype<T>(), p.peer, itag, MPI_COMM_WORLD, &requests[n++]);
         timer.m += byte_size<T>(p.count);
     }
-    MPI_Waitall(n, requests.data(), MPI_STATUSES_IGNORE);
+    MPI_Waitall(n, requests, MPI_STATUSES_IGNORE);
 }
 
 // Both sides may be the same rank, so messages carry their direction along the axis.
@@ -377,8 +446,8 @@ inline bool wtime_is_global() noexcept {
 class Session {
    public:
     Session(int*, char***) {
-        cout_master.rdbuf(std::cout.rdbuf());
-        cerr_master.rdbuf(std::cerr.rdbuf());
+        cout_master.attach(std::cout);
+        cerr_master.attach(std::cerr);
     }
 
     Session(const Session&) = delete;
@@ -410,21 +479,14 @@ template <typename T>
 inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispls, T* recvbuf,
                       [[maybe_unused]] const int* recvcounts, const int* rdispls) {
     assert(sendcounts[0] >= 0 && recvcounts[0] == sendcounts[0]);
-    const T* src = sendbuf + sdispls[0];
-    T* dst = recvbuf + rdispls[0];
-    if (sendcounts[0] > 0 && dst != src) {
-        std::copy_n(src, sendcounts[0], dst);
-    }
+    detail::copy_if_needed(sendbuf + sdispls[0], sendcounts[0], recvbuf + rdispls[0]);
 }
 
 template <typename T>
 inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, [[maybe_unused]] const int* recvcounts,
                        const int* displs) {
     assert(sendcount >= 0 && recvcounts[0] == sendcount);
-    T* dst = recvbuf + displs[0];
-    if (sendcount > 0 && dst != sendbuf) {
-        std::copy_n(sendbuf, sendcount, dst);
-    }
+    detail::copy_if_needed(sendbuf, sendcount, recvbuf + displs[0]);
 }
 
 template <typename T>
@@ -434,10 +496,7 @@ inline void allgatherv_inplace(T*, const int*, const int*) noexcept {
 inline void gather_to_root(const double* src, int count, double* dst, [[maybe_unused]] const int* counts,
                            const int* displs) {
     assert(count >= 0 && counts[0] == count);
-    double* out = dst + displs[0];
-    if (count > 0 && out != src) {
-        std::copy_n(src, count, out);
-    }
+    detail::copy_if_needed(src, count, dst + displs[0]);
 }
 
 // Point-to-point calls have no peer here.

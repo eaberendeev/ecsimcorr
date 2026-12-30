@@ -157,6 +157,15 @@ int check_restriction(const Domain& domain, bool periodic) {
     }
     return 0;
 }
+
+struct FormatCounter {
+    friend std::ostream& operator<<(std::ostream& os, const FormatCounter& counter) {
+        ++(*counter.calls);
+        return os;
+    }
+
+    int* calls;
+};
 }   // namespace
 
 int main(int argc, char** argv) {
@@ -175,6 +184,13 @@ int main(int argc, char** argv) {
     species.reduce_step_state();
     if (species.step_state.boundary.at(Face::XMIN).lost_count != count * Mpi::num_procs()) {
         std::cerr << "Boundary count truncated during reduction\n";
+        ++errors;
+    }
+
+    int format_calls = 0;
+    Mpi::cout_master << FormatCounter{&format_calls};
+    if (format_calls != (Mpi::is_root() ? 1 : 0)) {
+        std::cerr << "cout_master formatted on non-root rank\n";
         ++errors;
     }
     Mpi::allreduce(errors, Mpi::Op::Sum);

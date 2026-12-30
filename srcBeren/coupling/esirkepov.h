@@ -56,13 +56,15 @@ struct CurrentBuffer {
 // axis so AVX2/AVX-512 accumulates 4 k-lanes per FMA, and only active edges
 // (3x4x4, 4x3x4, 4x4x3) are stored and flushed.
 struct alignas(64) CellCurrent4 {
+    inline void zero() noexcept {
+        std::fill_n(&jx[0][0][0], 3 * 4 * 4, 0.0);
+        std::fill_n(&jy[0][0][0], 4 * 3 * 4, 0.0);
+        std::fill_n(&jz[0][0][0], 4 * 4 * 3, 0.0);
+    }
+
     alignas(64) double jx[3][4][4];
     alignas(64) double jy[4][3][4];
     alignas(64) double jz[4][4][3];
-
-    inline void zero() noexcept {
-        std::memset(this, 0, sizeof(*this));
-    }
 };
 
 // Buffer nodes [lo, hi) along each axis that lie in `field`'s allocated box
