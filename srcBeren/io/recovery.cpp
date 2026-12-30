@@ -77,8 +77,8 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
                 return;
             }
             const int n = static_cast<int>(chunk.size());
-            Mpi::send(&n, 1, 0, Mpi::Tag::RecoveryChunkSize);
-            Mpi::send(chunk.data(), n, 0, Mpi::Tag::RecoveryChunkData);
+            Mpi::send(&n, 1, 0, Mpi::Tag::Recovery);
+            Mpi::send(chunk.data(), n, 0, Mpi::Tag::Recovery);
             chunk.clear();
         };
         for (int64_t lc = 0; lc < cells.local_size(); ++lc) {
@@ -93,7 +93,7 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
         }
         flush_chunk();
         const int done = 0;
-        Mpi::send(&done, 1, 0, Mpi::Tag::RecoveryChunkSize);
+        Mpi::send(&done, 1, 0, Mpi::Tag::Recovery);
     } else {
         file << header;
         file.write(reinterpret_cast<const char*>(&count), sizeof(count));
@@ -103,12 +103,12 @@ int64_t write_particles(const ParticlesArray& particles, const std::filesystem::
         for (int r = 1; r < nprocs; ++r) {
             while (true) {
                 int n = 0;
-                Mpi::recv(&n, 1, r, Mpi::Tag::RecoveryChunkSize);
+                Mpi::recv(&n, 1, r, Mpi::Tag::Recovery);
                 if (n <= 0) {
                     break;
                 }
                 recv_chunk.resize(static_cast<size_t>(n));
-                Mpi::recv(recv_chunk.data(), n, r, Mpi::Tag::RecoveryChunkData);
+                Mpi::recv(recv_chunk.data(), n, r, Mpi::Tag::Recovery);
                 file.write(reinterpret_cast<const char*>(recv_chunk.data()),
                            static_cast<std::streamsize>(recv_chunk.size() * sizeof(Particle)));
             }

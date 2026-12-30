@@ -130,7 +130,7 @@ class FieldBoundaryConditions {
     }
 
     // Apply all non-periodic field conditions (open/er0/reflect), e.g. when periodic
-    // current folding has already been performed by Mpi::FieldHalo.
+    // current folding has already been performed by FieldHalo.
     void apply_nonperiodic_to_fields(Field3d& fields, FieldType field_t, const Domain& domain) const {
         RECORD_TIMER;
         for (const std::unique_ptr<FieldBoundaryCondition>& cond : conditions_) {
@@ -157,30 +157,6 @@ class FieldBoundaryConditions {
 
     bool is_periodic(int axis) const {
         return periodic_[axis];
-    }
-
-    // Copy from physical owners only. Never write an owner while another thread reads it.
-    void copy_periodic_nodes(Field3d& field, const Domain& domain) const {
-        RECORD_TIMER;
-        if (!is_periodic(0) && !is_periodic(1) && !is_periodic(2)) {
-            return;
-        }
-        const Vector3I size = domain.size();
-#pragma omp parallel for collapse(3)
-        for (int i = 0; i < size.x(); ++i) {
-            for (int j = 0; j < size.y(); ++j) {
-                for (int k = 0; k < size.z(); ++k) {
-                    const int x = domain.node_owner(i, 0, is_periodic(0));
-                    const int y = domain.node_owner(j, 1, is_periodic(1));
-                    const int z = domain.node_owner(k, 2, is_periodic(2));
-                    if (i != x || j != y || k != z) {
-                        for (int d = 0; d < field.nd(); ++d) {
-                            field(i, j, k, d) = field(x, y, z, d);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // One physical periodic copy: raw [g,g+N), excluding halos and the

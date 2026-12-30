@@ -969,14 +969,6 @@ static inline double dot_product_sum(const Field3d& f, const Field3d& g, const I
     return res;
 }
 
-// Collective sum_{owned ∩ range} |a + b|^2 without temporary field allocations.
-static inline double sum_squared_norm_sum(const Field3d& a, const Field3d& b_field, const IndexRange& range) {
-    assert(!omp_in_parallel() && "sum_squared_norm_sum is an MPI collective");
-    double res = sum_squared_norm_sum_local(a, b_field, range);
-    Mpi::allreduce(res, Mpi::Op::Sum);
-    return res;
-}
-
 // Collective sum_{owned ∩ range} (0.5*(e0 + e1) [+ e_ext]) · j without temporaries.
 static inline double midpoint_dot_product_sum(const Field3d& e0, const Field3d& e1, const Field3d& j_field,
                                               const IndexRange& range, const Field3d* e_ext = nullptr) {

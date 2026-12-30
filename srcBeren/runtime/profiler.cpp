@@ -119,7 +119,7 @@ struct RankTimeOrigin {
     double wtime_start = 0.0;
 };
 
-constexpr int64_t kProfileEventChunk = 262144;
+static_assert(maxEventsPerThread <= std::numeric_limits<int>::max());
 
 void write_thread_events(JsonAuxPrinter& jsonPrinter, const std::filesystem::path& tmpOutFile, int proc, int64_t thrNum,
                          const Event* eventPtr, int64_t eventsCount,
@@ -230,19 +230,18 @@ void writeFullProfile(const char* filename) {
 
     // Pause profiling during trace transfer so MPI sends/recvs don't append
     // profiler events while draining the event buffers.
-    const bool prev_profiling = profiling_enabled;
-    profiling_enabled = false;
+    const ProfilingPause pause;
 
     if (myproc != 0) {
         const RankTimeOrigin origin{globalStart, globalStartWtime};
-        Mpi::send(&origin, 1, 0, Mpi::Tag::ProfileHeader);
+        Mpi::send(&origin, 1, 0, Mpi::Tag::Profile);
 
         // Build deduplicated string table for all function names on this rank.
         std::vector<char> strings;
         std::unordered_map<const char*, uint32_t> name_offsets;
-        int64_t thread_counts[maxThreads]{};
+        int thread_counts[maxThreads]{};
         for (int64_t thrNum = 0; thrNum < maxThreads; ++thrNum) {
-            thread_counts[thrNum] = currEvents[thrNum].val;
+            thread_counts[thrNum] = static_cast<int>(currEvents[thrNum].val);
             const Event* src = events + thrNum * maxEventsPerThread;
             for (int64_t j = 0; j < thread_counts[thrNum]; ++j) {
                 if (src[j].name != nullptr && !name_offsets.contains(src[j].name)) {
@@ -254,29 +253,28 @@ void writeFullProfile(const char* filename) {
             }
         }
 
-        Mpi::send(thread_counts, static_cast<int>(maxThreads), 0, Mpi::Tag::ProfileHeader);
+        Mpi::send(thread_counts, static_cast<int>(maxThreads), 0, Mpi::Tag::Profile);
         const int64_t strings_size = static_cast<int64_t>(strings.size());
-        Mpi::send(&strings_size, 1, 0, Mpi::Tag::ProfileHeader);
+        Mpi::send(&strings_size, 1, 0, Mpi::Tag::Profile);
         if (strings_size > 0) {
-            Mpi::send(strings.data(), static_cast<int>(strings_size), 0, Mpi::Tag::ProfileStrings);
+            Mpi::send(strings.data(), static_cast<int>(strings_size), 0, Mpi::Tag::Profile);
         }
 
         std::vector<uint32_t> offsets;
         for (int64_t thrNum = 0; thrNum < maxThreads; ++thrNum) {
-            const int64_t total = thread_counts[thrNum];
-            const Event* src = events + thrNum * maxEventsPerThread;
-            for (int64_t pos = 0; pos < total; pos += kProfileEventChunk) {
-                const int chunk = static_cast<int>(std::min(kProfileEventChunk, total - pos));
-                offsets.resize(static_cast<size_t>(chunk));
-                for (int j = 0; j < chunk; ++j) {
-                    const char* nm = src[pos + j].name;
-                    offsets[j] = nm ? name_offsets.at(nm) : std::numeric_limits<uint32_t>::max();
-                }
-                Mpi::send(src + pos, chunk, 0, Mpi::Tag::ProfileEvents);
-                Mpi::send(offsets.data(), chunk, 0, Mpi::Tag::ProfileNameOffsets);
+            const int count = thread_counts[thrNum];
+            if (count == 0) {
+                continue;
             }
+            const Event* src = events + thrNum * maxEventsPerThread;
+            offsets.resize(count);
+            for (int j = 0; j < count; ++j) {
+                const char* name = src[j].name;
+                offsets[j] = name ? name_offsets.at(name) : std::numeric_limits<uint32_t>::max();
+            }
+            Mpi::send(src, count, 0, Mpi::Tag::Profile);
+            Mpi::send(offsets.data(), count, 0, Mpi::Tag::Profile);
         }
-        profiling_enabled = prev_profiling;
         return;
     }
 
@@ -299,37 +297,34 @@ void writeFullProfile(const char* filename) {
         std::vector<uint32_t> offsets;
         for (int proc = 1; proc < nprocs; ++proc) {
             RankTimeOrigin origin{};
-            Mpi::recv(&origin, 1, proc, Mpi::Tag::ProfileHeader);
+            Mpi::recv(&origin, 1, proc, Mpi::Tag::Profile);
             const int64_t offset_ns =
                 wtime_global ? static_cast<int64_t>((origin.wtime_start - globalStartWtime) * 1e9) : 0;
 
-            int64_t thread_counts[maxThreads]{};
-            Mpi::recv(thread_counts, static_cast<int>(maxThreads), proc, Mpi::Tag::ProfileHeader);
+            int thread_counts[maxThreads]{};
+            Mpi::recv(thread_counts, static_cast<int>(maxThreads), proc, Mpi::Tag::Profile);
             int64_t strings_size = 0;
-            Mpi::recv(&strings_size, 1, proc, Mpi::Tag::ProfileHeader);
+            Mpi::recv(&strings_size, 1, proc, Mpi::Tag::Profile);
             strings.resize(static_cast<size_t>(strings_size));
             if (strings_size > 0) {
-                Mpi::recv(strings.data(), static_cast<int>(strings_size), proc, Mpi::Tag::ProfileStrings);
+                Mpi::recv(strings.data(), static_cast<int>(strings_size), proc, Mpi::Tag::Profile);
             }
 
             for (int64_t thrNum = 0; thrNum < maxThreads; ++thrNum) {
-                const int64_t total = thread_counts[thrNum];
-                if (total <= 0) {
+                const int count = thread_counts[thrNum];
+                if (count == 0) {
                     continue;
                 }
-                remote_events.resize(static_cast<size_t>(total));
-                for (int64_t pos = 0; pos < total; pos += kProfileEventChunk) {
-                    const int chunk = static_cast<int>(std::min(kProfileEventChunk, total - pos));
-                    offsets.resize(static_cast<size_t>(chunk));
-                    Mpi::recv(remote_events.data() + pos, chunk, proc, Mpi::Tag::ProfileEvents);
-                    Mpi::recv(offsets.data(), chunk, proc, Mpi::Tag::ProfileNameOffsets);
-                    for (int j = 0; j < chunk; ++j) {
-                        const uint32_t off = offsets[j];
-                        remote_events[static_cast<size_t>(pos + j)].name =
-                            (off == std::numeric_limits<uint32_t>::max()) ? nullptr : (strings.data() + off);
-                    }
+                remote_events.resize(count);
+                offsets.resize(count);
+                Mpi::recv(remote_events.data(), count, proc, Mpi::Tag::Profile);
+                Mpi::recv(offsets.data(), count, proc, Mpi::Tag::Profile);
+                for (int j = 0; j < count; ++j) {
+                    const uint32_t off = offsets[j];
+                    remote_events[j].name =
+                        off == std::numeric_limits<uint32_t>::max() ? nullptr : strings.data() + off;
                 }
-                write_thread_events(jsonPrinter, tmpOutFile, proc, thrNum, remote_events.data(), total,
+                write_thread_events(jsonPrinter, tmpOutFile, proc, thrNum, remote_events.data(), count,
                                     origin.chrono_start, offset_ns, write_ok);
             }
         }
@@ -338,7 +333,6 @@ void writeFullProfile(const char* filename) {
     if (write_ok) {
         std::filesystem::rename(tmpOutFile, outFile);
     }
-    profiling_enabled = prev_profiling;
 }
 
 void clearFullProfile() {

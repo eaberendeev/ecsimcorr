@@ -642,6 +642,12 @@ The former `diagnostics/Timer` and its `Performance/globalFunctions.time` output
 have been removed; existing `RECORD_TIMER` measurements cover the step and kernels.
 `USE_TIMERS=OFF` compiles those detailed measurements out.
 
+The `init_particles` timer includes particle loading. During bulk reservation,
+initial distribution and recovery, individual cell allocations are omitted
+from the trace to leave room for step events. Later bin growth is profiled.
+MPI ranks must agree on solver precision, collision statistics and the trace
+schedule. The program compares the effective settings at startup.
+
 With `VerboseStep=true`, each production step reports `Step wall time: <seconds> s`
 through `LOG_STEP`, on the console and in `beren3d.log`, regardless of `USE_TIMERS`.
 With `VerboseStep=false`, this message is suppressed with the other step details.

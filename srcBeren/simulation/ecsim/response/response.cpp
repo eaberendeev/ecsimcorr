@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <limits>
+#include <stdexcept>
 
 #include "coupling/stencil.h"
 #include "grid/cell_tiles.h"
@@ -215,11 +217,11 @@ void pattern_row(int global_row, const Domain& domain, const std::array<bool, 3>
 Operator response_pattern(const Domain& domain, const std::array<bool, 3>& periodic,
                           const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
                           const std::vector<int8_t>& active_rows, const Operator* united_with,
-                          const std::vector<int>& row_to_global, int united_row_offset) {
+                          const std::vector<int>* row_to_global, int united_row_offset) {
     RECORD_TIMER;
     constexpr int chunk_rows = 1024;
     const int total_cols = std::ssize(storage_index);
-    const int n = row_to_global.empty() ? total_cols : std::ssize(row_to_global);
+    const int n = row_to_global ? std::ssize(*row_to_global) : total_cols;
     assert((active_rows.empty() || std::ssize(active_rows) == total_cols) && "one flag per unknown");
     const std::array<std::vector<std::array<int, 4>>, 3> couplings{ordered_couplings(0), ordered_couplings(1),
                                                                    ordered_couplings(2)};
@@ -231,11 +233,12 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
     std::vector<std::vector<int>> chunk_columns(chunks);
 #pragma omp parallel
     {
-        std::vector<int> columns, merged;
+        std::vector<int> columns;
+        std::vector<int> merged;
 #pragma omp for schedule(dynamic, 1)
         for (int chunk = 0; chunk < chunks; ++chunk) {
             for (int row = chunk * chunk_rows; row < std::min(n, (chunk + 1) * chunk_rows); ++row) {
-                const int global_row = row_to_global.empty() ? row : row_to_global[row];
+                const int global_row = row_to_global ? (*row_to_global)[row] : row;
                 pattern_row(global_row, domain, periodic, unknown_index, storage_index, active_rows, united_with,
                             united_row_offset, couplings, columns, merged);
                 starts[row + 1] = std::ssize(columns);
@@ -246,6 +249,9 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
 
     starts[0] = 0;
     for (int row = 0; row < n; ++row) {
+        if (starts[row + 1] > std::numeric_limits<int>::max() - starts[row]) {
+            throw std::overflow_error("ECSIM response exceeds the sparse matrix index range");
+        }
         starts[row + 1] += starts[row];
     }
     pattern.resizeNonZeros(starts[n]);
@@ -427,7 +433,9 @@ void accumulate_cell(const std::vector<const ParticlesArray*>& charged, const Fi
                      const double dt, const std::vector<int>& unknown_index, const ResponseLayout& layout,
                      const Vector3I& storage_cell, Block& tmpBlock, Operator& response, Field3d* current,
                      const std::vector<int>* local_row_of_unknown) {
-    const auto [i, j, k] = storage_cell.split();
+    const int i = storage_cell.x();
+    const int j = storage_cell.y();
+    const int k = storage_cell.z();
     PredictedCurrent cellCurrent;
     bool isEmpty = true;
     for (const ParticlesArray* species : charged) {
@@ -494,14 +502,15 @@ void accumulate_species(const Species& species, const Field3d& fieldB, const Dom
     }
 
     const CellTiles tiles(cells, domain.num_cells(), 2);
-    const auto local_colors = tiles.active_colors_in(local_begin, local_end, [&](int x, int y, int z) {
-        for (const ParticlesArray* sp : charged) {
-            if (!(*sp)(x, y, z).empty()) {
-                return true;
+    const std::array<std::vector<Vector3I>, 27> local_colors =
+        tiles.active_colors_in(local_begin, local_end, [&](int x, int y, int z) {
+            for (const ParticlesArray* sp : charged) {
+                if (!(*sp)(x, y, z).empty()) {
+                    return true;
+                }
             }
-        }
-        return false;
-    });
+            return false;
+        });
 
 #pragma omp parallel
     {

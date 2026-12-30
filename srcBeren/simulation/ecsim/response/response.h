@@ -23,11 +23,12 @@ constexpr double response_value_tolerance = 1e-16;
 // [-1,2] along the row component and [-2,1] along the column one). Columns map
 // through unknown_index: periodic images join their owner, fixed components drop.
 // Only rows flagged in active_rows get these columns (all rows when it is empty);
-// the pattern of `united_with`, if given, is added to every row. Values are zero.
+// A null row map selects all rows. An empty map selects none.
+// The pattern of `united_with`, if given, is added to every row. Values are zero.
 Operator response_pattern(const Domain& domain, const std::array<bool, 3>& periodic,
                           const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
                           const std::vector<int8_t>& active_rows = {}, const Operator* united_with = nullptr,
-                          const std::vector<int>& row_to_global = {}, int united_row_offset = 0);
+                          const std::vector<int>* row_to_global = nullptr, int united_row_offset = 0);
 
 // Add to the existing flags for the storage cells that hold particles of a species; `occupied` has the
 // size of the species cell grid.

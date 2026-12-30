@@ -1,7 +1,9 @@
 #include <iostream>
 
+#include "coupling/esirkepov.h"
 #include "fields/maxwell_operators.h"
 #include "simulation/ecsim/field_system.h"
+#include "test_support.h"
 
 namespace {
 template <class Visit>
@@ -69,6 +71,47 @@ int check_exchange(const Domain& domain, bool periodic) {
     return errors;
 }
 
+// The particle starts in the last cell before the x cut and travels less than
+// one cell to the wall. Its radial tail deposits Jy beyond the third halo layer.
+int check_cylinder_tail(double dy, double angle, double radius, double y) {
+    Domain domain;
+    domain.init(Vector3I(29, 29, 29), Vector3R(1, dy, 1));
+    const Vector3R hit(15.94, y * dy, 4.2);
+    domain.set_cylinder(hit - radius * Vector3R(std::cos(angle), std::sin(angle), 0), radius);
+    const Vector3I cell = domain.storage_cell_index(hit - Vector3R(0.96, 0, 0));
+    const Vector3R end = cylinder_absorbed_path_end(domain, hit, 1.5);
+    local_fields::LocalFieldGrid grid;
+    grid.init(domain, {});
+    const Mpi::DomainDecomp& split = grid.halo().decomp();
+    Field3d local;
+    grid.allocate_field(local);
+    local.setZero();
+    Field3d global(domain.size(), 3);
+    global.setZero();
+    deposit_absorption_tail<ShapeKernel<ShapeType::Quadratic>::weight, 4>(
+        hit, end, domain, [&](const Stencil3D<4>& a, const Stencil3D<4>& b, bool) {
+            CurrentBuffer<4> reference;
+            decompose_esirkepov_current_reference(a, b, 1, dy, 1, reference);
+            flush_current_buffer(global, reference, to_storage_index(a.origin));
+            if (split.contains(cell.x(), cell.y(), cell.z())) {
+                CurrentBuffer<4> buffer;
+                buffer.zero();
+                decompose_esirkepov_current(a, b, 1, dy, 1, buffer);
+                flush_current_buffer(local, buffer, to_storage_index(a.origin));
+            }
+        });
+    grid.exchange_add_current(local);
+    double error = 0;
+    visit_box(split.local_begin, split.local_end, [&](int i, int j, int k, int d) {
+        error = std::max(error, std::abs(local(i, j, k, d) - global(i, j, k, d)));
+    });
+    if (error > 1.e-12) {
+        std::cerr << "Cylinder tail dy=" << dy << " max current error " << error << '\n';
+        return 1;
+    }
+    return 0;
+}
+
 int check_restriction(const Domain& domain, bool periodic) {
     FieldBoundaryConditions boundaries({}, {periodic, periodic, periodic});
     EcsimFieldSystem system;
@@ -118,8 +161,18 @@ int main(int argc, char** argv) {
     domain.init(Vector3I(12, 14, 16), Vector3R(0.7, 1.1, 0.9));
     int errors = check_exchange(domain, false);
     errors += check_exchange(domain, true);
+    errors += check_cylinder_tail(1, 0.57, 6.3, 11.1);
+    errors += check_cylinder_tail(3, 0.41, 6.8, 11.9);
     errors += check_restriction(domain, false);
     errors += check_restriction(domain, true);
+    ParticlesArray species(check::species("electrons"), domain);
+    constexpr int64_t count = int64_t{1} << 30;
+    species.step_state.boundary[Face::XMIN].lost_count = count;
+    species.reduce_step_state();
+    if (species.step_state.boundary.at(Face::XMIN).lost_count != count * Mpi::num_procs()) {
+        std::cerr << "Boundary count truncated during reduction\n";
+        ++errors;
+    }
     Mpi::allreduce(errors, Mpi::Op::Sum);
     return errors != 0;
 }

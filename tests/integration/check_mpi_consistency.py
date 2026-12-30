@@ -137,10 +137,12 @@ def parse_energy(path):
     return header, rows
 
 
-def compare_energy(label, ref_path, cmp_path, atol=1e-11, rtol=1e-10):
+def compare_energy(label, ref_path, cmp_path, atol=1e-11, rtol=1e-10, *, ref_start=0, cmp_start=0):
     h_ref, r_ref = parse_energy(ref_path)
     h_cmp, r_cmp = parse_energy(cmp_path)
-    if h_ref != h_cmp:
+    r_ref = r_ref[ref_start:]
+    r_cmp = r_cmp[cmp_start:]
+    if not r_ref or h_ref != h_cmp:
         raise AssertionError(f"{label}: energy.txt headers differ: {h_ref} vs {h_cmp}")
     if len(r_ref) != len(r_cmp):
         raise AssertionError(f"{label}: row counts differ: {len(r_ref)} vs {len(r_cmp)}")
@@ -392,35 +394,29 @@ def main():
                 },
             ]
         }
-        emit_system = make_system("ecsim_corr", emit_cells, 0.5, 0.5, 4, emit_bc)
-        ref_dir = root / "wall_emission_np1"
-        cmp_dir = root / "wall_emission_np4"
-        run_beren(binary, mpirun, ref_dir, emit_system, emit_particles, 1, args.threads, args.timeout)
-        run_beren(binary, mpirun, cmp_dir, emit_system, emit_particles, 4, args.threads, args.timeout)
-        # Emission angles use per-rank RNG streams (so ElectronsZ vs ElectronsXY
-        # split varies across rank layouts), while total emitted energy, particle
-        # counts, and discrete energy conservation must agree across ranks.
-        h_ref, r_ref = parse_energy(ref_dir / "energy.txt")
-        h_cmp, r_cmp = parse_energy(cmp_dir / "energy.txt")
-        if h_ref != h_cmp or len(r_ref) != len(r_cmp):
-            raise AssertionError("wall_secondary_emission: energy.txt shape differs between np=1 and np=4")
-        idx_emit = h_ref.index("totalEmitEnergy")
-        idx_ec = h_ref.index("energyConserve")
-        total_emitted = sum(row[idx_emit] for row in r_cmp)
-        if total_emitted <= 0.0:
-            raise AssertionError("wall_secondary_emission: expected nontrivial secondary emission")
-        max_ec = max(max(abs(row[idx_ec]) for row in r_ref), max(abs(row[idx_ec]) for row in r_cmp))
-        if not math.isfinite(max_ec) or max_ec > 1e-10:
-            raise AssertionError(f"wall_secondary_emission: energyConserve exceeded 1e-10 (max={max_ec:.3e})")
-        # Step-1 emitted energy is purely from the initial hitting ions (exact match).
-        if abs(r_ref[1][idx_emit] - r_cmp[1][idx_emit]) > 1e-11:
-            raise AssertionError(
-                f"wall_secondary_emission: step-1 totalEmitEnergy mismatch: {r_ref[1][idx_emit]} vs {r_cmp[1][idx_emit]}"
-            )
-        print(
-            f"  PASS wall_secondary_emission np=1 vs np=4 "
-            f"(emitted={total_emitted:.3e}, max_energyConserve={max_ec:.3e})"
-        )
+        # Keep the four-step mirror-birth case. For births on the wall compare
+        # the first impulse, before random emission angles affect later fields.
+        for position, steps in (("reflected", 4), ("wall", 1)):
+            emit_bc[-1]["second_emission"]["position"] = position
+            emit_system = make_system("ecsim_corr", emit_cells, 0.5, 0.5, steps, emit_bc)
+            first = []
+            for ranks in (1, 4):
+                directory = root / f"{position}_emission_np{ranks}"
+                run_beren(binary, mpirun, directory, emit_system, emit_particles, ranks, args.threads, args.timeout)
+                header, rows = parse_energy(directory / "energy.txt")
+                if len(rows) != steps + 1 or not all(math.isfinite(v) for row in rows for v in row):
+                    raise AssertionError(f"{directory.name}: missing or non-finite energy data")
+                residual = max(abs(row[header.index("energyConserve")]) for row in rows)
+                if residual > 1e-10:
+                    raise AssertionError(f"{directory.name}: energyConserve={residual:.3e} exceeds 1e-10")
+                emitted = rows[1][header.index("totalEmitEnergy")]
+                birth = rows[1][header.index("energyBirthField")]
+                if emitted <= 0 or (birth != 0) != (position == "wall"):
+                    raise AssertionError(f"{directory.name}: unexpected emission {emitted}, birth field {birth}")
+                first.append((emitted, birth))
+            if any(abs(a - b) > 1e-11 for a, b in zip(*first)):
+                raise AssertionError(f"{position}: first-step emission and field energy differ: {first}")
+            print(f"  PASS {position} secondary emission np=1 vs np=4 (first step {first[0]})")
 
         # 7. Cross-rank Recovery checkpoint/restart: np=4 (0..2) -> np=2 (2..4) vs continuous np=1 (0..4).
         cells = [12, 12, 12]
@@ -440,21 +436,9 @@ def main():
         p2_dir = p1_dir / "restart_np2"
         run_beren(binary, mpirun, p2_dir, sys_p2, particles, 2, args.threads, args.timeout)
 
-        h_cont, r_cont = parse_energy(cont_dir / "energy.txt")
-        h_p2, r_p2 = parse_energy(p2_dir / "energy.txt")
-        if h_cont != h_p2 or len(r_p2) < 3:
-            raise AssertionError("recovery restart produced unexpected energy.txt shape")
-        # Compare steps 3 and 4 (rows 3..4 of continuous run vs rows 1..2 of restart;
-        # row 0 of restart is the initial make_diagnostic(0) snapshot before stepping).
-        for offset, (row_a, row_b) in enumerate(zip(r_cont[3:], r_p2[1:])):
-            for col, a, b in zip(h_cont, row_a, row_b):
-                diff = abs(a - b)
-                tol = 1e-11 + 1e-10 * max(abs(a), abs(b))
-                if diff > tol:
-                    raise AssertionError(
-                        f"recovery_restart mismatch at step {3 + offset} col {col}: {a:.12e} vs {b:.12e}"
-                    )
-        print("  PASS recovery_restart np=4->np=2 vs continuous np=1")
+        # Restart row zero is the initial snapshot. Compare the two resumed steps.
+        compare_energy("recovery_restart np=4->np=2 vs continuous np=1",
+                       cont_dir / "energy.txt", p2_dir / "energy.txt", ref_start=3, cmp_start=1)
 
         # 8. Rank-local failure must terminate all ranks under mpirun without hanging.
         fail_dir = p1_dir / "restart_corrupt_np4"
@@ -485,7 +469,7 @@ def main():
         )
         if res.returncode == 0:
             raise AssertionError("rank_local_failure: expected non-zero exit when rank 3 reads NaN particle")
-        if "[rank " not in res.stderr and "Fatal error" not in res.stderr:
+        if "Invalid recovery particle:" not in res.stderr:
             raise AssertionError(f"rank_local_failure: missing fatal rank diagnostic in stderr:\n{res.stderr}")
         print(f"  PASS rank_local_failure np=4 (exit={res.returncode}, terminated cleanly)")
 
@@ -493,9 +477,10 @@ def main():
         if args.check_profiler:
             prof_dir = root / "profiler_np4"
             sys_prof = make_system("ecsim_corr", [12, 12, 12], 0.5, 0.5, 2, periodic_bc)
+            sys_prof["k_particles_reservation"] = 1.0
             run_beren(
                 binary, mpirun, prof_dir, sys_prof, particles, 4, args.threads, args.timeout,
-                extra_env={"TIMER_START_STEP": "1", "TIMER_END_STEP": "2", "TIMERED_SIM_STEPS": "2"},
+                extra_env={"TIMER_START_STEP": "0", "TIMER_END_STEP": "2", "TIMERED_SIM_STEPS": "2"},
             )
             profile_path = prof_dir / "profile_it_2.json"
             if not profile_path.is_file():
@@ -508,6 +493,8 @@ def main():
                 raise AssertionError(f"Expected pids {{0,1,2,3}} in unified profile JSON, got {pids}")
             if any(not ev.get("name") for ev in trace):
                 raise AssertionError("Found empty event name in unified profile JSON")
+            if any(ev["name"] == "record limit per thread" for ev in trace):
+                raise AssertionError("Profiler ran out of events")
             print(f"  PASS profiler_unified_json ({len(trace)} events across pids={sorted(pids)})")
 
     print("All MPI consistency checks passed.")

@@ -63,7 +63,7 @@ struct EcsimFieldSystem {
         return local_grid_.periodic();
     }
 
-    const Mpi::FieldHalo& halo() const {
+    const FieldHalo& halo() const {
         return local_grid_.halo();
     }
 
@@ -118,7 +118,6 @@ struct EcsimFieldSystem {
     // Collective L2 norm of a local_unknowns() vector across all MPI ranks.
     double norm(const Field3d& local_values) const;
 
-    Field3d restrict(const Field3d& field) const;
     // Local-rank versions operating ONLY on this rank's owned unknowns [0..local_n_).
     Field3d restrict_local(const Field3d& field) const;
     Field3d restrict_rhs_local(const Field3d& rhs) const;
@@ -126,7 +125,7 @@ struct EcsimFieldSystem {
     Field3d restrict_dirichlet_rhs(Field3d& storage_rhs, FieldBoundaryConditions& boundaries);
     // Gather all ranks' owned unknowns from a local or global field into a global unknowns vector.
     Field3d restrict_all(const Field3d& field) const;
-    // Write owned box from local_unknowns and synchronize 3-cell halo + periodic ghosts.
+    // Write owned box from local_unknowns and synchronize halo + periodic ghosts.
     void prolong_local(const Field3d& local_unknowns, const Field3d& fixed, Field3d& field);
     void prolong_local(const Field3d& local_unknowns, Field3d& field);
     // Write owned box from local_unknowns without halo synchronization (e.g. for owned-only dot products).
@@ -200,8 +199,8 @@ struct EcsimFieldSystem {
         std::vector<int> recv_row_pos;
         std::vector<int> recv_counts;
         std::vector<int> recv_displs;
-        std::vector<double> send_buf;
-        std::vector<double> recv_buf;
+        SmartPtr<double> send_buf;
+        SmartPtr<double> recv_buf;
     };
 
     local_fields::LocalFieldGrid local_grid_;

@@ -86,8 +86,8 @@ void test_constant_fields_with_zero_lmat2() {
 
     const Field3d rhs = simulation.fieldE - 0.5 * simulation.dt_ * simulation.fieldJp + 0.5 * simulation.dt_ * curl_b;
     const EcsimFieldSystem& system = simulation.field_system;
-    const double residual =
-        (system.IM * system.restrict(simulation.fieldEp) - system.restrict(rhs)).norm() / system.restrict(rhs).norm();
+    const double residual = (system.IM * system.restrict_all(simulation.fieldEp) - system.restrict_all(rhs)).norm() /
+                            system.restrict_all(rhs).norm();
     check::near(residual, 0.0, 1e-11, "zero-Lmat2 solve must satisfy IMmat*Ep = E + 0.5*dt*(curlB - J)");
 }
 
@@ -139,10 +139,10 @@ void test_synthetic_diagonal_lmat2() {
     }
 
     const EcsimFieldSystem& system = simulation.field_system;
-    const Field3d rhs =
-        system.restrict(simulation.fieldE - 0.5 * simulation.dt_ * simulation.fieldJp + 0.5 * simulation.dt_ * curl_b);
+    const Field3d rhs = system.restrict_all(simulation.fieldE - 0.5 * simulation.dt_ * simulation.fieldJp +
+                                            0.5 * simulation.dt_ * curl_b);
     const Operator A = system.IM + system.L;
-    const double residual = (A * system.restrict(simulation.fieldEp) - rhs).norm() / rhs.norm();
+    const double residual = (A * system.restrict_all(simulation.fieldEp) - rhs).norm() / rhs.norm();
     check::near(residual, 0.0, 1e-11, "diagonal-Lmat2 solve must satisfy (IMmat+Lmat2)*Ep = rhs");
 }
 
@@ -194,10 +194,10 @@ void test_external_field_path() {
     }
 
     const EcsimFieldSystem& system = simulation.field_system;
-    const Field3d rhs = system.restrict(simulation.fieldE + 0.5 * simulation.dt_ * (curl_b - simulation.fieldJp)) -
-                        system.L * system.restrict(simulation.fieldE_external);
+    const Field3d rhs = system.restrict_all(simulation.fieldE + 0.5 * simulation.dt_ * (curl_b - simulation.fieldJp)) -
+                        system.L * system.restrict_all(simulation.fieldE_external);
     const Operator A = system.IM + system.L;
-    const double residual = (A * system.restrict(simulation.fieldEp) - rhs).norm() / rhs.norm();
+    const double residual = (A * system.restrict_all(simulation.fieldEp) - rhs).norm() / rhs.norm();
     check::near(residual, 0.0, 1e-11, "external-field predictor must satisfy A*Ep = rhs");
 }
 
@@ -217,7 +217,8 @@ void test_ecsim_corr_correct_e_constant_fields() {
 
     // The Corr solve_electric_field_from_deposited_current RHS is E + dt*(curlB*B - J) + Mmat*E. For constant
     // fields curlB*B=0 and Mmat*E=0, so the correction reduces to E - dt*J.
-    const Field3d curl_b = assemble_maxwell_stencils(simulation.domain, simulation.bc_handler).curlB * simulation.fieldB;
+    const Field3d curl_b =
+        assemble_maxwell_stencils(simulation.domain, simulation.bc_handler).curlB * simulation.fieldB;
     check::near(curl_b.norm(), 0.0, 1e-14, "constant B must have zero discrete curl");
     Field3d constant_rhs = simulation.fieldE;
     simulation.field_system.endpoint_rhs(simulation.fieldE, curl_b, simulation.fieldJe, 0.0, constant_rhs);
@@ -242,8 +243,8 @@ void test_ecsim_corr_correct_e_constant_fields() {
 
     const Field3d rhs = simulation.fieldE - simulation.dt_ * simulation.fieldJe;
     const EcsimFieldSystem& system = simulation.field_system;
-    const double residual =
-        (system.IM * system.restrict(simulation.fieldEn) - system.restrict(rhs)).norm() / system.restrict(rhs).norm();
+    const double residual = (system.IM * system.restrict_all(simulation.fieldEn) - system.restrict_all(rhs)).norm() /
+                            system.restrict_all(rhs).norm();
     check::near(residual, 0.0, 1e-11,
                 "Corr solve_electric_field_from_deposited_current must satisfy IMmat*En = E - dt*J");
 }

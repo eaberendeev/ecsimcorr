@@ -1,8 +1,9 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
-#include <vector>
 
 #include "core/vector3.h"
 #include "grid/geometry.h"
@@ -19,120 +20,28 @@ struct SpeciesParameters {
     double macro_weight;
 };
 
-class EnergySpectrum {
-   public:
-    EnergySpectrum(const std::vector<int>& spec, double minE, double maxE) : minEnergy(minE), maxEnergy(maxE) {
-        spectrum.resize(spec.size());
-        for (size_t i = 0; i < spectrum.size(); ++i) {
-            spectrum[i] = spec[i];
-        }
-    }
-
-    EnergySpectrum() {
-    }
-
-    double minEnergy;
-    double maxEnergy;
-    std::vector<int> spectrum;
+struct EnergySpectrum {
+    double minEnergy = 0;
+    double maxEnergy = 0;
+    std::array<int64_t, 1000> spectrum{};
 };
 
 struct BoundaryStepEvents {
     double lost_energy = 0;
-    int lost_count = 0;
-    int reflected_count = 0;
+    int64_t lost_count = 0;
+    int64_t reflected_count = 0;
     double emitted_energy = 0;
-    int emitted_count = 0;
+    int64_t emitted_count = 0;
 };
 
 // Reset before injection; measurements only read these events. Thread-local
 // boundary events merge after the parallel classification phase. Damping belongs
 // to the field step, not to a species. Recomputed rather than stored in recovery.
 struct SpeciesStepState {
-    double kinetic_energy_before_step = 0;
-    double injection_energy = 0;
-    int injection_count = 0;
-    std::unordered_map<Face, BoundaryStepEvents> boundary;
-
     double total_lost_energy() const {
         double sum = 0;
         for (const std::pair<const Face, BoundaryStepEvents>& kv : boundary) {
             sum += kv.second.lost_energy;
-        }
-        return sum;
-    }
-
-    double total_lost_energy_z() const {
-        double sum = 0;
-        std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::ZMIN);
-        if (it != boundary.end()) {
-            sum += it->second.lost_energy;
-        }
-        it = boundary.find(Face::ZMAX);
-        if (it != boundary.end()) {
-            sum += it->second.lost_energy;
-        }
-        return sum;
-    }
-
-    double total_lost_energy_xy() const {
-        double sum = 0;
-        std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::XMIN);
-        if (it != boundary.end()) {
-            sum += it->second.lost_energy;
-        }
-        it = boundary.find(Face::XMAX);
-        if (it != boundary.end()) {
-            sum += it->second.lost_energy;
-        }
-        it = boundary.find(Face::YMIN);
-        if (it != boundary.end()) {
-            sum += it->second.lost_energy;
-        }
-        it = boundary.find(Face::YMAX);
-        if (it != boundary.end()) {
-            sum += it->second.lost_energy;
-        }
-        it = boundary.find(Face::CYLINDER);
-        if (it != boundary.end()) {
-            sum += it->second.lost_energy;
-        }
-        return sum;
-    }
-
-    int total_lost_count_z() const {
-        int sum = 0;
-        std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::ZMIN);
-        if (it != boundary.end()) {
-            sum += it->second.lost_count;
-        }
-        it = boundary.find(Face::ZMAX);
-        if (it != boundary.end()) {
-            sum += it->second.lost_count;
-        }
-        return sum;
-    }
-
-    int total_lost_count_xy() const {
-        int sum = 0;
-        std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = boundary.find(Face::XMIN);
-        if (it != boundary.end()) {
-            sum += it->second.lost_count;
-        }
-        it = boundary.find(Face::XMAX);
-        if (it != boundary.end()) {
-            sum += it->second.lost_count;
-        }
-        it = boundary.find(Face::YMIN);
-        if (it != boundary.end()) {
-            sum += it->second.lost_count;
-        }
-        it = boundary.find(Face::YMAX);
-        if (it != boundary.end()) {
-            sum += it->second.lost_count;
-        }
-        it = boundary.find(Face::CYLINDER);
-        if (it != boundary.end()) {
-            sum += it->second.lost_count;
         }
         return sum;
     }
@@ -174,13 +83,18 @@ struct SpeciesStepState {
         injection_count = 0;
         boundary.clear();
     }
+
+    double kinetic_energy_before_step = 0;
+    double injection_energy = 0;
+    int64_t injection_count = 0;
+    std::unordered_map<Face, BoundaryStepEvents> boundary;
 };
 
 struct ParticleMoments {
-    Vector3R kinetic{0, 0, 0};
-    int64_t count = 0;
-
     double energy() const {
         return kinetic.x() + kinetic.y() + kinetic.z();
     }
+
+    Vector3R kinetic{0, 0, 0};
+    int64_t count = 0;
 };

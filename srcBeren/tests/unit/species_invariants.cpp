@@ -9,6 +9,14 @@
 
 static_assert(std::is_same_v<decltype(std::declval<ParticlesArray&>().parameters()), const SpeciesParameters&>);
 
+static_assert(std::is_nothrow_move_constructible_v<ParticleBin>);
+static_assert(std::is_nothrow_move_assignable_v<ParticleBin>);
+#ifdef USE_TIMERS
+static_assert(sizeof(ParticleBin) == 80);
+#else
+static_assert(sizeof(ParticleBin) == 48);
+#endif
+
 namespace {
 void generation_preserves_sampling_energy_and_rng(int count, bool bound, bool neutral) {
     Domain domain;
@@ -199,7 +207,7 @@ void redistribution_preserves_particles_and_cell_membership() {
     species.update_cells(domain);
     for (int cell = 0; cell < species.size(); ++cell) {
         check::equal(species(cell).size(), settled(cell).size(), "settled cell size");
-        for (size_t i = 0; i < settled(cell).size(); ++i) {
+        for (int i = 0; i < settled(cell).size(); ++i) {
             check::vector(species(cell)[i].velocity, settled(cell)[i].velocity, 0, "settled order");
         }
     }

@@ -29,6 +29,23 @@ struct NoStart {};
 // Standalone kernel tests and benchmarks profile by default.
 inline bool profiling_enabled = true;
 
+class ProfilingPause {
+   public:
+    ProfilingPause() : previous_(profiling_enabled) {
+        profiling_enabled = false;
+    }
+
+    ~ProfilingPause() {
+        profiling_enabled = previous_;
+    }
+
+    ProfilingPause(const ProfilingPause&) = delete;
+    ProfilingPause& operator=(const ProfilingPause&) = delete;
+
+   private:
+    bool previous_;
+};
+
 }   // namespace timer
 
 #ifdef USE_TIMERS

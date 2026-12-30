@@ -8,18 +8,18 @@
 #include "io/recovery.h"
 #include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
+#include "utils/field_halo.h"
 #include "utils/util.h"
 
 namespace {
 // Full volumes are materialized only by the writer and only on output steps.
 Field3d gather_volume(const Field3d& field) {
-    Mpi::FieldHalo halo(field.sizes(), {}, GHOST_CELLS);
+    const FieldHalo halo(field.sizes(), {}, GHOST_CELLS);
     Field3d volume;
     if (Mpi::is_root()) {
         volume.resize(field.sizes(), field.nd());
     }
-    halo.gather_to_global(field.data().data(), field.origin(), field.alloc_size(), volume.data().data(), field.nd(),
-                          /*root_only=*/true);
+    halo.gather_to_global(field, volume, /*root_only=*/true);
     return volume;
 }
 

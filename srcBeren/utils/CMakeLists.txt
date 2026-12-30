@@ -1,4 +1,5 @@
 add_library(utils OBJECT
+    field_halo.cpp
     sparse.cpp
     util.cpp
     voxel_traversal.cpp

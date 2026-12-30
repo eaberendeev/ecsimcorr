@@ -233,8 +233,7 @@ struct ThreadPartitionedSparseMatrix {
                 res[i] = static_cast<T>(sum);
             }
         }
-        Mpi::allgather_blocks(thread_partitioned_mat_impl::raw_data(res), A.counts.data(), A.displs.data(),
-                              Mpi::Tag::MatrixGather);
+        Mpi::allgatherv_inplace(thread_partitioned_mat_impl::raw_data(res), A.counts.data(), A.displs.data());
     }
 
     int nthr = 0;

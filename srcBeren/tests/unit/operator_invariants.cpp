@@ -255,6 +255,9 @@ void periodic_response_on_unknowns_sums_images() {
         const int n = 3 * domain.total_size();
         std::vector<int> storage(n);
         std::iota(storage.begin(), storage.end(), 0);
+        const std::vector<int> no_rows;
+        const Operator empty = ecsim_response::response_pattern(domain, {}, storage, storage, {}, nullptr, &no_rows);
+        check::require(empty.rows() == 0 && empty.cols() == n, "rank without response rows");
         Operator raw = ecsim_response::response_pattern(domain, {false, false, false}, storage, storage);
         const ecsim_response::ResponseLayout raw_layout =
             ecsim_response::response_layout(raw, domain, storage, storage);

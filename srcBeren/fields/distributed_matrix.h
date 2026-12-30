@@ -175,7 +175,7 @@ struct MpiMatrixLayout {
             SmartPtr<int> serve_counts(nprocs);
             SmartPtr<int> serve_displs(nprocs + 1);
             std::fill_n(serve_counts.get(), nprocs, 0);
-            Mpi::alltoall(req_counts.get(), 1, serve_counts.get());
+            Mpi::alltoall(req_counts.get(), serve_counts.get());
             serve_displs[0] = 0;
             for (int r = 0; r < nprocs; ++r) {
                 serve_displs[r + 1] = serve_displs[r] + serve_counts[r];
@@ -239,8 +239,7 @@ struct MpiMatrixLayout {
         if (recv_peers.empty() && send_peers.empty()) {
             return;
         }
-        timer::FlatTimer timer("solver halo exchange",
-                               static_cast<int64_t>(serve_total + halo_size) * static_cast<int64_t>(sizeof(T)),
+        timer::FlatTimer timer("solver halo exchange", Mpi::byte_size<T>(int64_t{serve_total} + halo_size),
                                timer::MeasureUnit::byte);
 #pragma omp parallel for schedule(static) if (serve_total >= 16384)
         for (int i = 0; i < serve_total; ++i) {
@@ -330,7 +329,7 @@ struct MpiMatrixLayout {
         if (local_vectors) {
             return;
         }
-        Mpi::allgather_blocks(data, counts.get(), displs.get(), Mpi::Tag::SolverGather);
+        Mpi::allgatherv_inplace(data, counts.get(), displs.get());
     }
 
     const int* bound_outer = nullptr;

@@ -6,8 +6,8 @@
 
 #include "coupling/density.h"
 #include "runtime/profiler.h"
+#include "utils/field_halo.h"
 #include "utils/sparse.h"
-#include "utils/thread_partitioned_matrix.h"
 
 // Unfolded deposit: the caller applies the density boundary condition.
 static void deposit_density(const ParticlesArray& species, ShapeType shape, Field3d& density) {
@@ -53,14 +53,10 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
             }
         }
     }
-    Mpi::FieldHalo halo(nodes, {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)},
-                        GHOST_CELLS);
+    FieldHalo halo(nodes, {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)},
+                   GHOST_CELLS);
     Field3d density;
-    if (halo.use_local_storage()) {
-        density.resize_local(nodes, halo.pad_lo(), halo.pad_hi(), 1);
-    } else {
-        density.resize(nodes, 1);
-    }
+    halo.allocate(density, 1);
     if (shape == ShapeType::Linear) {
         coupling::deposit_density<ShapeType::Linear>(species, density, selected);
     } else if (shape == ShapeType::Quadratic) {
@@ -68,13 +64,8 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
     } else {
         throw std::invalid_argument("Density measurement supports Linear and Quadratic shapes");
     }
-    if (halo.use_local_storage()) {
-        halo.exchange_add_current(density.data().data(), density.origin(), density.alloc_size(), 1);
-        boundaries.apply_nonperiodic_to_fields(density, FieldType::DENSITY, domain);
-    } else {
-        allreduce_fields(density);
-        boundaries.apply_to_fields(density, FieldType::DENSITY, domain);
-    }
+    halo.exchange_add_current(density);
+    boundaries.apply_nonperiodic_to_fields(density, FieldType::DENSITY, domain);
     return density;
 }
 

@@ -43,6 +43,9 @@ struct SmartPtr : public timer::FlatTimer, public std::unique_ptr<T[], decltype(
     }
 
     SmartPtr& operator=(SmartPtr&& other) noexcept {
+        if (this == &other) {
+            return *this;
+        }
         basePtr::operator=(std::move(other));
         size = other.size;
         other.size = 0;

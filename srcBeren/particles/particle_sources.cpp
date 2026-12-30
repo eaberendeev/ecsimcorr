@@ -122,7 +122,7 @@ double inject_particles_step(ParticlesArray& species, std::vector<std::unique_pt
     }
 
     double step_energy = 0.0;
-    int step_count = 0;
+    int64_t step_count = 0;
 
     const int seedOffset = co_locate_species ? 0 : hash(species.name(), 1000003);
     LehmerEngine randGenSpace(13 * 3 * timestep + seedOffset);

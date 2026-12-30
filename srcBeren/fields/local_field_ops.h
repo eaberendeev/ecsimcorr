@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <vector>
 
 #include "grid/domain.h"
@@ -10,6 +11,7 @@
 #include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "utils/containers.h"
+#include "utils/field_halo.h"
 
 namespace local_fields {
 
@@ -30,11 +32,24 @@ class LocalFieldGrid {
     void init(const Domain& domain, const std::array<bool, 3>& periodic, int ghost_cells = GHOST_CELLS) {
         domain_ = domain;
         periodic_ = periodic;
-        halo_ = Mpi::FieldHalo(domain.size(), periodic, ghost_cells);
-        local_origin_ = halo_.use_local_storage() ? halo_.pad_lo() : Vector3I(0, 0, 0);
-        local_alloc_size_ = halo_.use_local_storage() ? (halo_.pad_hi() - halo_.pad_lo()) : domain.size();
+        Vector3I widths(3, 3, 3);
+        if (domain.geom.use_cylinder) {
+            // At a wall hit with unit normal (u,v), the last supported interior node
+            // has its outward half-edge inside the tangent plane. The radial tail
+            // along x is thus at most u² + 1.5 |uv| dy/dx cells. Maximize over
+            // the normal and add one cell of drift and 1.5 cells of shape support.
+            for (int a = 0; a < 2; ++a) {
+                const double ratio = domain.cell_size()[1 - a] / domain.cell_size()[a];
+                const double reach = 3.0 + 0.5 * std::hypot(1.0, 1.5 * ratio);
+                widths[a] = static_cast<int>(std::min<double>(domain.size()[a], std::ceil(reach)));
+            }
+        }
+        halo_ = FieldHalo(domain.size(), periodic, ghost_cells, widths);
+        local_origin_ = halo_.pad_lo();
+        local_alloc_size_ = halo_.pad_hi() - halo_.pad_lo();
 
-        Vector3I row_lo = halo_.lo(), row_hi = halo_.hi();
+        Vector3I row_lo = halo_.lo();
+        Vector3I row_hi = halo_.hi();
         if (halo_.use_local_storage()) {
             const Vector3I size = domain.size();
             const Mpi::DomainDecomp& decomp = halo_.decomp();
@@ -66,9 +81,6 @@ class LocalFieldGrid {
     }
 
     int to_local_flat(int global_s) const noexcept {
-        if (!halo_.use_local_storage()) {
-            return global_s;
-        }
         const std::array<int, 4> c = domain_.grid.pos_vind_range(global_s);
         const int li = c[0] - local_origin_.x(), lj = c[1] - local_origin_.y(), lk = c[2] - local_origin_.z();
         assert(li >= 0 && li < local_alloc_size_.x() && lj >= 0 && lj < local_alloc_size_.y() && lk >= 0 &&
@@ -77,27 +89,22 @@ class LocalFieldGrid {
     }
 
     void allocate_field(Field3d& field, int nd = 3) const {
-        if (halo_.use_local_storage()) {
-            field.resize_local(domain_.size(), halo_.pad_lo(), halo_.pad_hi(), nd);
-        } else {
-            field.resize(domain_.size(), nd);
-        }
+        halo_.allocate(field, nd);
     }
 
     void exchange_halo(Field3d& field) {
-        halo_.exchange_halo(field.data().data(), field.origin(), field.alloc_size(), field.nd());
+        halo_.exchange_halo(field);
     }
 
     void exchange_add_current(Field3d& field) {
-        halo_.exchange_add_current(field.data().data(), field.origin(), field.alloc_size(), field.nd());
+        halo_.exchange_add_current(field);
     }
 
     void gather_field(const Field3d& local, Field3d& global) const {
         if (global.sizes() != domain_.size() || global.nd() != local.nd() || global.is_local()) {
             global.resize(domain_.size(), local.nd());
         }
-        halo_.gather_to_global(local.data().data(), local.origin(), local.alloc_size(), global.data().data(),
-                               local.nd());
+        halo_.gather_to_global(local, global);
     }
 
     int to_global_flat(int local) const {
@@ -142,7 +149,7 @@ class LocalFieldGrid {
         return periodic_;
     }
 
-    const Mpi::FieldHalo& halo() const noexcept {
+    const FieldHalo& halo() const noexcept {
         return halo_;
     }
 
@@ -165,7 +172,7 @@ class LocalFieldGrid {
    private:
     Domain domain_;
     std::array<bool, 3> periodic_{false, false, false};
-    Mpi::FieldHalo halo_;
+    FieldHalo halo_;
     Vector3I local_origin_{0, 0, 0};
     Vector3I local_alloc_size_{0, 0, 0};
     std::vector<int> global_storage_rows_;

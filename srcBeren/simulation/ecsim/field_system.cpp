@@ -350,7 +350,7 @@ void EcsimFieldSystem::build_skin_row_map(const std::vector<int8_t>& active_rows
             skin_.send_start[r + 1] = skin_.send_start[r] + send_row_count[r];
         }
 
-        Mpi::alltoall(send_row_count.get(), 1, recv_row_count.get());
+        Mpi::alltoall(send_row_count.get(), recv_row_count.get());
         skin_.recv_start.assign(ranks + 1, 0);
         for (int r = 0; r < ranks; ++r) {
             skin_.recv_start[r + 1] = skin_.recv_start[r] + recv_row_count[r];
@@ -414,22 +414,23 @@ void EcsimFieldSystem::finalize_skin_exchange_offsets() {
     // Verify skin row lengths agree across sender and owner ranks.
     SmartPtr<int> expected_recv(ranks);
     std::fill_n(expected_recv.get(), ranks, 0);
-    Mpi::alltoall(skin_.send_counts.data(), 1, expected_recv.get());
+    Mpi::alltoall(skin_.send_counts.data(), expected_recv.get());
     for (int r = 0; r < ranks; ++r) {
         if (expected_recv[r] != skin_.recv_counts[r]) {
             throw std::logic_error("MPI response skin sparsity mismatch between sender and owner ranks");
         }
     }
 
-    skin_.send_buf.resize(static_cast<size_t>(skin_.send_row_pos.back()));
-    skin_.recv_buf.resize(static_cast<size_t>(skin_.recv_row_pos.back()));
+    skin_.send_buf = SmartPtr<double>(skin_.send_row_pos.back());
+    skin_.recv_buf = SmartPtr<double>(skin_.recv_row_pos.back());
 }
 
 void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     RECORD_TIMER;
     build_skin_row_map(active_rows);
     L = ecsim_response::response_pattern(domain(), periodic(), unknown_index, storage_index, active_rows, &IM,
-                                         local_rows_global_, local_begin_);
+                                         &local_rows_global_, local_begin_);
+    assert(L.rows() == std::ssize(local_rows_global_));
     response_layout = ecsim_response::response_layout(L, domain(), unknown_index, storage_index, local_rows_global_);
 
     finalize_skin_exchange_offsets();
@@ -495,18 +496,21 @@ void EcsimFieldSystem::reduce_response() {
     const int* outer = L.outerIndexPtr();
     double* values = L.valuePtr();
 
+    timer::FlatTimer pack("response pack", Mpi::byte_size<double>(skin_.send_buf.size), timer::MeasureUnit::byte);
     // Skin rows sit contiguously at the tail of L: [local_n_, local_n_ + nsend).
     const int nsend = static_cast<int>(skin_.send_rows.size());
 #pragma omp parallel for schedule(static) if (nsend >= 256)
     for (int i = 0; i < nsend; ++i) {
         const int lrow = local_n_ + i;
         std::copy_n(values + outer[lrow], skin_.send_row_pos[i + 1] - skin_.send_row_pos[i],
-                    skin_.send_buf.data() + skin_.send_row_pos[i]);
+                    skin_.send_buf.get() + skin_.send_row_pos[i]);
     }
 
-    Mpi::alltoallv(skin_.send_buf.data(), skin_.send_counts.data(), skin_.send_displs.data(), skin_.recv_buf.data(),
+    pack.finish();
+    Mpi::alltoallv(skin_.send_buf.get(), skin_.send_counts.data(), skin_.send_displs.data(), skin_.recv_buf.get(),
                    skin_.recv_counts.data(), skin_.recv_displs.data());
 
+    timer::FlatTimer unpack("response unpack", Mpi::byte_size<double>(skin_.recv_buf.size), timer::MeasureUnit::byte);
     // Within one sender rows are unique; finish each sender before the next.
 #pragma omp parallel if (skin_.recv_rows.size() >= 256)
     {
@@ -523,7 +527,7 @@ void EcsimFieldSystem::reduce_response() {
                 double* __restrict__ target = values + outer[lrow];
                 const int p0 = skin_.recv_row_pos[i];
                 const int len = skin_.recv_row_pos[i + 1] - p0;
-                const double* __restrict__ src = skin_.recv_buf.data() + p0;
+                const double* __restrict__ src = skin_.recv_buf.get() + p0;
 #pragma omp simd
                 for (int j = 0; j < len; ++j) {
                     target[j] += src[j];
@@ -543,25 +547,16 @@ double EcsimFieldSystem::norm(const Field3d& local_values) const {
 Field3d EcsimFieldSystem::restrict_all(const Field3d& field) const {
     RECORD_TIMER;
     const int ranks = Mpi::num_procs();
-    if (!field.is_local() && ranks == 1) {
-        return restrict(field);
+    Field3d owned = restrict_local(field);
+    if (ranks == 1) {
+        return owned;
+    }
+    SmartPtr<int> counts(ranks);
+    for (int r = 0; r < ranks; ++r) {
+        counts[r] = cuts[r + 1] - cuts[r];
     }
     Field3d y(unknowns());
-    const int* __restrict__ lidx =
-        field.is_local() ? local_storage_of_owned_unknown_.data() : storage_index.data() + local_begin_;
-    const double* __restrict__ fp = field.data().data();
-    double* __restrict__ dst = y.data().data() + local_begin_;
-#pragma omp parallel for schedule(static) if (local_n_ >= 16384)
-    for (int lr = 0; lr < local_n_; ++lr) {
-        dst[lr] = fp[lidx[lr]];
-    }
-    if (ranks > 1) {
-        SmartPtr<int> counts(ranks);
-        for (int r = 0; r < ranks; ++r) {
-            counts[r] = cuts[r + 1] - cuts[r];
-        }
-        Mpi::allgatherv_inplace(y.data().data(), counts.get(), cuts.data());
-    }
+    Mpi::allgatherv(owned.data().data(), local_n_, y.data().data(), counts.get(), cuts.data());
     return y;
 }
 
@@ -735,20 +730,6 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
 
     ++predictor_version_;
     return predictor_;
-}
-
-Field3d EcsimFieldSystem::restrict(const Field3d& field) const {
-    RECORD_TIMER;
-    if (field.is_local()) {
-        return restrict_all(field);
-    }
-    Field3d result(unknowns());
-    const int count = unknowns();
-#pragma omp parallel for schedule(static)
-    for (int row = 0; row < count; ++row) {
-        result[row] = field[storage_index[row]];
-    }
-    return result;
 }
 
 Field3d EcsimFieldSystem::restrict_local(const Field3d& field) const {

@@ -9,7 +9,7 @@
 #include "runtime/logger.h"
 #include "runtime/profiler.h"
 #include "simulation/simulation.h"
-#include "test_case.h"
+#include "test_support.h"
 
 namespace {
 #ifdef USE_TIMERS
@@ -113,6 +113,24 @@ class TimedSteps : public Simulation {
    private:
     int first_profiled_step;
 };
+
+#ifdef USE_TIMERS
+void bulk_reservation_preserves_trace() {
+    TimedSteps simulation(0);
+    simulation.domain.init(Vector3I(16, 16, 16), Vector3R(1, 1, 1));
+    simulation.system_config["k_particles_reservation"] = 1;
+    simulation.system_config["StartFromTime"] = 0;
+    timer::clearFullProfile();
+    timer::profiling_enabled = true;
+    simulation.init_particles({{"particles", nlohmann::json::array({check::species("electrons")})}});
+    const int64_t count = timer::currEvents[0].val;
+    check::require(count < simulation.domain.total_size(), "bulk reserve must not record a timer per cell");
+    {
+        timer::FlatTimer step("first step");
+    }
+    check::equal(timer::currEvents[0].val, count + 1, "step timers resume after bulk reserve");
+}
+#endif
 
 void inclusive_window_and_step_output(bool include_zero) {
     // A bounded synthetic loop checks orchestration without a particle calculation.
@@ -269,8 +287,10 @@ int main(int argc, char** argv) {
             return;
         }
 #ifdef USE_TIMERS
-        if (!include_zero)
+        if (!include_zero) {
+            check::scenario("bulk reservation preserves trace", bulk_reservation_preserves_trace);
             check::scenario("disabled timers and nested timer lifetime", disabled_and_nested_timers);
+        }
 #endif
         // Each window runs in its own process because envOptions caches the environment.
         check::scenario(include_zero ? "step-zero window preserves initialization events"

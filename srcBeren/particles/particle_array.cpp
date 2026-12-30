@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <source_location>
+#include <stdexcept>
 #include <vector>
 
 #include "config/particle_config.h"
@@ -118,22 +120,24 @@ void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
     if (nprocs == 1) {
         return;
     }
-    int local_send = 0;
+    int64_t local_send = 0;
     for (const std::vector<Particle>& buffer : send_buffers) {
-        local_send += static_cast<int>(buffer.size());
+        local_send += std::ssize(buffer);
     }
-    int any_send = local_send;
+    int64_t any_send = local_send;
     Mpi::allreduce(any_send, Mpi::Op::Max);
     if (any_send == 0) {
         return;
     }
+    if (any_send > std::numeric_limits<int>::max()) {
+        throw std::overflow_error("Particle send buffer exceeds MPI_Alltoallv index range");
+    }
     SmartPtr<int> send_counts(nprocs);
     SmartPtr<int> recv_counts(nprocs);
-    std::fill_n(recv_counts.get(), nprocs, 0);
     for (int r = 0; r < nprocs; ++r) {
         send_counts[r] = static_cast<int>(send_buffers[r].size());
     }
-    Mpi::alltoall(send_counts.get(), 1, recv_counts.get());
+    Mpi::alltoall(send_counts.get(), recv_counts.get());
 
     SmartPtr<int> send_displs(nprocs + 1);
     SmartPtr<int> recv_displs(nprocs + 1);
@@ -141,6 +145,9 @@ void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
     recv_displs[0] = 0;
     for (int r = 0; r < nprocs; ++r) {
         send_displs[r + 1] = send_displs[r] + send_counts[r];
+        if (recv_counts[r] > std::numeric_limits<int>::max() - recv_displs[r]) {
+            throw std::overflow_error("Particle receive buffer exceeds MPI_Alltoallv index range");
+        }
         recv_displs[r + 1] = recv_displs[r] + recv_counts[r];
     }
     const int64_t send_total = send_displs[nprocs];
@@ -368,40 +375,35 @@ void ParticlesArray::reduce_step_state() {
     // step state on every rank.
     static const Face faces[] = {Face::XMIN, Face::XMAX, Face::YMIN,    Face::YMAX,
                                  Face::ZMIN, Face::ZMAX, Face::CYLINDER};
-    // Pack all scalars into two compact reductions instead of 37 separate Allreduce calls!
     constexpr int num_faces = static_cast<int>(std::size(faces));
-    double doubles[1 + 2 * num_faces]{};
-    int ints[1 + 3 * num_faces]{};
-    doubles[0] = step_state.injection_energy;
-    ints[0] = step_state.injection_count;
+    double energies[1 + 2 * num_faces]{};
+    int64_t counts[1 + 3 * num_faces]{};
+    energies[0] = step_state.injection_energy;
+    counts[0] = step_state.injection_count;
     for (int f = 0; f < num_faces; ++f) {
         auto it = step_state.boundary.find(faces[f]);
         if (it != step_state.boundary.end()) {
-            doubles[1 + 2 * f] = it->second.lost_energy;
-            doubles[1 + 2 * f + 1] = it->second.emitted_energy;
-            ints[1 + 3 * f] = it->second.lost_count;
-            ints[1 + 3 * f + 1] = it->second.reflected_count;
-            ints[1 + 3 * f + 2] = it->second.emitted_count;
+            energies[1 + 2 * f] = it->second.lost_energy;
+            energies[1 + 2 * f + 1] = it->second.emitted_energy;
+            counts[1 + 3 * f] = it->second.lost_count;
+            counts[1 + 3 * f + 1] = it->second.reflected_count;
+            counts[1 + 3 * f + 2] = it->second.emitted_count;
         }
     }
-    Mpi::allreduce(doubles, 1 + 2 * num_faces, Mpi::Op::Sum);
-    Mpi::allreduce(ints, 1 + 3 * num_faces, Mpi::Op::Sum);
-    step_state.injection_energy = doubles[0];
-    step_state.injection_count = ints[0];
+    Mpi::allreduce(energies, 1 + 2 * num_faces, Mpi::Op::Sum);
+    Mpi::allreduce(counts, 1 + 3 * num_faces, Mpi::Op::Sum);
+    step_state.injection_energy = energies[0];
+    step_state.injection_count = counts[0];
     for (int f = 0; f < num_faces; ++f) {
-        const double lost_e = doubles[1 + 2 * f];
-        const double emit_e = doubles[1 + 2 * f + 1];
-        const int lost_c = ints[1 + 3 * f];
-        const int refl_c = ints[1 + 3 * f + 1];
-        const int emit_c = ints[1 + 3 * f + 2];
-        if (step_state.boundary.contains(faces[f]) || lost_e != 0.0 || emit_e != 0.0 || lost_c != 0 || refl_c != 0 ||
-            emit_c != 0) {
-            BoundaryStepEvents& ev = step_state.boundary[faces[f]];
-            ev.lost_energy = lost_e;
-            ev.emitted_energy = emit_e;
-            ev.lost_count = lost_c;
-            ev.reflected_count = refl_c;
-            ev.emitted_count = emit_c;
+        const int e = 1 + 2 * f;
+        const int n = 1 + 3 * f;
+        if (counts[n] || counts[n + 1] || counts[n + 2] || energies[e] || energies[e + 1]) {
+            BoundaryStepEvents& events = step_state.boundary[faces[f]];
+            events.lost_energy = energies[e];
+            events.emitted_energy = energies[e + 1];
+            events.lost_count = counts[n];
+            events.reflected_count = counts[n + 1];
+            events.emitted_count = counts[n + 2];
         }
     }
 }

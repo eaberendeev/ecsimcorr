@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <iterator>
 #include <limits>
-#include <vector>
 
 #include "particle_array.h"
 #include "runtime/mpi_comm.h"
@@ -111,7 +110,8 @@ double ParticlesArray::get_kinetic_energy(int dim1, int dim2) const {
 
 EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
     RECORD_TIMER;
-    const int num_bins = 1000;
+    EnergySpectrum result;
+    constexpr int num_bins = result.spectrum.size();
     double min_energy = std::numeric_limits<double>::max();
     double max_energy = std::numeric_limits<double>::lowest();
     const double factor = 0.5 * mpw() * mass();
@@ -142,10 +142,11 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
     }
     double bin_width = (max_energy - min_energy) / num_bins;
 
-    std::vector<int> counts(num_bins, 0);
+    result.minEnergy = min_energy;
+    result.maxEnergy = max_energy;
 #pragma omp parallel
     {
-        std::vector<int> local_counts(num_bins, 0);
+        std::array<int64_t, num_bins> local_counts{};
 #pragma omp for schedule(dynamic, 64)
         for (int k = 0; k < cells_.local_size(); ++k) {
             const ParticleBin& cell = cells_.data()[k];
@@ -163,10 +164,10 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
 #pragma omp critical
         {
             for (int i = 0; i < num_bins; ++i) {
-                counts[i] += local_counts[i];
+                result.spectrum[i] += local_counts[i];
             }
         }
     }
-    Mpi::allreduce(counts.data(), num_bins, Mpi::Op::Sum);
-    return EnergySpectrum(counts, min_energy, max_energy);
+    Mpi::allreduce(result.spectrum.data(), num_bins, Mpi::Op::Sum);
+    return result;
 }

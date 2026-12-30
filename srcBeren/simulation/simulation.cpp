@@ -4,6 +4,7 @@
 
 #include "simulation.h"
 
+#include <array>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -42,9 +43,39 @@ Simulation::Simulation() = default;
 
 Simulation::~Simulation() = default;
 
+namespace {
+// Compare only options that change the sequence of MPI operations. Each rank
+// keeps its own launch settings, including any local environment overrides.
+void check_collective_options(const nlohmann::json& config) {
+    if (Mpi::num_procs() == 1) {
+        return;
+    }
+    const bool ecsim = config.at("Scheme") == "ecsim" || config.at("Scheme") == "ecsim_corr";
+    const bool mixed = ecsim && envOptions::useMixedPrecisionEnv().value_or(config.value("MixedPrecision", true));
+    const bool stats = config.contains("Collisions") && envOptions::getenvParsed<bool>("COLLISION_STATS", false);
+    std::array minimum{int(mixed),
+                       int(stats),
+#ifdef USE_TIMERS
+                       envOptions::timerStartStep(),
+                       envOptions::timerEndStep(),
+                       envOptions::timeredSimSteps(),
+                       envOptions::timerPeriodSteps(),
+                       envOptions::timerPeriodLength()
+#endif
+    };
+    std::array maximum = minimum;
+    Mpi::allreduce(minimum.data(), minimum.size(), Mpi::Op::Min);
+    Mpi::allreduce(maximum.data(), maximum.size(), Mpi::Op::Max);
+    if (minimum != maximum) {
+        throw std::runtime_error("MPI ranks disagree on solver precision, COLLISION_STATS or profiling schedule");
+    }
+}
+}   // namespace
+
 void Simulation::init() {
     timer::profiling_enabled = true;
     RECORD_TIMER;
+    check_collective_options(system_config);
     dt_ = get_checked<double>(system_config, "Dt");
     domain = domain_from_config(system_config);
     bc_handler = boundary_conditions_from_config(system_config, domain);
@@ -221,16 +252,20 @@ void Simulation::init_particles(const nlohmann::json& j) {
         }
     }
 
+    const double reservation = get_checked<double>(system_config, "k_particles_reservation");
+    const bool restart = get_checked<double>(system_config, "StartFromTime") > 0;
     for (ParticlesArray* sp_ptr : ordered_species) {
         ParticlesArray& sp = *sp_ptr;
-        if (get_checked<double>(system_config, "k_particles_reservation") > 0.) {
+        // One allocation event per bin can exhaust the thread's trace before step one.
+        const timer::ProfilingPause pause;
+        if (reservation > 0) {
+            const int count = static_cast<int>(reservation * sp.particles_per_cell());
             CellArray<ParticleBin>& cells = sp.cells();
             for (int64_t k = 0; k < cells.local_size(); ++k) {
-                cells.data()[k].reserve(static_cast<int>(get_checked<double>(system_config, "k_particles_reservation") *
-                                                         sp.particles_per_cell()));
+                cells.data()[k].reserve(count);
             }
         }
-        if (get_checked<double>(system_config, "StartFromTime") > 0) {
+        if (restart) {
             read_particles_from_recovery(sp);
             Mpi::cout_master << "  Loaded " << sp.name() << " from recovery\n";
         } else {
