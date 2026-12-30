@@ -13,6 +13,7 @@
 #include "diagnostics/IDiagnosticOutput.h"
 #include "field_system.h"
 #include "fields/Damping.h"
+#include "fields/predictor_solver.h"
 #include "grid/domain.h"
 #include "simulation/ecsim/response/response.h"
 #include "simulation/simulation.h"
@@ -63,6 +64,7 @@ class SimulationEcsimBase : public Simulation {
     double dampingEnergy_ = 0;
 
    protected:
+    PredictorSolver predictor_solver_;
     bool charge_continuity_requested(int timestep);
     virtual void prepare_diagnostic_currents() = 0;
     EnergyFields energy_fields() const;

@@ -28,6 +28,7 @@
 
 void SimulationEcsimCorr::init_fields() {
     SimulationEcsimBase::init_fields();
+    corrector_solver_.prepare(field_system.IM);
     corrector_passes_ = system_config.value("CorrectorPasses", 0);
     if (corrector_passes_ < 0) {
         throw std::invalid_argument("CorrectorPasses must not be negative");
@@ -108,7 +109,7 @@ Field3d SimulationEcsimCorr::quadratic_point_residual() {
 // of that current: (I-M+L) dE = (I-M) ((E^n+E^{n+1})/2 - E'). E^{n+1} itself is
 // not needed: (I-M) E^{n+1} = b on the field unknowns, so the right-hand side is
 // (I-M) (E^n/2 - E') + b/2.
-void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
+void SimulationEcsimCorr::refine_predicted_field() {
     RECORD_TIMER;
     const Field3d endpoint = field_system.restrict_rhs(endpoint_rhs(fieldE, fieldB, fieldJe, dt_));
     const Field3d rhs = field_system.IM * field_system.restrict(0.5 * fieldE - fieldEp) + 0.5 * endpoint;
@@ -117,7 +118,7 @@ void SimulationEcsimCorr::refine_predicted_field(const Operator& A) {
     }
     Field3d solution(field_system.unknowns());
     solution.setZero();
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
+    const double err = predictor_solver_.solve(rhs, solution);
     LOG_STEP("  corrector pass: |(I-M)(E_mid-E')|=" << rhs.norm() << " solver error=" << err << "\n");
     Field3d correction(domain.size(), 3);
     field_system.prolong(solution, correction);
@@ -189,7 +190,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
 
     {
         // --- solve A*E'_{n+1/2}=f(E_n, B_n, J(x_{n+1/2})); A lives through the passes.
-        const Operator& A = predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp);
+        predict_electric_field(fieldEp, fieldE, fieldE_external, fieldB, fieldJp);
         bc_handler.apply_to_fields(fieldEp, FieldType::ELECTRIC, domain);
         // The predictor current Jp and the response L use the linear shape, while the
         // particles feel the compatible quadratic-across force. The mismatch acts as a
@@ -200,7 +201,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
             const Field3d residual = quadratic_point_residual();
             Field3d update(field_system.unknowns());
             update.setZero();
-            const double error = solve_linear_system<BicgstabSolver<Field3d>>(A, residual, update, update);
+            const double error = predictor_solver_.solve(residual, update);
             Field3d correction(domain.size(), 3);
             field_system.prolong(update, correction);
             fieldEp += correction;
@@ -210,7 +211,7 @@ void SimulationEcsimCorr::make_step(const int timestep) {
         }
         for (int pass = 0; pass < corrector_passes_; ++pass) {
             deposit_trial_current();
-            refine_predicted_field(A);
+            refine_predicted_field();
         }
     }
 

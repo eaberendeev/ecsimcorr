@@ -7,6 +7,7 @@
 #include <iterator>
 
 #include "coupling/stencil.h"
+#include "fields/response_couplings.h"
 #include "grid/cell_tiles.h"
 #include "particles/particle_array.h"
 #include "response_kernels.h"
@@ -15,54 +16,7 @@
 
 namespace ecsim_response {
 namespace {
-// Node offsets from a row of component c1 to the columns of component c2 that one
-// Linear particle couples: [-1,1] per axis, [-1,2] along c1 and [-2,1] along c2
-// when the components differ.
-void coupling_box(int c1, int c2, Vector3I& lo, Vector3I& hi) {
-    for (int a = 0; a < 3; ++a) {
-        lo[a] = (a == c2 && a != c1) ? -2 : -1;
-        hi[a] = (a == c1 && a != c2) ? 2 : 1;
-    }
-}
-
-constexpr int box_extent = 5;   // offsets -2..2 per axis
-
-int box_index(int c2, const Vector3I& offset) {
-    return ((c2 * box_extent + offset.x() + 2) * box_extent + offset.y() + 2) * box_extent + offset.z() + 2;
-}
-
-constexpr int box_entries = 3 * box_extent * box_extent * box_extent;
-
-// Couplings of a row of component c1 as (dx, dy, dz, c2), in the order of a regular
-// row: unknowns follow storage order, which sorts nodes by x, y, z and then the
-// component.
-std::vector<std::array<int, 4>> ordered_couplings(int c1) {
-    std::vector<std::array<int, 4>> keys;
-    for (int c2 = 0; c2 < 3; ++c2) {
-        Vector3I lo, hi;
-        coupling_box(c1, c2, lo, hi);
-        for (int dx = lo.x(); dx <= hi.x(); ++dx) {
-            for (int dy = lo.y(); dy <= hi.y(); ++dy) {
-                for (int dz = lo.z(); dz <= hi.z(); ++dz) {
-                    keys.push_back({dx, dy, dz, c2});
-                }
-            }
-        }
-    }
-    std::sort(keys.begin(), keys.end());
-    return keys;
-}
-
-// Positions of the couplings of a regular row of component c1, indexed by box_index().
-std::array<int, box_entries> canonical_positions(int c1) {
-    const std::vector<std::array<int, 4>> keys = ordered_couplings(c1);
-    std::array<int, box_entries> positions;
-    positions.fill(-1);
-    for (int p = 0; p < std::ssize(keys); ++p) {
-        positions[box_index(keys[p][3], Vector3I(keys[p][0], keys[p][1], keys[p][2]))] = p;
-    }
-    return positions;
-}
+constexpr int box_entries = response_couplings::detail::box_entries;
 
 template <typename RowIdx, typename ColIdx>
 void fill_block_positions(const std::array<int, box_entries>& canonical, std::array<int, layout_entries>& position) {
@@ -82,7 +36,7 @@ void fill_block_positions(const std::array<int, box_entries>& canonical, std::ar
                             const int r = RowIdx::calculate(x1, y1, z1);
                             const int c = ColIdx::calculate(x2, y2, z2);
                             position[((RowIdx::dir * block_nodes + r) * 3 + ColIdx::dir) * block_nodes + c] =
-                                inside ? canonical[box_index(ColIdx::dir, offset)] : -1;
+                                inside ? canonical[response_couplings::detail::box_index(ColIdx::dir, offset)] : -1;
                         }
                     }
                 }
@@ -102,8 +56,7 @@ void fill_row_positions(const std::array<int, box_entries>& canonical, std::arra
 ResponseLayout response_layout(const Operator& response, const Domain& domain, const std::vector<int>& unknown_index,
                                const std::vector<int>& storage_index) {
     RECORD_TIMER;
-    const std::array<std::array<int, box_entries>, 3> canonical{canonical_positions(0), canonical_positions(1),
-                                                                canonical_positions(2)};
+    const response_couplings::PositionTable& canonical = response_couplings::positions();
     ResponseLayout layout;
     fill_row_positions<XIndexer>(canonical[0], layout.position);
     fill_row_positions<YIndexer>(canonical[1], layout.position);
@@ -111,13 +64,6 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 
     const Grid& grid = domain.grid;
     const int n = response.rows();
-    int full_row = 0;
-    for (int c2 = 0; c2 < 3; ++c2) {
-        Vector3I lo, hi;
-        coupling_box(0, c2, lo, hi);
-        full_row += (hi.x() - lo.x() + 1) * (hi.y() - lo.y() + 1) * (hi.z() - lo.z() + 1);
-    }
-
     // A row is irregular when its columns differ from the 123 of an interior node
     // in storage order:
     // - the node is within two nodes of a wall or of the end of the field domain:
@@ -131,7 +77,7 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
 #pragma omp parallel for schedule(dynamic, 1024)
     for (int row = 0; row < n; ++row) {
         const int begin = response.outerIndexPtr()[row];
-        if (response.outerIndexPtr()[row + 1] - begin != full_row) {
+        if (response.outerIndexPtr()[row + 1] - begin != response_couplings::coupling_width) {
             continue;
         }
 
@@ -140,7 +86,7 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
         bool regular = true;
         for (int c2 = 0; c2 < 3 && regular; ++c2) {
             Vector3I lo, hi;
-            coupling_box(c1, c2, lo, hi);
+            response_couplings::detail::coupling_box(c1, c2, lo, hi);
             for (int dx = lo.x(); dx <= hi.x() && regular; ++dx) {
                 for (int dy = lo.y(); dy <= hi.y() && regular; ++dy) {
                     for (int dz = lo.z(); dz <= hi.z() && regular; ++dz) {
@@ -151,7 +97,7 @@ ResponseLayout response_layout(const Operator& response, const Domain& domain, c
                         }
                         const int column =
                             stored ? unknown_index[domain.vind(neighbor.x(), neighbor.y(), neighbor.z(), c2)] : -1;
-                        const int p = canonical[c1][box_index(c2, Vector3I(dx, dy, dz))];
+                        const int p = canonical[c1][response_couplings::detail::box_index(c2, Vector3I(dx, dy, dz))];
                         regular = column >= 0 && response.innerIndexPtr()[begin + p] == column;
                     }
                 }
@@ -169,15 +115,14 @@ namespace {
 // sorted, is merged in.
 void pattern_row(int row, const Domain& domain, const std::array<bool, 3>& periodic,
                  const std::vector<int>& unknown_index, const std::vector<int>& storage_index,
-                 const std::vector<int8_t>& active_rows, const Operator* united_with,
-                 const std::array<std::vector<std::array<int, 4>>, 3>& couplings, std::vector<int>& columns,
+                 const std::vector<int8_t>& active_rows, const Operator* united_with, std::vector<int>& columns,
                  std::vector<int>& merged) {
     const Grid& grid = domain.grid;
     columns.clear();
     if (active_rows.empty() || active_rows[row]) {
         const std::array<int, 4> node = grid.pos_vind_range(storage_index[row]);
         bool sorted = true;
-        for (const std::array<int, 4>& coupling : couplings[node[3]]) {
+        for (const std::array<int, 4>& coupling : response_couplings::couplings(node[3])) {
             Vector3I neighbor(node[0] + coupling[0], node[1] + coupling[1], node[2] + coupling[2]);
             bool stored = true;
             for (int a = 0; a < 3; ++a) {
@@ -214,8 +159,6 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
     constexpr int chunk_rows = 1024;
     const int n = std::ssize(storage_index);
     assert((active_rows.empty() || std::ssize(active_rows) == n) && "one flag per unknown");
-    const std::array<std::vector<std::array<int, 4>>, 3> couplings{ordered_couplings(0), ordered_couplings(1),
-                                                                   ordered_couplings(2)};
 
     Operator pattern(n, n);
     const VectorView<int> starts(pattern.outerIndexPtr(), n + 1);
@@ -228,8 +171,8 @@ Operator response_pattern(const Domain& domain, const std::array<bool, 3>& perio
 #pragma omp for schedule(dynamic, 1)
         for (int chunk = 0; chunk < chunks; ++chunk) {
             for (int row = chunk * chunk_rows; row < std::min(n, (chunk + 1) * chunk_rows); ++row) {
-                pattern_row(row, domain, periodic, unknown_index, storage_index, active_rows, united_with, couplings,
-                            columns, merged);
+                pattern_row(row, domain, periodic, unknown_index, storage_index, active_rows, united_with, columns,
+                            merged);
                 starts[row + 1] = std::ssize(columns);
                 chunk_columns[chunk].insert(chunk_columns[chunk].end(), columns.begin(), columns.end());
             }

@@ -210,6 +210,7 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
 
 void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     RECORD_TIMER;
+    ++response_generation_;
     L = ecsim_response::response_pattern(domain_, periodic_, unknown_index, storage_index, active_rows, &IM);
     response_layout = ecsim_response::response_layout(L, domain_, unknown_index, storage_index);
 
