@@ -7,8 +7,11 @@
 #ifndef SIMULATION_ECSIM_CORR_H
 #define SIMULATION_ECSIM_CORR_H
 
+#include <cstdint>
 #include <map>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "grid/domain.h"
 #include "particles/particle_array.h"
@@ -20,6 +23,7 @@
 class SimulationEcsimCorr : public SimulationEcsimBase {
    public:
     using SimulationEcsimBase::SimulationEcsimBase;
+    void init() override;
     void init_fields() override;
     void prepare_step(int timestep) override;
     // Current averaged over both half-paths; reset before each Corr step.
@@ -58,12 +62,33 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     // field moved towards (E^n+E^{n+1})/2. Zero keeps the single-pass scheme.
     int corrector_passes_ = 0;
     bool quadratic_point_predictor_ = false;
+    bool split_local_correction_ = false;
+    int local_correction_block_size_ = 4;
+    int current_timestep_ = 0;
+
+    struct AbsorbedPath {
+        Particle particle;
+        Face face;
+    };
+
+    struct LocalCorrectionStats {
+        double target = 0.0;
+        double path_local = 0.0;
+        double block_local = 0.0;
+        double remainder = 0.0;
+        int64_t pooled = 0;
+    };
+
+    std::unordered_map<std::string, std::vector<AbsorbedPath>> absorbed_first_half_;
+    LocalCorrectionStats local_statistics_;
 
     void drift_half_step_and_assemble_response();
     void deposit_trial_current();
     Field3d quadratic_point_residual();
     void refine_predicted_field(const Operator& A);
     SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
+    void correct_energy_split_local(ParticlesArray& sort, double dt, double predictor_power, const Field3d& corrected,
+                                    const Field3d& predictor, const Field3d& work_field, const Field3d& field_diff);
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
     void add_wall_birth_field();
 

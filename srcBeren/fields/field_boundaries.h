@@ -72,7 +72,10 @@ class FieldBoundaryCondition {
     FieldBoundaryCondition(Face face) : face_(face) {
     }
 
-    // Применение к полям (например, задать значение на границе)
+    // Применение к полям (например, задать значение на границе).
+    // Для FieldType::CURRENT оператор на полном массиве хранения должен быть
+    // самосопряжённым (симметричные маски и периодическое суммирование-копирование),
+    // чтобы prepare_current_work_field оставался точным сопряжённым оператором C^T R^T R.
     virtual void apply_to_fields(Field3d& /*fields*/, FieldType /*field*/, const Domain& /*domain*/) {
         // по умолчанию ничего
     }
