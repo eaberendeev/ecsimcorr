@@ -37,6 +37,10 @@ set(UNIT_TARGETS
     simulation_restart
 )
 
+if(BEREN_MPI_ENABLED)
+    list(APPEND UNIT_TARGETS mpi_halo)
+endif()
+
 # Numerical unit tests share one complete runtime link set. The two geometry
 # clients deliberately prove that their API is usable without numerical objects.
 foreach(test_name IN LISTS UNIT_TARGETS)
@@ -58,6 +62,7 @@ foreach(test_name IN LISTS UNIT_TARGETS)
             beren_io
             beren_runtime
             configuration
+            beren_test_mpi
         )
     endif()
     install(TARGETS ${test_name} DESTINATION ${BIN_PATH})

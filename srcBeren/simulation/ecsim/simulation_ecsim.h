@@ -13,7 +13,9 @@ class SimulationEcsim : public SimulationEcsimBase {
     void make_step(int timestep) override;
     void diagnostic_values(Diagnostics& diagnostic) const override;
     void drift_particles_and_assemble_response();
+    void solve_predicted_electric_field();
     void advance_particle_velocities();
+    void advance_electric_field_midpoint();
 
    protected:
     void prepare_diagnostic_currents() override;

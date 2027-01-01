@@ -1,50 +1,59 @@
-
 #pragma once
 
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
+#include <algorithm>
+#include <array>
 #include <cassert>
-#include <memory>
-#include <sstream>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <vector>
 
 #include "include/types.h"
 #include "memory.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "util.h"
 
 namespace thread_partitioned_mat_impl {
-/* Used to find best partitions of thread-partitioned matrix
- */
-template <typename T>
-inline int findBestPos(const Eigen::SparseMatrix<T, MAJOR>& A, int blockId, int numBlocks) {
+
+template <typename Vector>
+inline auto* raw_data(Vector& v) {
+    if constexpr (requires { v.data().data(); }) {
+        return v.data().data();
+    } else {
+        return v.data();
+    }
+}
+
+/* Used to find best partitions of thread-partitioned matrix */
+inline int findBestPos(int rows, const int* outer, int blockId, int numBlocks) {
     RECORD_TIMER;
     if (blockId == 0) {
         return 0;
     }
-    // this check is crucial, since provides correct index of the last block, for case when last rows of matrix
-    // A are empty
+    // Provides the exact end index even when trailing rows of A are empty.
     if (blockId == numBlocks) {
-        return A.rows();
+        return rows;
     }
 
-    const int nnz = A.nonZeros();
-    const int bestValue = static_cast<int64_t>(nnz) * blockId / numBlocks;
-
-    const int* outer = A.outerIndexPtr();
+    const int nnz = outer[rows];
+    const int bestValue = static_cast<int>(static_cast<int64_t>(nnz) * blockId / numBlocks);
 
     int step = 8 * 1024;
-    int position = static_cast<int64_t>(A.rows()) * blockId / numBlocks;
+    int position = static_cast<int>(static_cast<int64_t>(rows) * blockId / numBlocks);
     bool prevComp1 = outer[position] < bestValue;
 
     while (step > 0) {
         const bool comp1 = outer[position] <= bestValue;
-        const bool comp2 = position == A.rows() || bestValue <= outer[position + 1];
+        const bool comp2 = position == rows || bestValue <= outer[position + 1];
         if (comp1 && comp2) {
             return position;
         } else if (!comp1 && !prevComp1) {
-            position = std::max<int64_t>(0, position - step);
+            position = std::max<int>(0, position - step);
         } else if (comp1 && prevComp1) {
-            position = std::min<int64_t>(A.rows(), position + step);
+            position = std::min<int>(rows, position + step);
         } else {
             step /= 2;
         }
@@ -52,6 +61,11 @@ inline int findBestPos(const Eigen::SparseMatrix<T, MAJOR>& A, int blockId, int 
     }
 
     return std::numeric_limits<int>::min();
+}
+
+template <typename T>
+inline int findBestPos(const Eigen::SparseMatrix<T, MAJOR>& A, int blockId, int numBlocks) {
+    return findBestPos(A.rows(), A.outerIndexPtr(), blockId, numBlocks);
 }
 
 inline int mergeSorted(const std::vector<std::array<int, 256>>& inArrays, std::vector<int> sizes,
@@ -86,8 +100,7 @@ inline int mergeSorted(const std::vector<std::array<int, 256>>& inArrays, std::v
     return pos;
 }
 
-/* Used for greedy matrix representation
- */
+/* Used for greedy matrix representation */
 inline int SetOffsets(const Eigen::SparseMatrix<double, MAJOR>& A, std::array<int, 256>& colOffsets) {
     constexpr int64_t sizeofElem = sizeof(A.innerIndexPtr()[0]);
     (void) sizeofElem;
@@ -131,9 +144,8 @@ inline int SetOffsets(const Eigen::SparseMatrix<double, MAJOR>& A, std::array<in
 
 }   // namespace thread_partitioned_mat_impl
 
-/* Utilizes numa-aware storage for sparse matrices: we suppose, what newly allocated memory when in touched goes into
- * physical memory, local to writing thread. So, we re-store original sparse matrix in such way, that in smpv each
- * thread will access only data, which is located at his num node
+/* NUMA-aware storage for sparse matrices: each thread touches its own
+ * row-block so physical pages are allocated local to that thread.
  */
 template <typename T>
 struct ThreadPartitionedSparseMatrix {
@@ -141,41 +153,56 @@ struct ThreadPartitionedSparseMatrix {
     struct SparseSubMatrix;
 
    public:
-    ThreadPartitionedSparseMatrix() {
-    }
+    ThreadPartitionedSparseMatrix() = default;
 
-    ThreadPartitionedSparseMatrix(const ThreadPartitionedSparseMatrix& other) = delete;
+    ThreadPartitionedSparseMatrix(const ThreadPartitionedSparseMatrix&) = delete;
 
-    ThreadPartitionedSparseMatrix(ThreadPartitionedSparseMatrix&& other) {
-        nthr = other.nthr;
-        nnz = other.nnz;
+    ThreadPartitionedSparseMatrix(ThreadPartitionedSparseMatrix&& other) noexcept
+        : nthr(other.nthr),
+          nnz(other.nnz),
+          counts(std::move(other.counts)),
+          displs(std::move(other.displs)),
+          matrices(std::move(other.matrices)) {
         other.nthr = -1;
         other.nnz = -1;
-        matrices = std::move(other.matrices);
     }
 
     template <typename other_t>
-    ThreadPartitionedSparseMatrix(const Eigen::SparseMatrix<other_t, MAJOR>& A)
+    explicit ThreadPartitionedSparseMatrix(const Eigen::SparseMatrix<other_t, MAJOR>& A)
         : nthr(omp_get_max_threads()), nnz(A.nonZeros()), matrices(nthr) {
         constexpr int64_t sizeofElem =
             (std::max(sizeof(T), sizeof(other_t)) + std::max(sizeof(int), sizeof(A.innerIndexPtr()[0])));
         (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nonZeros() * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-            matrices[omp_get_thread_num()].init(A);
+        const int nprocs = Mpi::num_procs();
+        const int rank = Mpi::proc_rank();
+        counts.resize(nprocs);
+        displs.resize(nprocs);
+        for (int r = 0; r < nprocs; ++r) {
+            const int begin = thread_partitioned_mat_impl::findBestPos(A, nthr * r, nthr * nprocs);
+            const int end = thread_partitioned_mat_impl::findBestPos(A, nthr * (r + 1), nthr * nprocs);
+            displs[r] = begin;
+            counts[r] = end - begin;
+        }
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
+            matrices[tid].init(A, tid, nthr, rank, nprocs);
         }
     }
 
-    ThreadPartitionedSparseMatrix& operator=(const ThreadPartitionedSparseMatrix& other) = delete;
+    ThreadPartitionedSparseMatrix& operator=(const ThreadPartitionedSparseMatrix&) = delete;
 
-    ThreadPartitionedSparseMatrix& operator=(ThreadPartitionedSparseMatrix&& other) {
+    ThreadPartitionedSparseMatrix& operator=(ThreadPartitionedSparseMatrix&& other) noexcept {
+        if (this == &other) {
+            return *this;
+        }
         nthr = other.nthr;
         nnz = other.nnz;
+        counts = std::move(other.counts);
+        displs = std::move(other.displs);
+        matrices = std::move(other.matrices);
         other.nthr = -1;
         other.nnz = -1;
-        matrices = std::move(other.matrices);
         return *this;
     }
 
@@ -183,12 +210,10 @@ struct ThreadPartitionedSparseMatrix {
     friend void spmv(const ThreadPartitionedSparseMatrix& A, const VectorType& v, VectorType& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.matrices[0].innerIndexes[0]));
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
 
-            const typename ThreadPartitionedSparseMatrix<T>::SparseSubMatrix& localMat =
-                A.matrices[omp_get_thread_num()];
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
+            const typename ThreadPartitionedSparseMatrix<T>::SparseSubMatrix& localMat = A.matrices[tid];
 
             timer::FlatTimer timerOMP(
                 "OMP section",
@@ -208,29 +233,29 @@ struct ThreadPartitionedSparseMatrix {
                 res[i] = static_cast<T>(sum);
             }
         }
+        Mpi::allgatherv_inplace(thread_partitioned_mat_impl::raw_data(res), A.counts.data(), A.displs.data());
     }
 
-    int nthr;
-    int nnz;   // for timings only
+    int nthr = 0;
+    int nnz = 0;   // for timings only
+    std::vector<int> counts;
+    std::vector<int> displs;
     std::vector<SparseSubMatrix> matrices;
 
    private:
     struct SparseSubMatrix {
         template <typename other_t>
-        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A) {
+        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A, int tid, int numThreads, int rank, int nprocs) {
             RECORD_TIMER;
-            const int numThreads = omp_get_num_threads();
-            const int tid = omp_get_thread_num();
 
-            threadOwner = tid;
             rowsGlobal = A.rows();
 
             const other_t* val = A.valuePtr();
             const int* inner = A.innerIndexPtr();
             const int* outer = A.outerIndexPtr();
 
-            rowStart = thread_partitioned_mat_impl::findBestPos(A, tid, numThreads);
-            rowEnd = thread_partitioned_mat_impl::findBestPos(A, tid + 1, numThreads);
+            rowStart = thread_partitioned_mat_impl::findBestPos(A, numThreads * rank + tid, numThreads * nprocs);
+            rowEnd = thread_partitioned_mat_impl::findBestPos(A, numThreads * rank + tid + 1, numThreads * nprocs);
 
 #pragma omp critical
             {
@@ -256,10 +281,9 @@ struct ThreadPartitionedSparseMatrix {
             }
         }
 
-        int rowsGlobal;
-        int rowStart;
-        int rowEnd;
-        int threadOwner;
+        int rowsGlobal = 0;
+        int rowStart = 0;
+        int rowEnd = 0;
 
         SmartPtr<int> innerIndexes;
         SmartPtr<int> outerIndexes;
@@ -267,8 +291,7 @@ struct ThreadPartitionedSparseMatrix {
     };
 };
 
-/* The same like ThreadPartitionedSparseMatrix, but uses lower integer types for the inner indexes
- */
+/* The same as ThreadPartitionedSparseMatrix, but uses lower integer types for inner indexes. */
 template <typename T>
 struct GreedyThreadPartitionedSparseMatrix {
    private:
@@ -276,34 +299,30 @@ struct GreedyThreadPartitionedSparseMatrix {
 
    public:
     template <typename other_t>
-    GreedyThreadPartitionedSparseMatrix(const Eigen::SparseMatrix<other_t, MAJOR>& A)
+    explicit GreedyThreadPartitionedSparseMatrix(const Eigen::SparseMatrix<other_t, MAJOR>& A)
         : nthr(omp_get_max_threads()), nnz(A.nonZeros()), matrices(nthr) {
         constexpr int64_t sizeofElem =
             (std::max(sizeof(T), sizeof(other_t)) + std::max(sizeof(int), sizeof(A.innerIndexPtr()[0])));
         (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nonZeros() * sizeofElem, timer::MeasureUnit::byte);
 
-        const int offsetsCount = thread_partitioned_mat_impl::SetOffsets(A, colOffsets);
+        offsetsCount = thread_partitioned_mat_impl::SetOffsets(A, colOffsets);
 
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
             timer::commonTimer timerOmp("OMP section 2");
-            matrices[omp_get_thread_num()].init(A, colOffsets, offsetsCount);
+            matrices[tid].init(A, colOffsets, offsetsCount, tid, nthr);
         }
     }
 
     template <typename VectorType>
     friend void spmv(const GreedyThreadPartitionedSparseMatrix& A, const VectorType& v, VectorType& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.matrices[0].offsetInnerIndexes[0]));
+        (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
-
-            const typename GreedyThreadPartitionedSparseMatrix<T>::GreedySparseSubMatrix& localMat =
-                A.matrices[omp_get_thread_num()];
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
+            const typename GreedyThreadPartitionedSparseMatrix<T>::GreedySparseSubMatrix& localMat = A.matrices[tid];
 
             timer::FlatTimer timerOMP("OMP section",
                                       (localMat.outerIndexes.back() - localMat.outerIndexes.front()) * sizeofElem,
@@ -326,8 +345,8 @@ struct GreedyThreadPartitionedSparseMatrix {
         }
     }
 
-    std::array<int, 256> colOffsets;
-    int offsetsCount;
+    std::array<int, 256> colOffsets{};
+    int offsetsCount = 0;
     const int nthr;
     const int nnz;   // for timings only
     std::vector<GreedySparseSubMatrix> matrices;
@@ -335,12 +354,10 @@ struct GreedyThreadPartitionedSparseMatrix {
    private:
     struct GreedySparseSubMatrix {
         template <typename other_t>
-        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A, const std::array<int, 256>& offsets, int offsetsCount) {
+        void init(const Eigen::SparseMatrix<other_t, MAJOR>& A, const std::array<int, 256>& offsets, int numOffsets,
+                  int tid, int numThreads) {
             RECORD_TIMER;
-            const int numThreads = omp_get_num_threads();
-            const int tid = omp_get_thread_num();
 
-            threadOwner = tid;
             rowsGlobal = A.rows();
 
             const other_t* val = A.valuePtr();
@@ -360,6 +377,7 @@ struct GreedyThreadPartitionedSparseMatrix {
 
             constexpr int64_t sizeofElem =
                 (std::max(sizeof(T), sizeof(other_t)) + std::max(sizeof(int), sizeof(A.innerIndexPtr()[0])));
+            (void) sizeofElem;
             timer::commonTimer timerCopying("copy row-block", (outer[rowEnd] - outer[rowStart]) * sizeofElem,
                                             timer::MeasureUnit::byte);
             const int dataOffset = outer[rowStart];
@@ -367,18 +385,17 @@ struct GreedyThreadPartitionedSparseMatrix {
                 for (int j = outer[i]; j < outer[i + 1]; ++j) {
                     data[j - dataOffset] = static_cast<T>(val[j]);
                     const int offset = inner[j] - i;
-                    const int* pos = std::find(offsets.data(), offsets.data() + offsetsCount, offset);
-                    const int offsetIndex = (pos - offsets.data());
-                    assert(offsetIndex < offsetsCount);
-                    offsetInnerIndexes[j - dataOffset] = offsetIndex;
+                    const int* pos = std::find(offsets.data(), offsets.data() + numOffsets, offset);
+                    const int offsetIndex = static_cast<int>(pos - offsets.data());
+                    assert(offsetIndex < numOffsets);
+                    offsetInnerIndexes[j - dataOffset] = static_cast<uint8_t>(offsetIndex);
                 }
             }
         }
 
-        int rowsGlobal;
-        int rowStart;
-        int rowEnd;
-        int threadOwner;
+        int rowsGlobal = 0;
+        int rowStart = 0;
+        int rowEnd = 0;
 
         std::vector<uint8_t> offsetInnerIndexes;
         std::vector<int> outerIndexes;
@@ -404,12 +421,10 @@ struct ThreadPartitionedSparseMatrixView {
     template <typename VectorType>
     friend void spmv(const ThreadPartitionedSparseMatrixView& A, const VectorType& v, VectorType& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.innerIndexesGlob[0][0]));
+        (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
-
-            const int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
             const VectorView<int>& innerIndexes = A.innerIndexesGlob[tid];
             const VectorView<int>& outerIndexes = A.outerIndexesGlob[tid];
             const VectorView<T>& data = A.dataGlob[tid];
@@ -445,14 +460,12 @@ struct ThreadPartitionedSparseMatrixView {
 
 template <typename T1, typename T2>
 struct ThreadPartitionedSparseMatrixArray {
-   private:
-    struct SparseSubMatrix;
-
    public:
     template <typename other_t>
-    ThreadPartitionedSparseMatrixArray(const Eigen::SparseMatrix<other_t, MAJOR>& A) {
+    explicit ThreadPartitionedSparseMatrixArray(const Eigen::SparseMatrix<other_t, MAJOR>& A) {
         constexpr int64_t sizeofElem =
             (std::max(sizeof(T1) + sizeof(T2), sizeof(other_t)) + std::max(sizeof(int), sizeof(A.innerIndexPtr()[0])));
+        (void) sizeofElem;
 
         RECORD_TIMER_PARAMS(A.nonZeros() * sizeofElem, timer::MeasureUnit::byte);
         nnz = A.nonZeros();
@@ -473,11 +486,8 @@ struct ThreadPartitionedSparseMatrixArray {
         rowStarts = VectorView<int>(rowStartsPtr.get(), nthr);
         rowEnds = VectorView<int>(rowEndsPtr.get(), nthr);
 
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-
-            int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
             VectorView<int>& innerIndexes = innerIndexesGlob[tid];
             VectorView<int>& outerIndexes = outerIndexesGlob[tid];
             VectorView<T1>& data1 = dataGlob1[tid];
@@ -556,8 +566,8 @@ struct ThreadPartitionedSparseMatrixArray {
     std::vector<VectorView<int>> outerIndexesGlob;
     std::vector<VectorView<T1>> dataGlob1;
     std::vector<VectorView<T2>> dataGlob2;
-    int nnz;
-    int nthr;
+    int nnz = 0;
+    int nthr = 0;
 };
 
 template <typename T>
@@ -580,12 +590,10 @@ struct GreedyThreadPartitionedSparseMatrixView {
     template <typename VectorType>
     friend void spmv(const GreedyThreadPartitionedSparseMatrixView& A, const VectorType& v, VectorType& res) {
         constexpr int64_t sizeofElem = (sizeof(T) + sizeof(A.offsetInnerIndexesGlob[0][0]));
+        (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nnz * sizeofElem, timer::MeasureUnit::byte);
-#pragma omp parallel num_threads(A.nthr)
-        {
-            checkNumThreads(A.nthr);
-
-            const int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < A.nthr; ++tid) {
             const std::vector<uint8_t>& offsetInnerIndexes = A.offsetInnerIndexesGlob[tid];
             const std::vector<int>& outerIndexes = A.outerIndexesGlob[tid];
             const std::vector<T>& data = A.dataGlob[tid];
@@ -626,9 +634,10 @@ template <typename T1, typename T2>
 struct GreedyThreadPartitionedSparseMatrixArray {
    public:
     template <typename other_t>
-    GreedyThreadPartitionedSparseMatrixArray(const Eigen::SparseMatrix<other_t, MAJOR>& A) {
+    explicit GreedyThreadPartitionedSparseMatrixArray(const Eigen::SparseMatrix<other_t, MAJOR>& A) {
         constexpr int64_t sizeofElem =
             (std::max(sizeof(T1) + sizeof(T2), sizeof(other_t)) + std::max(sizeof(int), sizeof(A.innerIndexPtr()[0])));
+        (void) sizeofElem;
         RECORD_TIMER_PARAMS(A.nonZeros() * sizeofElem, timer::MeasureUnit::byte);
         nnz = A.nonZeros();
 
@@ -641,11 +650,8 @@ struct GreedyThreadPartitionedSparseMatrixArray {
         dataGlob1.resize(nthr);
         dataGlob2.resize(nthr);
 
-#pragma omp parallel num_threads(nthr)
-        {
-            checkNumThreads(nthr);
-
-            int tid = omp_get_thread_num();
+#pragma omp parallel for schedule(static)
+        for (int tid = 0; tid < nthr; ++tid) {
             std::vector<uint8_t>& offsetInnerIndexes = offsetInnerIndexesGlob[tid];
             std::vector<int>& outerIndexes = outerIndexesGlob[tid];
             std::vector<T1>& data1 = dataGlob1[tid];
@@ -680,9 +686,9 @@ struct GreedyThreadPartitionedSparseMatrixArray {
 
                     const int offset = inner[j] - i;
                     const int* pos = std::find(colOffsets.data(), colOffsets.data() + offsetsCount, offset);
-                    const int offsetIndex = (pos - colOffsets.data());
+                    const int offsetIndex = static_cast<int>(pos - colOffsets.data());
                     assert(offsetIndex < offsetsCount);
-                    offsetInnerIndexes[j - dataOffset] = offsetIndex;
+                    offsetInnerIndexes[j - dataOffset] = static_cast<uint8_t>(offsetIndex);
                 }
             }
         }
@@ -703,13 +709,13 @@ struct GreedyThreadPartitionedSparseMatrixArray {
         }
     }
 
-    std::array<int, 256> colOffsets;
+    std::array<int, 256> colOffsets{};
     std::vector<int> rowStarts;
     std::vector<int> rowEnds;
     std::vector<std::vector<uint8_t>> offsetInnerIndexesGlob;
     std::vector<std::vector<int>> outerIndexesGlob;
     std::vector<std::vector<T1>> dataGlob1;
     std::vector<std::vector<T2>> dataGlob2;
-    int nnz;
-    int nthr;
+    int nnz = 0;
+    int nthr = 0;
 };

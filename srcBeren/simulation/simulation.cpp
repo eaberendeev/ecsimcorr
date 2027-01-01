@@ -4,6 +4,7 @@
 
 #include "simulation.h"
 
+#include <array>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -42,9 +43,41 @@ Simulation::Simulation() = default;
 
 Simulation::~Simulation() = default;
 
+namespace {
+// Compare only options that change the sequence of MPI operations. Each rank
+// keeps its own launch settings, including any local environment overrides.
+void check_collective_options(const nlohmann::json& config) {
+    if (Mpi::num_procs() == 1) {
+        return;
+    }
+    const bool ecsim = config.at("Scheme") == "ecsim" || config.at("Scheme") == "ecsim_corr";
+    const bool mixed = ecsim && envOptions::useMixedPrecisionEnv().value_or(config.value("MixedPrecision", true));
+    const bool stats = config.contains("Collisions") && config.value("CollisionStats", false);
+#ifdef USE_TIMERS
+    constexpr int kCollectiveOptionCount = 7;
+#else
+    constexpr int kCollectiveOptionCount = 2;
+#endif
+    std::array<int, kCollectiveOptionCount> minimum = {
+        static_cast<int>(mixed),        static_cast<int>(stats),
+#ifdef USE_TIMERS
+        envOptions::timerStartStep(),   envOptions::timerEndStep(),      envOptions::timeredSimSteps(),
+        envOptions::timerPeriodSteps(), envOptions::timerPeriodLength(),
+#endif
+    };
+    std::array<int, kCollectiveOptionCount> maximum = minimum;
+    Mpi::allreduce(minimum.data(), kCollectiveOptionCount, Mpi::Op::Min);
+    Mpi::allreduce(maximum.data(), kCollectiveOptionCount, Mpi::Op::Max);
+    if (minimum != maximum) {
+        throw std::runtime_error("MPI ranks disagree on solver precision, CollisionStats or profiling schedule");
+    }
+}
+}   // namespace
+
 void Simulation::init() {
     timer::profiling_enabled = true;
     RECORD_TIMER;
+    check_collective_options(system_config);
     dt_ = get_checked<double>(system_config, "Dt");
     domain = domain_from_config(system_config);
     bc_handler = boundary_conditions_from_config(system_config, domain);
@@ -68,7 +101,7 @@ void Simulation::init() {
         logger::info("VerboseStep enabled");
     }
 
-    std::cout << "Simulation initialized\n";
+    Mpi::cout_master << "Simulation initialized\n";
 }
 
 namespace {
@@ -87,17 +120,32 @@ void Simulation::calculate() {
     const int startTimeStep = get_checked<int>(system_config, "StartTimeStep");
     const int lastTimestep = get_checked<int>(system_config, "LastTimestep");
 
-    std::cout << "\n=== beren3d ===\n";
-    std::cout << "Scheme: " << get_checked<std::string>(system_config, "Scheme") << "\n";
-    std::cout << "Grid:  " << get_checked<int>(system_config, "NumCellsX") << "x"
-              << get_checked<int>(system_config, "NumCellsY") << "x" << get_checked<int>(system_config, "NumCellsZ")
-              << "  dx=" << get_checked<double>(system_config, "Dx") << "  dt=" << dt_ << "\n";
-    std::cout << "Steps: " << startTimeStep + 1 << ".." << lastTimestep << "\n";
+    {
+        const std::string scheme = get_checked<std::string>(system_config, "Scheme");
+        Mpi::cout_master << "\n=== beren3d ===\n";
+        Mpi::cout_master << "Scheme: " << scheme << "\n";
+        Mpi::cout_master << "Grid:  " << get_checked<int>(system_config, "NumCellsX") << "x"
+                         << get_checked<int>(system_config, "NumCellsY") << "x"
+                         << get_checked<int>(system_config, "NumCellsZ")
+                         << "  dx=" << get_checked<double>(system_config, "Dx") << "  dt=" << dt_ << "\n";
+        Mpi::cout_master << "Steps: " << startTimeStep + 1 << ".." << lastTimestep << "\n";
+        if (scheme == "ecsim" || scheme == "ecsim_corr") {
+            const std::optional<bool> env_mixed = envOptions::useMixedPrecisionEnv();
+            const bool mixed = env_mixed.value_or(system_config.value("MixedPrecision", true));
+            const char* source = env_mixed.has_value()                      ? "env USE_MIXED_PRECISION"
+                                 : system_config.contains("MixedPrecision") ? "system_config"
+                                                                            : "default";
+            Mpi::cout_master << "Solver precision: " << (mixed ? "mixed (FP32 refinement + FP64)" : "double (FP64)")
+                             << " [" << source << "]\n";
+        }
 
-    if (collision_manager.enabled()) {
-        std::cout << "Collisions: enabled\n";
+        if (collision_manager.enabled()) {
+            Mpi::cout_master << "Collisions: enabled\n";
+        }
+        Mpi::cout_master << "\n";
     }
-    std::cout << "\n";
+
+    timer::resetGlobalStart();
 
     const int timeredSimSteps = envOptions::timeredSimSteps();
     const int timerStartStep = envOptions::timerStartStep();
@@ -132,9 +180,11 @@ void Simulation::calculate() {
         }
 
         make_diagnostic(timestep);
-        const double wall_seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
-        LOG_STEP("Step wall time: " << std::setprecision(17) << wall_seconds << " s");
+        double wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
+        Mpi::allreduce(wall_seconds, Mpi::Op::Max);
+        if (Mpi::is_root()) {
+            LOG_STEP("Step wall time: " << std::setprecision(17) << wall_seconds << " s");
+        }
 
         timerSimLoop.finish();
         const bool groupEnds =
@@ -143,7 +193,8 @@ void Simulation::calculate() {
              (periodicProfile ? !in_profiling_window(timestep + 1)
                               : timestep == timerEndStep || (timeredSimSteps > 0 && timestep % timeredSimSteps == 0)));
         if (groupEnds) {
-            std::ofstream tree("profile_tree_" + std::to_string(timestep) + ".txt");
+            const std::string suffix = Mpi::num_procs() > 1 ? "_proc_" + std::to_string(Mpi::proc_rank()) : "";
+            std::ofstream tree("profile_tree_" + std::to_string(timestep) + suffix + ".txt");
             timer::printTreeProfile(tree);
             treeCollecting = false;
         }
@@ -187,36 +238,48 @@ void Simulation::init_particles(const nlohmann::json& j) {
         species.emplace(name, std::move(sp));
     }
 
+    ordered_species.clear();
+    ordered_species.reserve(species.size());
+    for (Species::value_type& kv : species) {
+        ordered_species.push_back(kv.second.get());
+    }
+    std::sort(ordered_species.begin(), ordered_species.end(),
+              [](const ParticlesArray* a, const ParticlesArray* b) { return a->name() < b->name(); });
+
     charged_species.clear();
-    for (auto& kv : species) {
-        ParticlesArray& sp = *kv.second;
-        if (!sp.is_neutral()) {
-            charged_species.emplace(kv.first, std::ref(sp));
+    charged_species.reserve(ordered_species.size());
+    for (ParticlesArray* sp : ordered_species) {
+        if (!sp->is_neutral()) {
+            charged_species.push_back(sp);
         }
     }
 
-    for (auto& kv : species) {
-        ParticlesArray& sp = *kv.second;
-        if (get_checked<double>(system_config, "k_particles_reservation") > 0.) {
-            for (auto k = 0; k < sp.size(); ++k) {
-                sp(k).reserve(get_checked<double>(system_config, "k_particles_reservation") * sp.particles_per_cell());
+    const double reservation = get_checked<double>(system_config, "k_particles_reservation");
+    const bool restart = get_checked<double>(system_config, "StartFromTime") > 0;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
+        if (reservation > 0) {
+            const int count = static_cast<int>(reservation * sp.particles_per_cell());
+            CellArray<ParticleBin>& cells = sp.cells();
+            for (int64_t k = 0; k < cells.local_size(); ++k) {
+                cells.data()[k].reserve(count);
             }
         }
-        if (get_checked<double>(system_config, "StartFromTime") > 0) {
+        if (restart) {
             read_particles_from_recovery(sp);
-            std::cout << "  Loaded " << sp.name() << " from recovery\n";
+            Mpi::cout_master << "  Loaded " << sp.name() << " from recovery\n";
         } else {
             double init_energy = distribute_initial_particles(sp, particle_sources.at(sp.name()).initial, domain,
                                                               system_config.value("co_locate_species", true));
-            std::cout << "  " << sp.name() << " distributed, E_kin=" << init_energy << "\n";
+            Mpi::cout_master << "  " << sp.name() << " distributed, E_kin=" << init_energy << "\n";
         }
         sp.step_state.kinetic_energy_before_step = sp.get_kinetic_energy();
     }
 }
 
 void Simulation::advance_neutral_particles(double dt) {
-    for (auto& entry : species) {
-        auto& sp = *entry.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         if (!sp.is_neutral()) {
             continue;
         }
@@ -229,8 +292,8 @@ void Simulation::advance_neutral_particles(double dt) {
 void Simulation::collect_current(Field3d& J) {
     RECORD_TIMER;
     J.setZero();
-    for (const auto& kv : species) {
-        const auto& sp = *kv.second;
+    for (const Species::value_type& kv : species) {
+        const ParticlesArray& sp = *kv.second;
         if (!sp.is_neutral()) {
             J.data() += sp.currentOnGrid.data();
         }
@@ -240,7 +303,7 @@ void Simulation::collect_current(Field3d& J) {
 std::unique_ptr<Simulation> build_simulation(const nlohmann::json& system_config,
                                              const nlohmann::json& particles_config, int argc, char** argv) {
     RECORD_TIMER;
-    auto scheme_name = get_checked<std::string>(system_config, "Scheme");
+    const std::string scheme_name = get_checked<std::string>(system_config, "Scheme");
 
     std::unique_ptr<Simulation> simulation = nullptr;
 

@@ -4,6 +4,7 @@
 
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/IDiagnosticOutput.h"
+#include "fields/local_field_ops.h"
 #include "simulation/simulation.h"
 #include "utils/memory.h"
 #include "whitney_pic.h"
@@ -13,6 +14,7 @@ class SimulationSymplectic : public Simulation {
     using Simulation::Simulation;
     void init() override;
     void init_fields() override;
+    void init_particles(const nlohmann::json& j) override;
     void prepare_step(int timestep) override;
     void make_step(int timestep) override;
     void make_diagnostic(int timestep) override;
@@ -40,14 +42,18 @@ class SimulationSymplectic : public Simulation {
     // One pass of the charged particles at fixed B: the pending kick, if any, then `flows`.
     void particle_pass(std::initializer_list<symplectic::AxisFlow> flows);
     void magnetic_flow(double dt);
-    // scratch_ = curl * field, with the wall conditions of the result type.
-    void apply_curl(const ThreadPartitionedSparseMatrix<double>& curl, const Field3d& field, FieldType result);
     // HB(dt/2) HE(dt) HB(dt/2) without the kick. Leaves the E of the kick in kick_field_.
     void field_flow();
     // The E of the pending kick from the state after the field flow, as after a restart.
     void restore_kick_field();
+    // Reduce per-rank step state and fold injection + neutral wall losses into boundary_energy_.
+    void commit_step_boundary_energy();
     // Energies, Gauss defect and div B of the current state.
     void diagnostic_values(Diagnostics& values) const;
+
+    local_fields::LocalFieldGrid local_grid_;
+    Operator curlB_local_;
+    Operator curlE_local_;
 
     // Dt of the step whose kick and last kinetic flows are pending; 0 when synchronous.
     double pending_dt_ = 0;
@@ -66,4 +72,5 @@ class SimulationSymplectic : public Simulation {
     double boundary_energy_ = 0;
     std::unique_ptr<Diagnostics> diagnostic_;
     std::vector<std::unique_ptr<IDiagnosticOutput>> outputs_;
+
 };

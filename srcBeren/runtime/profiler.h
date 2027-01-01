@@ -29,6 +29,23 @@ struct NoStart {};
 // Standalone kernel tests and benchmarks profile by default.
 inline bool profiling_enabled = true;
 
+class ProfilingPause {
+   public:
+    ProfilingPause() : previous_(profiling_enabled) {
+        profiling_enabled = false;
+    }
+
+    ~ProfilingPause() {
+        profiling_enabled = previous_;
+    }
+
+    ProfilingPause(const ProfilingPause&) = delete;
+    ProfilingPause& operator=(const ProfilingPause&) = delete;
+
+   private:
+    bool previous_;
+};
+
 }   // namespace timer
 
 #ifdef USE_TIMERS
@@ -380,6 +397,7 @@ class commonTimer {
 extern void writeFullProfile(const char* filename);
 extern void writeFullProfile(const std::string&);
 extern void clearFullProfile();
+extern void resetGlobalStart();
 }   // namespace timer
 
 #define RECORD_TIMER_PARAMS(...)                                                  \
@@ -459,6 +477,7 @@ class commonTimer {
 static inline void writeFullProfile(const char*) {};
 static inline void writeFullProfile(const std::string&) {};
 static inline void clearFullProfile() {};
+static inline void resetGlobalStart() {};
 
 static inline void printTreeProfile(std::ostream& os = std::cout, double threshold = 0.0) {
     (void) os;

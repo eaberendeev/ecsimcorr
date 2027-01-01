@@ -7,20 +7,21 @@
 #include "particles/particle_path.h"
 #include "runtime/profiler.h"
 
-// For understand algorithm. Slow version
+// Textbook Esirkepov (2001) trajectory current deposition, kept intentionally
+// unoptimized as a readable reference oracle for unit and validation tests.
 template <ShapeFunction ShapeFn, int ShapeSize>
-inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
+inline void move_and_calc_current_impl_original(CellArray<ParticleBin>& particlesData, const Domain& domain,
                                                 double charge, double mpw, const double dt, Field3d& fieldJ,
                                                 const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
-    constexpr auto SMAX = 2 * ShapeSize;
+    constexpr int SMAX = 2 * ShapeSize;
 
     const double conx = domain.cell_size().x() / (6 * dt) * mpw;
     const double cony = domain.cell_size().y() / (6 * dt) * mpw;
     const double conz = domain.cell_size().z() / (6 * dt) * mpw;
 
 #pragma omp parallel for schedule(dynamic, 64)
-    for (auto pk = 0; pk < particlesData.capacity(); ++pk) {
+    for (int lc = 0; lc < particlesData.local_size(); ++lc) {
         double arg;
         alignas(64) double sx[SMAX], sy[SMAX], sz[SMAX];
         alignas(64) double sx_n[SMAX], sy_n[SMAX], sz_n[SMAX];
@@ -28,10 +29,13 @@ inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& 
         alignas(64) double jy[SMAX][SMAX][SMAX];
         alignas(64) double jz[SMAX][SMAX][SMAX];
 
-        for (auto& particle : particlesData(pk)) {
+        ParticleBin& bin = particlesData.data()[lc];
+        for (int idx = 0; idx < static_cast<int>(bin.size()); ++idx) {
+            Particle particle = bin.get(idx);
             Vector3R start = particle.coord;
 
             particle.move(dt);
+            bin.set_coord(idx, particle.coord);
 
             Vector3R end = particle.coord;
             Vector3R end_for_J = end;
@@ -131,8 +135,8 @@ inline void move_and_calc_current_impl_original(Array3D<std::vector<Particle>>& 
 }
 
 template <ShapeType ST = SHAPE>
-inline void move_and_calc_current_original(Array3D<std::vector<Particle>>& particlesData, const Domain& domain,
-                                           double charge, double mpw, const double dt, Field3d& fieldJ,
+inline void move_and_calc_current_original(CellArray<ParticleBin>& particlesData, const Domain& domain, double charge,
+                                           double mpw, const double dt, Field3d& fieldJ,
                                            const PathPolicy& policy = PathPolicy::none()) {
     RECORD_TIMER;
     static_assert(ST == ShapeType::Linear || ST == ShapeType::Quadratic,

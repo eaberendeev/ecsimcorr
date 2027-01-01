@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from check_mpi_consistency import compare_energy
 from run_integration import check_energy_conservation, check_nan_inf
 
 
@@ -13,6 +14,14 @@ class EnergyValidationTest(unittest.TestCase):
             (path / "energy.txt").write_text(contents)
             (path / "particles_config.json").write_text(json.dumps({"particles": [{"Name": species}]}))
             return (check_nan_inf if finite_only else check_energy_conservation)(directory)[0]
+
+    def test_mpi_comparison_rejects_malformed_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "energy.txt"
+            for row in ("0 1", "0 1 2 3"):
+                path.write_text(f"step E B\n{row}\n")
+                with self.subTest(row=row), self.assertRaisesRegex(ValueError, "expected 3 columns"):
+                    compare_energy("malformed", path, path)
 
     def test_custom_species_is_included_in_balance(self):
         self.assertTrue(self.result("Time Beam energyConserve\n0 10 0\n1 10 0.00001\n"))

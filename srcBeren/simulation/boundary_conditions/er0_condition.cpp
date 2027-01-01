@@ -54,7 +54,7 @@ double Er0Condition::potential(double radius) const {
     return -potential_drop_ / width_ * cosine_ring_integral(radius, inf, r0_, width_);
 }
 
-void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) const {
+void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) {
     RECORD_TIMER;
 
     if (entriesReady_) {
@@ -114,7 +114,7 @@ void Er0Condition::collect_entries(std::vector<ElectricDirichletEntry>& out, con
     out.insert(out.end(), entries_.begin(), entries_.end());
 }
 
-void Er0Condition::init_electric_field(Field3d& fieldE, const Domain& domain) const {
+void Er0Condition::init_electric_field(Field3d& fieldE, const Domain& domain) {
     RECORD_TIMER;
 
     if (face_ != Face::ZMIN && face_ != Face::ZMAX) {
@@ -128,35 +128,38 @@ void Er0Condition::init_electric_field(Field3d& fieldE, const Domain& domain) co
     collect_entries(entries, domain);
 
     // Пишем только ненулевые (кольцевые) значения; слой не зануляем.
-    for (const auto& e : entries) {
+    for (const ElectricDirichletEntry& e : entries) {
         if (e.value == 0.0) {
             continue;
         }
-        const auto [i, j, k, d] = domain.grid.pos_vind_range(e.row);
-        fieldE(i, j, k, d) = e.value;
+        const std::array<int, 4> coord = domain.grid.pos_vind_range(e.row);
+        if (fieldE.local_contains(coord[0], coord[1], coord[2])) {
+            fieldE(coord[0], coord[1], coord[2], coord[3]) = e.value;
+        }
     }
 }
 
-void Er0Condition::apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) {
+void Er0Condition::apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                                     int row_offset, int num_rows) {
     RECORD_TIMER;
 
     if (mode_ != Er0Mode::Solve) {
-        OpenBoundaryCondition::apply_to_operator(mat, domain, storage_index);
+        OpenBoundaryCondition::apply_to_operator(mat, domain, storage_index, row_offset, num_rows);
         return;
     }
 
     mat.makeCompressed();
     double* values = mat.valuePtr();
     const int* outer = mat.outerIndexPtr();
-    const int rows = mat.rows();
+    const int rows = (num_rows >= 0) ? std::min(num_rows, static_cast<int>(mat.rows())) : static_cast<int>(mat.rows());
 
     // В solv-режиме зануляем ТОЛЬКО строки открытого слоя er0-грани.
     // Столбцы не трогаем: свободные уравнения должны сохранять отклик тока
     // на предписанное граничное поле.
 #pragma omp parallel for schedule(dynamic, 1024)
     for (int row = 0; row < rows; ++row) {
-        const auto [i, j, k, d] = domain.grid.pos_vind_range(storage_index[row]);
-        const Vector3R pos = domain.storage_node_position(i, j, k, FieldType::ELECTRIC, d);
+        const std::array<int, 4> coord = domain.grid.pos_vind_range(storage_index[row_offset + row]);
+        const Vector3R pos = domain.storage_node_position(coord[0], coord[1], coord[2], FieldType::ELECTRIC, coord[3]);
         if (domain.geom.is_outside_face(face_, pos, -gap_ + eps_)) {
             for (int p = outer[row]; p < outer[row + 1]; ++p) {
                 values[p] = 0.0;

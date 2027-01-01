@@ -38,14 +38,15 @@ Stencil3D<N> make_stencil_at(const Vector3R& coord, const Vector3I& origin, cons
     Stencil3D<N> stencil;
     stencil.origin = origin;
     const Vector3R u = coord - shift;
-    // Across-node SIMD helps the four-node quadratic envelope. Linear weights
-    // are faster with the axis-major loop (measured separately in Release).
     if constexpr (ShapeFn == Shape2 && N == 4) {
+        for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
 #pragma omp simd
-        for (int local = 0; local < N; ++local) {
-            stencil(local, Axis::X) = ShapeFn(double(stencil.node(local, Axis::X)) - u.x());
-            stencil(local, Axis::Y) = ShapeFn(double(stencil.node(local, Axis::Y)) - u.y());
-            stencil(local, Axis::Z) = ShapeFn(double(stencil.node(local, Axis::Z)) - u.z());
+            for (int local = 0; local < N; ++local) {
+                const double d = std::abs(double(stencil.node(local, axis)) - u[axis]);
+                const double outer = std::max(1.5 - d, 0.0);
+                const double inner = std::max(0.5 - d, 0.0);
+                stencil(local, axis) = 0.5 * outer * outer - 1.5 * inner * inner;
+            }
         }
     } else {
         for (Axis axis : {Axis::X, Axis::Y, Axis::Z}) {

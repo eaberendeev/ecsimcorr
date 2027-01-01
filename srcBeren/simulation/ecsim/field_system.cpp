@@ -1,10 +1,14 @@
 #include "field_system.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <limits>
+#include <numeric>
+#include <stdexcept>
 
 #include "include/config.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "simulation/ecsim/response/response.h"
 #include "utils/memory.h"
@@ -17,104 +21,10 @@ Vector3I owner_node(const Grid& grid, const FieldBoundaryConditions& boundaries,
     return node;
 }
 
-bool is_identity_row(const Operator& matrix, int row) {
-    for (Operator::InnerIterator it(matrix, row); it; ++it) {
-        if (it.value() != (it.col() == row ? 1.0 : 0.0)) {
-            return false;
-        }
-    }
-    return true;
-}
-}   // namespace
-
-void EcsimFieldSystem::init(const MaxwellStencils& stencils, const Domain& domain, double dt,
-                            const FieldBoundaryConditions& boundaries) {
-    RECORD_TIMER;
-    const Grid& grid = domain.grid;
-    const int n = 3 * domain.total_size();
-
-    Operator identity(n, n);
-    identity.setIdentity();
-    M = -0.25 * dt * dt * stencils.curlB * stencils.curlE;
-    Operator storage_IM = identity - M;
-    storage_IM.makeCompressed();
-    // Row-only pinning: response rows are zeroed separately before A=IM+L.
-    // Both predictor and endpoint RHS use the same prescribed electric values.
-    const std::vector<ElectricDirichletEntry>& dirichlet = boundaries.electric_dirichlet(domain);
-    impose_dirichlet_rows(storage_IM, dirichlet);
-    std::vector<char> prescribed(n, 0);
-    for (const ElectricDirichletEntry& entry : dirichlet) {
-        prescribed[entry.row] = 1;
-    }
-
-    // Owners are enumerated in storage order, so the unknowns keep the node layout.
-    std::vector<int> owner(n);
-    unknown_index.assign(n, -1);
-    storage_index.clear();
-
-    for (int i = 0; i < grid.size(0); ++i) {
-        for (int j = 0; j < grid.size(1); ++j) {
-            for (int k = 0; k < grid.size(2); ++k) {
-                const Vector3I node = owner_node(grid, boundaries, Vector3I(i, j, k));
-                for (int d = 0; d < 3; ++d) {
-                    const int s = domain.vind(i, j, k, d);
-                    owner[s] = domain.vind(node.x(), node.y(), node.z(), d);
-                    if (owner[s] == s && (prescribed[s] || !is_identity_row(storage_IM, s))) {
-                        unknown_index[s] = std::ssize(storage_index);
-                        storage_index.push_back(s);
-                    }
-                }
-            }
-        }
-    }
-    // A separate pass: an image in the lower ghost layer precedes its owner in storage.
-    for (int s = 0; s < n; ++s) {
-        unknown_index[s] = unknown_index[owner[s]];
-    }
-
-    // Owner rows; the columns of all images of a node act on its one unknown.
-    std::vector<Trip> trips, fixed;
-    trips.reserve(storage_IM.nonZeros());
-    for (int row = 0; row < unknowns(); ++row) {
-        for (Operator::InnerIterator it(storage_IM, storage_index[row]); it; ++it) {
-            if (unknown_index[it.col()] >= 0) {
-                trips.emplace_back(row, unknown_index[it.col()], it.value());
-            } else {
-                fixed.emplace_back(row, it.col(), it.value());
-            }
-        }
-    }
-
-    IM.resize(unknowns(), unknowns());
-    IM.setFromTriplets(trips.begin(), trips.end());
-    IM.makeCompressed();
-
-    fixed_columns_.resize(unknowns(), n);
-    fixed_columns_.setFromTriplets(fixed.begin(), fixed.end());
-    fixed_columns_.makeCompressed();
-
-    domain_ = domain;
-    periodic_ = {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)};
-    covered_cells_.resize(domain.size());
-    node_cells_.resize(domain.size());
-    widen_buffer_.resize(domain.size());
-
-    cover_margin_ = min_cover_margin;
-    // The first cover is not a frequent rebuild and keeps the minimal margin.
-    covers_since_rebuild_ = frequent_rebuild_covers;
-    // No cell is covered: L gets the pattern of I-M. It is needed before the first
-    // cover: without charged particles cover_cells() never rebuilds, and the
-    // predictor is I-M.
-    build_response(std::vector<int8_t>(unknowns(), 0));
-}
-
-namespace {
-// result = flags widened by `radius` cells to both sides along one axis: a cell
-// is flagged when a flagged cell lies within `radius` of it. Clamped to the storage.
 void widen_flags_along_axis(const Array3D<int8_t>& flags, int axis, int radius, Array3D<int8_t>& result) {
-    const Vector3I size = flags.size();
+    const Vector3I size = flags.sizes();
     const int stride = axis == 0 ? size.y() * size.z() : axis == 1 ? size.z() : 1;
-    const int cells = flags.capacity();
+    const int cells = static_cast<int>(flags.size());
 
 #pragma omp parallel for schedule(static)
     for (int cell = 0; cell < cells; ++cell) {
@@ -129,8 +39,6 @@ void widen_flags_along_axis(const Array3D<int8_t>& flags, int axis, int radius, 
     }
 }
 
-// result = cells within `radius` of a flagged cell along every axis, that is
-// in the (2 radius + 1)^3 box around it, clamped to the storage. One pass per axis.
 void widen_flags(const Array3D<int8_t>& flags, int radius, Array3D<int8_t>& buffer, Array3D<int8_t>& result) {
     RECORD_TIMER;
     widen_flags_along_axis(flags, 0, radius, result);
@@ -139,11 +47,194 @@ void widen_flags(const Array3D<int8_t>& flags, int radius, Array3D<int8_t>& buff
 }
 }   // namespace
 
+void EcsimFieldSystem::init(const Domain& domain, double dt, FieldBoundaryConditions& boundaries,
+                            bool mixed_precision) {
+    RECORD_TIMER;
+    mixed_precision_ = mixed_precision;
+    const std::array<bool, 3> periodic{boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)};
+    local_grid_.init(domain, periodic, GHOST_CELLS);
+
+    LocalCurls curls = assemble_local_curls(local_grid_, boundaries);
+    M_local_ = assemble_curl_product(local_grid_, boundaries, curls);
+    curlB_local_ = std::move(curls.curlB);
+    curlE_local_ = std::move(curls.curlE);
+    M_local_ *= -0.25 * dt * dt;
+
+    const std::vector<int> equations = number_equations(boundaries);
+    assemble_maxwell_system(equations);
+
+    im_layout_ = make_constant_matrix_layout(IM, cuts, mixed_precision_);
+    predictor_layout_.reset();
+    bound_predictor_ = nullptr;
+    predictor_version_ = 0;
+    bound_predictor_version_ = 0;
+
+    covered_cells_.resize(domain.size());
+    node_cells_.resize(domain.size());
+    widen_buffer_.resize(domain.size());
+
+    cover_margin_ = min_cover_margin;
+    covers_since_rebuild_ = frequent_rebuild_covers;
+    build_response(std::vector<int8_t>(unknowns(), 0));
+}
+
+std::vector<int> EcsimFieldSystem::number_equations(FieldBoundaryConditions& boundaries) {
+    const Domain& domain = local_grid_.domain();
+    const std::array<bool, 3>& periodic = local_grid_.periodic();
+    const Grid& grid = domain.grid;
+    const int n = 3 * domain.total_size();
+    const int nprocs = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
+
+    // An unconstrained identity row has a known value. Dirichlet rows remain
+    // unknowns with a prescribed RHS so the other equations retain their columns.
+    const std::vector<int>& rows = local_grid_.global_storage_rows();
+    std::vector<char> prescribed(n, 0);
+    for (const ElectricDirichletEntry& entry : boundaries.electric_dirichlet(domain)) {
+        prescribed[entry.row] = 1;
+    }
+    std::vector<int> equations;
+    std::vector<int> owned;
+    local_storage_of_owned_unknown_.clear();
+    for (int r = 0; r < std::ssize(rows); ++r) {
+        const int s = rows[r];
+        const std::array<int, 4> coord = grid.pos_vind_range(s);
+        const Vector3I node(coord[0], coord[1], coord[2]);
+        if (owner_node(grid, boundaries, node) != node) {
+            continue;
+        }
+        bool active = prescribed[s];
+        for (Operator::InnerIterator it(M_local_, r); it && !active; ++it) {
+            active = it.value() != 0;
+        }
+        if (active) {
+            equations.push_back(prescribed[s] ? -1 : r);
+            owned.push_back(s);
+            local_storage_of_owned_unknown_.push_back(local_grid_.local_storage_rows()[r]);
+        }
+    }
+
+    // Only the equation numbering is shared. Matrix coefficients stay local.
+    local_n_ = static_cast<int>(owned.size());
+    SmartPtr<int> counts(nprocs);
+    std::fill_n(counts.get(), nprocs, 0);
+    counts[rank] = local_n_;
+    Mpi::allreduce(counts.get(), nprocs, Mpi::Op::Sum);
+    cuts.assign(nprocs + 1, 0);
+    std::partial_sum(counts.get(), counts.get() + nprocs, cuts.begin() + 1);
+    local_begin_ = cuts[rank];
+    storage_index.resize(cuts.back());
+    Mpi::allgatherv(owned.data(), local_n_, storage_index.data(), counts.get(), cuts.data());
+    unknown_index.assign(n, -1);
+    for (int u = 0; u < unknowns(); ++u) {
+        unknown_index[storage_index[u]] = u;
+    }
+    if (periodic[0] || periodic[1] || periodic[2]) {
+        for (int s = 0; s < n; s += 3) {
+            const std::array<int, 4> coord = grid.pos_vind_range(s);
+            const Vector3I owner = owner_node(grid, boundaries, Vector3I(coord[0], coord[1], coord[2]));
+            const int base = domain.vind(owner.x(), owner.y(), owner.z(), 0);
+            if (base != s) {
+                std::copy_n(unknown_index.data() + base, 3, unknown_index.data() + s);
+            }
+        }
+    }
+
+    const std::vector<int>& global_rows = local_grid_.global_storage_rows();
+    local_row_unknown_.resize(global_rows.size());
+    for (int lr = 0; lr < std::ssize(global_rows); ++lr) {
+        local_row_unknown_[lr] = unknown_index[global_rows[lr]];
+    }
+    return equations;
+}
+
+void EcsimFieldSystem::assemble_maxwell_system(const std::vector<int>& equations) {
+    // Split I-M into columns solved for and fixed values moved to the RHS.
+    std::vector<Trip> trips, fixed;
+    trips.reserve(M_local_.nonZeros() + local_n_);
+    for (int lr = 0; lr < local_n_; ++lr) {
+        trips.emplace_back(lr, local_begin_ + lr, 1.0);
+        if (equations[lr] < 0) {
+            continue;
+        }
+        for (Operator::InnerIterator it(M_local_, equations[lr]); it; ++it) {
+            const int col = unknown_index[local_grid_.to_global_flat(it.col())];
+            if (col >= 0) {
+                trips.emplace_back(lr, col, -it.value());
+            } else {
+                fixed.emplace_back(lr, it.col(), -it.value());
+            }
+        }
+    }
+
+    IM.resize(local_n_, unknowns());
+    IM.setFromTriplets(trips.begin(), trips.end());
+    IM.makeCompressed();
+
+    fixed_columns_.resize(local_n_, local_grid_.local_field_dofs());
+    fixed_columns_.setFromTriplets(fixed.begin(), fixed.end());
+    fixed_columns_.makeCompressed();
+    int any_fixed = fixed_columns_.nonZeros() != 0 ? 1 : 0;
+    Mpi::allreduce(any_fixed, Mpi::Op::Max);
+    has_fixed_columns_ = (any_fixed != 0);
+}
+
+bool EcsimFieldSystem::update_coverage(const Species& species, Array3D<int8_t>& occupied_scratch) {
+    RECORD_TIMER;
+    // Fast local check: avoid scanning the global grid and calling full-grid
+    // MPI_Allreduce when all local particles already lie inside covered_cells_.
+    int uncovered = 0;
+    for (const Species::value_type& entry : species) {
+        const ParticlesArray& sp = *entry.second;
+        if (sp.is_neutral()) {
+            continue;
+        }
+        const CellArray<ParticleBin>& cells = sp.cells();
+        const int local_n = static_cast<int>(cells.local_size());
+#pragma omp parallel for schedule(static) reduction(| : uncovered)
+        for (int lc = 0; lc < local_n; ++lc) {
+            if (!cells.data()[lc].empty() && !covered_cells_(cells.global_index(lc))) {
+                uncovered = 1;
+            }
+        }
+    }
+    Mpi::allreduce(uncovered, Mpi::Op::Max);
+    if (uncovered == 0) {
+        ++covers_since_rebuild_;
+        return false;
+    }
+
+    if (occupied_scratch.sizes() != domain().size()) {
+        occupied_scratch.resize(domain().size());
+    }
+    const int total_cells = static_cast<int>(occupied_scratch.size());
+#pragma omp parallel for schedule(static)
+    for (int cell = 0; cell < total_cells; ++cell) {
+        occupied_scratch(cell) = 0;
+    }
+    for (const Species::value_type& entry : species) {
+        const ParticlesArray& sp = *entry.second;
+        if (sp.is_neutral()) {
+            continue;
+        }
+        const CellArray<ParticleBin>& cells = sp.cells();
+        const int local_n = static_cast<int>(cells.local_size());
+#pragma omp parallel for schedule(static)
+        for (int lc = 0; lc < local_n; ++lc) {
+            if (!cells.data()[lc].empty()) {
+                occupied_scratch(cells.global_index(lc)) = 1;
+            }
+        }
+    }
+    Mpi::allreduce(occupied_scratch.data().data(), static_cast<int>(std::ssize(occupied_scratch.data())), Mpi::Op::Max);
+    return cover_cells(occupied_scratch);
+}
+
 bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
     RECORD_TIMER;
-    assert(occupied.size() == covered_cells_.size() && "one flag per storage cell");
+    assert(occupied.sizes() == covered_cells_.sizes() && "one flag per storage cell");
     ++covers_since_rebuild_;
-    const int cells = occupied.capacity();
+    const int cells = static_cast<int>(occupied.size());
     bool uncovered = false;
 #pragma omp parallel for schedule(static) reduction(|| : uncovered)
     for (int cell = 0; cell < cells; ++cell) {
@@ -154,8 +245,6 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
     }
 
     timer::commonTimer timerCover("cover uncovered cells");
-    // Margin: doubled after a rebuild that follows the previous one within
-    // frequent_rebuild_covers steps (the plasma grows), halved otherwise.
     if (covers_since_rebuild_ <= frequent_rebuild_covers) {
         cover_margin_ = std::min(2 * cover_margin_, max_cover_margin);
     } else {
@@ -177,11 +266,8 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
         }
     }
 
-    // A cell writes the rows of nodes from one below to one above it on each
-    // axis; the images of a node give rows to its owner, so images of different
-    // storage nodes may flag the same row.
     widen_flags(covered_cells_, 1, widen_buffer_, node_cells_);
-    const Vector3I size = domain_.size();
+    const Vector3I size = domain().size();
     std::vector<int8_t> active_rows(unknowns(), 0);
 
 #pragma omp parallel for collapse(3) schedule(static)
@@ -191,9 +277,8 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
                 if (!node_cells_(i, j, k)) {
                     continue;
                 }
-
                 for (int d = 0; d < 3; ++d) {
-                    const int unknown = unknown_index[domain_.vind(i, j, k, d)];
+                    const int unknown = unknown_index[domain().vind(i, j, k, d)];
                     if (unknown >= 0) {
 #pragma omp atomic write
                         active_rows[unknown] = 1;
@@ -208,44 +293,180 @@ bool EcsimFieldSystem::cover_cells(const Array3D<int8_t>& occupied) {
     return true;
 }
 
+void EcsimFieldSystem::build_skin_row_map(const std::vector<int8_t>& active_rows) {
+    skin_ = ResponseSkinPlan{};
+    const int ranks = Mpi::num_procs();
+
+    if (ranks > 1) {
+        [[maybe_unused]] const int rank = Mpi::proc_rank();
+        const Mpi::DomainDecomp& decomp = local_grid_.halo().decomp();
+        const Vector3I size = domain().size();
+        const Vector3I lo = decomp.local_begin;
+        const Vector3I hi = decomp.local_end;
+
+        // A particle in this rank's 3D box [lo, hi) can only deposit into nodes in
+        // [lo - 1, hi] (inclusive). Collect all active rows in that box whose owner
+        // is another rank (covers both 1-cell rank halo faces and periodic ghost images).
+        const int i0 = std::max(0, lo.x() - 1);
+        const int i1 = std::min(size.x() - 1, hi.x());
+        const int j0 = std::max(0, lo.y() - 1);
+        const int j1 = std::min(size.y() - 1, hi.y());
+        const int k0 = std::max(0, lo.z() - 1);
+        const int k1 = std::min(size.z() - 1, hi.z());
+
+        const int my_begin = local_begin_;
+        const int my_end = local_begin_ + local_n_;
+        std::vector<int> remote_rows;
+        for (int i = i0; i <= i1; ++i) {
+            for (int j = j0; j <= j1; ++j) {
+                for (int k = k0; k <= k1; ++k) {
+                    for (int d = 0; d < 3; ++d) {
+                        const int row = unknown_index[domain().vind(i, j, k, d)];
+                        if (row >= 0 && active_rows[row] && (row < my_begin || row >= my_end)) {
+                            remote_rows.push_back(row);
+                        }
+                    }
+                }
+            }
+        }
+        std::sort(remote_rows.begin(), remote_rows.end());
+        remote_rows.erase(std::unique(remote_rows.begin(), remote_rows.end()), remote_rows.end());
+
+        // Group remote skin rows by destination owner rank (already sorted by row == by rank).
+        skin_.send_start.assign(ranks + 1, 0);
+        SmartPtr<int> send_row_count(ranks);
+        SmartPtr<int> recv_row_count(ranks);
+        std::fill_n(send_row_count.get(), ranks, 0);
+        std::fill_n(recv_row_count.get(), ranks, 0);
+        int r_cursor = 0;
+        for (int row : remote_rows) {
+            while (r_cursor + 1 < ranks && row >= cuts[r_cursor + 1]) {
+                ++r_cursor;
+            }
+            assert(r_cursor != rank && cuts[r_cursor] <= row && row < cuts[r_cursor + 1]);
+            ++send_row_count[r_cursor];
+        }
+        for (int r = 0; r < ranks; ++r) {
+            skin_.send_start[r + 1] = skin_.send_start[r] + send_row_count[r];
+        }
+
+        Mpi::alltoall(send_row_count.get(), recv_row_count.get());
+        skin_.recv_start.assign(ranks + 1, 0);
+        for (int r = 0; r < ranks; ++r) {
+            skin_.recv_start[r + 1] = skin_.recv_start[r] + recv_row_count[r];
+        }
+        skin_.recv_rows.resize(static_cast<size_t>(skin_.recv_start.back()));
+        Mpi::alltoallv(remote_rows.data(), send_row_count.get(), skin_.send_start.data(), skin_.recv_rows.data(),
+                       recv_row_count.get(), skin_.recv_start.data());
+        skin_.send_rows = std::move(remote_rows);
+    }
+
+    // Build local row table for L: [0..local_n_) are owned rows, [local_n_..local_n_+skin_n_) are skin rows.
+    const int skin_n = static_cast<int>(skin_.send_rows.size());
+    local_rows_global_.resize(static_cast<size_t>(local_n_ + skin_n));
+    for (int lr = 0; lr < local_n_; ++lr) {
+        local_rows_global_[lr] = local_begin_ + lr;
+    }
+    for (int s = 0; s < skin_n; ++s) {
+        local_rows_global_[local_n_ + s] = skin_.send_rows[s];
+    }
+
+    local_row_of_unknown_.assign(static_cast<size_t>(unknowns()), -1);
+    for (int lr = 0; lr < local_n_; ++lr) {
+        local_row_of_unknown_[local_begin_ + lr] = lr;
+    }
+    for (int s = 0; s < skin_n; ++s) {
+        local_row_of_unknown_[skin_.send_rows[s]] = local_n_ + s;
+    }
+}
+
+void EcsimFieldSystem::finalize_skin_exchange_offsets() {
+    const int ranks = Mpi::num_procs();
+    if (ranks <= 1) {
+        return;
+    }
+    const int* outer = L.outerIndexPtr();
+    auto build_value_offsets = [outer, ranks, this](const std::vector<int>& ids, const std::vector<int>& starts,
+                                                    std::vector<int>& row_pos, std::vector<int>& counts,
+                                                    std::vector<int>& displs) {
+        row_pos.resize(ids.size() + 1);
+        row_pos[0] = 0;
+        for (int i = 0; i < std::ssize(ids); ++i) {
+            const int lrow = local_row_of_unknown_[ids[i]];
+            assert(lrow >= 0 && lrow < L.rows());
+            const int len = outer[lrow + 1] - outer[lrow];
+            if (row_pos[i] > std::numeric_limits<int>::max() - len) {
+                throw std::overflow_error("MPI response skin exceeds Alltoallv count range");
+            }
+            row_pos[i + 1] = row_pos[i] + len;
+        }
+        counts.resize(ranks);
+        displs.resize(ranks);
+        for (int r = 0; r < ranks; ++r) {
+            displs[r] = row_pos[starts[r]];
+            counts[r] = row_pos[starts[r + 1]] - displs[r];
+        }
+    };
+
+    build_value_offsets(skin_.send_rows, skin_.send_start, skin_.send_row_pos, skin_.send_counts, skin_.send_displs);
+    build_value_offsets(skin_.recv_rows, skin_.recv_start, skin_.recv_row_pos, skin_.recv_counts, skin_.recv_displs);
+
+    // Verify skin row lengths agree across sender and owner ranks.
+    SmartPtr<int> expected_recv(ranks);
+    std::fill_n(expected_recv.get(), ranks, 0);
+    Mpi::alltoall(skin_.send_counts.data(), expected_recv.get());
+    for (int r = 0; r < ranks; ++r) {
+        if (expected_recv[r] != skin_.recv_counts[r]) {
+            throw std::logic_error("MPI response skin sparsity mismatch between sender and owner ranks");
+        }
+    }
+
+    skin_.send_buf = SmartPtr<double>(skin_.send_row_pos.back());
+    skin_.recv_buf = SmartPtr<double>(skin_.recv_row_pos.back());
+}
+
 void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
     RECORD_TIMER;
-    L = ecsim_response::response_pattern(domain_, periodic_, unknown_index, storage_index, active_rows, &IM);
-    response_layout = ecsim_response::response_layout(L, domain_, unknown_index, storage_index);
+    build_skin_row_map(active_rows);
+    L = ecsim_response::response_pattern(domain(), periodic(), unknown_index, storage_index, active_rows, &IM,
+                                         &local_rows_global_, local_begin_);
+    assert(L.rows() == std::ssize(local_rows_global_));
+    response_layout = ecsim_response::response_layout(L, domain(), unknown_index, storage_index, local_rows_global_);
 
-    // Nonzero I-M entries by their positions in L: both rows are sorted, and the
-    // columns of an I-M row are a subset of the columns of the L row.
-    const int n = unknowns();
-    im_start_ = SmartPtr<int>(n + 1);
+    finalize_skin_exchange_offsets();
+    predictor_layout_ = make_matrix_layout(L, cuts);
+    bound_predictor_ = nullptr;
+
+    im_start_ = SmartPtr<int>(local_n_ + 1);
     im_start_[0] = 0;
 
 #pragma omp parallel for schedule(dynamic, 1024)
-    for (int row = 0; row < n; ++row) {
+    for (int lr = 0; lr < local_n_; ++lr) {
         int nonzero = 0;
-        for (Operator::InnerIterator it(IM, row); it; ++it) {
+        for (Operator::InnerIterator it(IM, lr); it; ++it) {
             nonzero += it.value() != 0.0;
         }
-        im_start_[row + 1] = nonzero;
+        im_start_[lr + 1] = nonzero;
     }
 
     timer::commonTimer timerOffsets("I-M row offsets");
-    for (int row = 0; row < n; ++row) {
-        im_start_[row + 1] += im_start_[row];
+    for (int lr = 0; lr < local_n_; ++lr) {
+        im_start_[lr + 1] += im_start_[lr];
     }
     timerOffsets.finish();
 
-    im_position_ = SmartPtr<int>(im_start_[n]);
-    im_value_ = SmartPtr<double>(im_start_[n]);
+    im_position_ = SmartPtr<int>(im_start_[local_n_]);
+    im_value_ = SmartPtr<double>(im_start_[local_n_]);
     const VectorView<const int> columns(L.innerIndexPtr(), L.nonZeros());
 
 #pragma omp parallel for schedule(dynamic, 1024)
-    for (int row = 0; row < n; ++row) {
-        int p = L.outerIndexPtr()[row];
-        int k = im_start_[row];
-        for (Operator::InnerIterator it(IM, row); it; ++it) {
+    for (int lr = 0; lr < local_n_; ++lr) {
+        int p = L.outerIndexPtr()[lr];
+        int k = im_start_[lr];
+        for (Operator::InnerIterator it(IM, lr); it; ++it) {
             while (columns[p] != it.col()) {
                 ++p;
-                assert(p < L.outerIndexPtr()[row + 1] && "the pattern of L contains I-M");
+                assert(p < L.outerIndexPtr()[lr + 1] && "the pattern of L contains I-M");
             }
             if (it.value() != 0.0) {
                 im_position_[k] = p;
@@ -257,142 +478,325 @@ void EcsimFieldSystem::build_response(const std::vector<int8_t>& active_rows) {
 }
 
 void EcsimFieldSystem::zero_response() {
-    const int entries = L.nonZeros();
-    RECORD_TIMER_PARAMS(int64_t(entries) * int64_t(sizeof(double)), timer::MeasureUnit::byte);
-    const VectorView<double> values(L.valuePtr(), entries);
-
-#pragma omp parallel for schedule(static)
-    for (int i = 0; i < entries; ++i) {
+    RECORD_TIMER;
+    const int nnz = static_cast<int>(L.nonZeros());
+    double* __restrict__ values = L.valuePtr();
+#pragma omp parallel for schedule(static) if (nnz >= 16384)
+    for (int i = 0; i < nnz; ++i) {
         values[i] = 0.0;
     }
 }
 
-// An entry of I-M+L is kept when I-M has it or its response exceeds
-// LMAT_VALUE_TOLERANCE, as the per-step assembly kept before the fixed pattern.
-// Rows are counted and filled in chunks taken dynamically: a row with plasma
-// response keeps up to 123 entries, a vacuum row only its compact I-M row, so
-// equal row ranges per thread are unbalanced when the plasma occupies part of
-// the box.
-const Operator& EcsimFieldSystem::predictor_matrix() {
+void EcsimFieldSystem::reduce_response() {
     RECORD_TIMER;
-    constexpr int chunk_rows = 2048;
-    const int n = unknowns();
-    assert(L.rows() == n && im_start_[n] <= L.nonZeros() && "L must keep its fixed pattern");
+    const int ranks = Mpi::num_procs();
+    if (ranks <= 1) {
+        return;
+    }
+    const int* outer = L.outerIndexPtr();
+    double* values = L.valuePtr();
 
-    const VectorView<const int> outer(L.outerIndexPtr(), n + 1);
-    const VectorView<const int> columns(L.innerIndexPtr(), L.nonZeros());
-    const VectorView<const double> response(L.valuePtr(), L.nonZeros());
-    const VectorView<const int> im_start(im_start_.get(), n + 1);
-    const VectorView<const int> im_position(im_position_.get(), im_start[n]);
-    const VectorView<const double> im_value(im_value_.get(), im_start[n]);
-
-    if (predictor_.rows() != n) {
-        predictor_.resize(n, n);
+    timer::FlatTimer pack("response pack", Mpi::byte_size<double>(skin_.send_buf.size), timer::MeasureUnit::byte);
+    // Skin rows sit contiguously at the tail of L: [local_n_, local_n_ + nsend).
+    const int nsend = static_cast<int>(skin_.send_rows.size());
+#pragma omp parallel for schedule(static) if (nsend >= 256)
+    for (int i = 0; i < nsend; ++i) {
+        const int lrow = local_n_ + i;
+        std::copy_n(values + outer[lrow], skin_.send_row_pos[i + 1] - skin_.send_row_pos[i],
+                    skin_.send_buf.get() + skin_.send_row_pos[i]);
     }
 
-    const VectorView<int> starts(predictor_.outerIndexPtr(), n + 1);
-    const int chunks = (n + chunk_rows - 1) / chunk_rows;
+    pack.finish();
+    Mpi::alltoallv(skin_.send_buf.get(), skin_.send_counts.data(), skin_.send_displs.data(), skin_.recv_buf.get(),
+                   skin_.recv_counts.data(), skin_.recv_displs.data());
+
+    timer::FlatTimer unpack("response unpack", Mpi::byte_size<double>(skin_.recv_buf.size), timer::MeasureUnit::byte);
+    // Within one sender rows are unique; finish each sender before the next.
+#pragma omp parallel if (skin_.recv_rows.size() >= 256)
+    {
+        for (int r = 0; r < ranks; ++r) {
+            const int r_begin = skin_.recv_start[r];
+            const int r_end = skin_.recv_start[r + 1];
+            if (r_begin == r_end) {
+                continue;
+            }
+#pragma omp for schedule(static)
+            for (int i = r_begin; i < r_end; ++i) {
+                const int lrow = skin_.recv_rows[i] - local_begin_;
+                assert(lrow >= 0 && lrow < local_n_);
+                double* __restrict__ target = values + outer[lrow];
+                const int p0 = skin_.recv_row_pos[i];
+                const int len = skin_.recv_row_pos[i + 1] - p0;
+                const double* __restrict__ src = skin_.recv_buf.get() + p0;
+#pragma omp simd
+                for (int j = 0; j < len; ++j) {
+                    target[j] += src[j];
+                }
+            }
+        }
+    }
+}
+
+double EcsimFieldSystem::norm(const Field3d& local_values) const {
+    assert(local_values.size() == local_n_ && "norm expects an owned-unknowns vector");
+    double sq = local_values.squaredNorm();
+    Mpi::allreduce(sq, Mpi::Op::Sum);
+    return std::sqrt(sq);
+}
+
+Field3d EcsimFieldSystem::restrict_all(const Field3d& field) const {
+    RECORD_TIMER;
+    const int ranks = Mpi::num_procs();
+    Field3d owned = restrict_local(field);
+    if (ranks == 1) {
+        return owned;
+    }
+    SmartPtr<int> counts(ranks);
+    for (int r = 0; r < ranks; ++r) {
+        counts[r] = cuts[r + 1] - cuts[r];
+    }
+    Field3d y(unknowns());
+    Mpi::allgatherv(owned.data().data(), local_n_, y.data().data(), counts.get(), cuts.data());
+    return y;
+}
+
+Field3d EcsimFieldSystem::apply_response_local(const Field3d& field) const {
+    return apply_owned(L, restrict_local(field), *predictor_layout_);
+}
+
+Field3d EcsimFieldSystem::apply_IM_local(const Field3d& field) const {
+    return apply_owned(IM, restrict_local(field), *im_layout_);
+}
+
+Field3d EcsimFieldSystem::compute_response_field(const Field3d& fieldA, const Field3d& fieldB) const {
+    Field3d sum;
+    allocate_field(sum, 3);
+    sum_fields(fieldA, fieldB, sum);
+    Field3d response;
+    allocate_field(response, 3);
+    response.setZero();
+    prolong_owned(apply_response_local(sum), response);
+    return response;
+}
+
+void EcsimFieldSystem::apply_boundaries_to_L(const FieldBoundaryConditions& boundaries) {
+    boundaries.apply_to_operator(L, domain(), storage_index, local_begin_, local_n_);
+}
+
+void EcsimFieldSystem::compute_curlB(const Field3d& B, Field3d& curlB_out) const {
+    RECORD_TIMER;
+    local_grid_.apply_local(curlB_local_, B, curlB_out);
+}
+
+void EcsimFieldSystem::predictor_rhs(const Field3d& E, const Field3d& B, const Field3d& J, double dt, Field3d& curlB,
+                                     Field3d& rhs) const {
+    RECORD_TIMER;
+    local_grid_.apply_stencil(curlB_local_, B, [&](int i, double rotB) {
+        curlB[i] = rotB;
+        rhs[i] = E[i] + 0.5 * dt * (rotB - J[i]);
+    });
+}
+
+void EcsimFieldSystem::endpoint_rhs(const Field3d& E, const Field3d& curlB, const Field3d& J, double dt,
+                                    Field3d& rhs) const {
+    RECORD_TIMER;
+    local_grid_.apply_stencil(M_local_, E, [&](int i, double ME) { rhs[i] = E[i] + dt * (curlB[i] - J[i]) + ME; });
+}
+
+void EcsimFieldSystem::advance_magnetic_field(Field3d& Bn, const Field3d& B, const Field3d& E, const Field3d& En,
+                                              double dt) {
+    RECORD_TIMER;
+    const auto sum_E = [&](int i) { return E[i] + En[i]; };
+    local_grid_.apply_stencil(curlE_local_, sum_E, [&](int i, double curl_sum) { Bn[i] = B[i] - 0.5 * dt * curl_sum; });
+    exchange_halo(Bn);
+}
+
+double EcsimFieldSystem::solve_maxwell(const Field3d& rhs, Field3d& solution) {
+    return solve_field_system(IM, rhs, solution, cuts, &im_layout_, false, mixed_precision_);
+}
+
+double EcsimFieldSystem::solve_predictor(const Operator& A, const Field3d& rhs, Field3d& solution) {
+    // Rebind local inner/float_values only when predictor_ was newly assembled.
+    const bool need_rebind = (&A != bound_predictor_) || (predictor_version_ != bound_predictor_version_);
+    bound_predictor_ = &A;
+    bound_predictor_version_ = predictor_version_;
+    return solve_field_system(A, rhs, solution, cuts, &predictor_layout_, need_rebind, mixed_precision_);
+}
+
+double EcsimFieldSystem::solve_and_add_correction(const Operator& A, const Field3d& rhs_local, Field3d& field,
+                                                  FieldBoundaryConditions& boundaries) {
+    Field3d update(local_n_);
+    update.setZero();
+    const double err = solve_predictor(A, rhs_local, update);
+    Field3d correction;
+    allocate_field(correction, 3);
+    correction.setZero();
+    prolong_local(update, correction);
+    field += correction;
+    boundaries.apply_to_fields(field, FieldType::ELECTRIC, domain());
+    return err;
+}
+
+const Operator& EcsimFieldSystem::predictor_matrix() {
+    RECORD_TIMER;
+    const int total_cols = unknowns();
+    constexpr int chunk_rows = 2048;
+
+    const VectorView<const int> l_starts(L.outerIndexPtr(), L.rows() + 1);
+    const VectorView<const int> l_columns(L.innerIndexPtr(), L.nonZeros());
+    const VectorView<const double> l_values(L.valuePtr(), L.nonZeros());
+    const VectorView<const int> im_start(im_start_.get(), local_n_ + 1);
+    const VectorView<const int> im_position(im_position_.get(), im_start[local_n_]);
+    const VectorView<const double> im_value(im_value_.get(), im_start[local_n_]);
+
+    if (predictor_.rows() != local_n_ || predictor_.cols() != total_cols) {
+        predictor_.resize(local_n_, total_cols);
+    }
+
+    const VectorView<int> starts(predictor_.outerIndexPtr(), local_n_ + 1);
+    const int chunks = (local_n_ + chunk_rows - 1) / chunk_rows;
     if (chunk_offsets_.size != chunks + 1) {
         chunk_offsets_ = SmartPtr<int>(chunks + 1);
     }
     const VectorView<int> chunk_offsets(chunk_offsets_.get(), chunks + 1);
+    chunk_offsets[0] = 0;
 
-    // Kept entries: the response entries above the tolerance and the I-M
-    // entries whose response is below it. starts[row + 1] holds the count up to
-    // the end of the row within its chunk; the chunk offset is added on filling.
+    // Row of A = (I - M) + L on the pattern of L. Every entry of I - M is present in L.
+    // Single source of truth shared by both the count and fill passes.
+    const auto for_each_kept_entry = [&](int row, auto&& emit) {
+        int k = im_start[row];
+        const int k_end = im_start[row + 1];
+        for (int p = l_starts[row]; p < l_starts[row + 1]; ++p) {
+            if (k < k_end && im_position[k] == p) {
+                emit(l_columns[p], im_value[k] + l_values[p]);
+                ++k;
+            } else if (std::abs(l_values[p]) > LMAT_VALUE_TOLERANCE) {
+                emit(l_columns[p], l_values[p]);
+            }
+        }
+    };
+
     timer::commonTimer timerCount("count kept entries");
 #pragma omp parallel for schedule(dynamic, 1)
     for (int chunk = 0; chunk < chunks; ++chunk) {
         const int begin = chunk * chunk_rows;
-        const int end = std::min(n, begin + chunk_rows);
+        const int end = std::min(local_n_, begin + chunk_rows);
         int kept = 0;
 
         for (int row = begin; row < end; ++row) {
-            for (int p = outer[row]; p < outer[row + 1]; ++p) {
-                kept += std::abs(response[p]) > LMAT_VALUE_TOLERANCE;
-            }
-            for (int k = im_start[row]; k < im_start[row + 1]; ++k) {
-                kept += std::abs(response[im_position[k]]) <= LMAT_VALUE_TOLERANCE;
-            }
+            for_each_kept_entry(row, [&](int, double) { ++kept; });
             starts[row + 1] = kept;
         }
         chunk_offsets[chunk + 1] = kept;
     }
     timerCount.finish();
 
-    chunk_offsets[0] = 0;
     for (int chunk = 0; chunk < chunks; ++chunk) {
         chunk_offsets[chunk + 1] += chunk_offsets[chunk];
     }
     starts[0] = 0;
 
+    const int nnz = chunk_offsets[chunks];
     timer::commonTimer timerResize("predictor_.resizeNonZeros(...)");
-    predictor_.resizeNonZeros(chunk_offsets[chunks]);
+    predictor_.resizeNonZeros(nnz);
     timerResize.finish();
 
-    // The I-M entries of a row come in the order of its L entries.
-    const VectorView<int> kept_columns(predictor_.innerIndexPtr(), chunk_offsets[chunks]);
-    const VectorView<double> values(predictor_.valuePtr(), chunk_offsets[chunks]);
+    const VectorView<int> columns(predictor_.innerIndexPtr(), nnz);
+    const VectorView<double> values(predictor_.valuePtr(), nnz);
 
     timer::commonTimer timerFill("fill kept entries");
 #pragma omp parallel for schedule(dynamic, 1)
     for (int chunk = 0; chunk < chunks; ++chunk) {
         const int begin = chunk * chunk_rows;
-        const int end = std::min(n, begin + chunk_rows);
+        const int end = std::min(local_n_, begin + chunk_rows);
         const int offset = chunk_offsets[chunk];
         int q = offset;
-        int k = im_start[begin];
 
         for (int row = begin; row < end; ++row) {
+            for_each_kept_entry(row, [&](int column, double value) {
+                columns[q] = column;
+                values[q] = value;
+                ++q;
+            });
             starts[row + 1] += offset;
-            for (int p = outer[row]; p < outer[row + 1]; ++p) {
-                const bool in_im = k < im_start[row + 1] && im_position[k] == p;
-                if (in_im || std::abs(response[p]) > LMAT_VALUE_TOLERANCE) {
-                    kept_columns[q] = columns[p];
-                    values[q] = in_im ? im_value[k] + response[p] : response[p];
-                    ++q;
-                }
-                k += in_im;
-            }
-            assert(q == starts[row + 1] && "fill matches count");
+            assert(q == starts[row + 1] && "predictor_matrix count/fill mismatch");
         }
     }
     timerFill.finish();
+
+    ++predictor_version_;
     return predictor_;
 }
 
-Field3d EcsimFieldSystem::restrict(const Field3d& field) const {
+Field3d EcsimFieldSystem::restrict_local(const Field3d& field) const {
     RECORD_TIMER;
-    Field3d result(unknowns());
-
+    Field3d result(local_n_);
+    const int* __restrict__ lidx =
+        field.is_local() ? local_storage_of_owned_unknown_.data() : storage_index.data() + local_begin_;
+    const double* __restrict__ fp = field.data().data();
+    double* __restrict__ rp = result.data().data();
 #pragma omp parallel for schedule(static)
-    for (int u = 0; u < unknowns(); ++u) {
-        result[u] = field[storage_index[u]];
+    for (int lr = 0; lr < local_n_; ++lr) {
+        rp[lr] = fp[lidx[lr]];
     }
     return result;
 }
 
-Field3d EcsimFieldSystem::restrict_rhs(const Field3d& rhs) const {
+Field3d EcsimFieldSystem::restrict_rhs_local(const Field3d& rhs) const {
     RECORD_TIMER;
-    Field3d result = restrict(rhs);
-    if (fixed_columns_.nonZeros() > 0) {
-        result -= fixed_columns_ * rhs;
+    Field3d result = restrict_local(rhs);
+    if (fixed_columns_.nonZeros() != 0) {
+#pragma omp parallel for schedule(static)
+        for (int row = 0; row < local_n_; ++row) {
+            result[row] -= local_fields::stencil_value(fixed_columns_, row, rhs);
+        }
     }
     return result;
 }
 
-void EcsimFieldSystem::prolong(const Field3d& unknowns, const Field3d& fixed, Field3d& field) const {
-    RECORD_TIMER;
-#pragma omp parallel for schedule(static)
-    for (int s = 0; s < std::ssize(unknown_index); ++s) {
-        field[s] = unknown_index[s] >= 0 ? unknowns[unknown_index[s]] : fixed[s];
+Field3d EcsimFieldSystem::restrict_dirichlet_rhs(Field3d& storage_rhs, FieldBoundaryConditions& boundaries) {
+    impose_dirichlet_rhs(storage_rhs, boundaries.electric_dirichlet(domain()), domain());
+    if (has_fixed_columns_) {
+        exchange_halo(storage_rhs);
     }
+    return restrict_rhs_local(storage_rhs);
 }
 
-void EcsimFieldSystem::prolong(const Field3d& unknowns, Field3d& field) const {
-    RECORD_TIMER;
+namespace {
+template <bool HasFixed>
+void prolong_owned_rows(const std::vector<int>& rows, const std::vector<int>& r_unk, int lb, int le,
+                        const double* __restrict__ lvals, const double* __restrict__ fvals, double* __restrict__ dst) {
+    const int lr_n = static_cast<int>(rows.size());
+    const int* __restrict__ srows = rows.data();
+    const int* __restrict__ unk = r_unk.data();
 #pragma omp parallel for schedule(static)
-    for (int s = 0; s < std::ssize(unknown_index); ++s) {
-        field[s] = unknown_index[s] >= 0 ? unknowns[unknown_index[s]] : 0.0;
+    for (int lr = 0; lr < lr_n; ++lr) {
+        const int s = srows[lr];
+        const int row = unk[lr];
+        if (row < 0) {
+            dst[s] = HasFixed ? fvals[s] : 0.0;
+        } else if (row >= lb && row < le) {
+            dst[s] = lvals[row - lb];
+        }
     }
+}
+}   // namespace
+
+void EcsimFieldSystem::prolong_local(const Field3d& local_values, const Field3d& fixed, Field3d& field) {
+    RECORD_TIMER;
+    prolong_owned_rows<true>(local_grid_.local_storage_rows(), local_row_unknown_, local_begin_,
+                             local_begin_ + local_n_, local_values.data().data(), fixed.data().data(),
+                             field.data().data());
+    exchange_halo(field);
+}
+
+void EcsimFieldSystem::prolong_owned(const Field3d& local_values, Field3d& field) const {
+    RECORD_TIMER;
+    prolong_owned_rows<false>(local_grid_.local_storage_rows(), local_row_unknown_, local_begin_,
+                              local_begin_ + local_n_, local_values.data().data(), nullptr, field.data().data());
+}
+
+void EcsimFieldSystem::prolong_local(const Field3d& local_values, Field3d& field) {
+    prolong_owned(local_values, field);
+    exchange_halo(field);
 }

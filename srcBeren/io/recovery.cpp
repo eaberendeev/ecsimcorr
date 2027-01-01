@@ -14,8 +14,10 @@
 #include <source_location>
 #include <stdexcept>
 #include <system_error>
+#include <vector>
 
 #include "io/field_io.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 
 namespace {
@@ -26,34 +28,100 @@ const std::filesystem::path previous = ".Recovery_old";
 const std::filesystem::path manifest = "checkpoint.json";
 
 constexpr int particle_format = 1;
+constexpr int64_t mpi_particle_chunk = 65536;
 
 std::string particle_header(const std::string& name) {
     return "Beren3D particles " + std::to_string(particle_format) + " " + std::to_string(sizeof(Particle)) + " " +
            name + "\n";
 }
 
+void write_local_particles_to_stream(const ParticlesArray& particles, std::ofstream& file) {
+    std::vector<Particle> buffer;
+    const CellArray<ParticleBin>& cells = particles.cells();
+    for (int64_t lc = 0; lc < cells.local_size(); ++lc) {
+        const ParticleBin& bucket = cells.data()[lc];
+        if (!bucket.empty()) {
+            const int count = static_cast<int>(bucket.size());
+            buffer.resize(static_cast<size_t>(count));
+            for (int i = 0; i < count; ++i) {
+                buffer[static_cast<size_t>(i)] = bucket.get(i);
+            }
+            file.write(reinterpret_cast<const char*>(buffer.data()),
+                       static_cast<std::streamsize>(buffer.size() * sizeof(Particle)));
+        }
+    }
+}
+
 int64_t write_particles(const ParticlesArray& particles, const std::filesystem::path& filename) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
 
+    const int nprocs = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
     const int64_t count = particles.get_total_num_of_particles();
     const std::string header = particle_header(particles.name());
 
-    std::ofstream file(filename, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Cannot open " + filename.string());
-    }
-
-    file << header;
-    file.write(reinterpret_cast<const char*>(&count), sizeof(count));
-    for (int cell = 0; cell < particles.size(); ++cell) {
-        const std::vector<Particle>& bucket = particles(cell);
-        if (!bucket.empty()) {
-            file.write(reinterpret_cast<const char*>(bucket.data()), bucket.size() * sizeof(Particle));
+    std::ofstream file;
+    if (Mpi::is_root()) {
+        file.open(filename, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("Cannot open " + filename.string());
         }
     }
-    close_output(file, filename);
 
-    const int64_t bytes = header.size() + sizeof(count) + count * sizeof(Particle);
+    if (rank != 0) {
+        const CellArray<ParticleBin>& cells = particles.cells();
+        std::vector<Particle> chunk;
+        chunk.reserve(static_cast<size_t>(mpi_particle_chunk));
+        auto flush_chunk = [&]() -> void {
+            if (chunk.empty()) {
+                return;
+            }
+            const int n = static_cast<int>(chunk.size());
+            Mpi::send(&n, 1, 0, Mpi::Tag::Recovery);
+            Mpi::send(chunk.data(), n, 0, Mpi::Tag::Recovery);
+            chunk.clear();
+        };
+        for (int64_t lc = 0; lc < cells.local_size(); ++lc) {
+            const ParticleBin& bucket = cells.data()[lc];
+            const int bucket_size = static_cast<int>(bucket.size());
+            for (int i = 0; i < bucket_size; ++i) {
+                chunk.push_back(bucket.get(i));
+                if (static_cast<int64_t>(chunk.size()) == mpi_particle_chunk) {
+                    flush_chunk();
+                }
+            }
+        }
+        flush_chunk();
+        const int done = 0;
+        Mpi::send(&done, 1, 0, Mpi::Tag::Recovery);
+    } else {
+        file << header;
+        file.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        write_local_particles_to_stream(particles, file);
+
+        std::vector<Particle> recv_chunk;
+        for (int r = 1; r < nprocs; ++r) {
+            while (true) {
+                int n = 0;
+                Mpi::recv(&n, 1, r, Mpi::Tag::Recovery);
+                if (n <= 0) {
+                    break;
+                }
+                recv_chunk.resize(static_cast<size_t>(n));
+                Mpi::recv(recv_chunk.data(), n, r, Mpi::Tag::Recovery);
+                file.write(reinterpret_cast<const char*>(recv_chunk.data()),
+                           static_cast<std::streamsize>(recv_chunk.size() * sizeof(Particle)));
+            }
+        }
+        close_output(file, filename);
+    }
+
+    if (rank != 0) {
+        return 0;
+    }
+
+    const int64_t bytes =
+        static_cast<int64_t>(header.size() + sizeof(count)) + count * static_cast<int64_t>(sizeof(Particle));
     timer.flat.m = bytes;
 
     return bytes;
@@ -144,60 +212,91 @@ void read_particles_from_recovery(ParticlesArray& particles) {
         throw std::runtime_error("Cannot open recovery particles: " + filename.string());
     }
 
-    const int64_t size = file.tellg();
-    file.seekg(0);
-    const int64_t count = read_particle_count(file, size, filename, particles.name());
+    int64_t count = 0;
+    int64_t payload = 0;
+    if (Mpi::is_root()) {
+        const int64_t size = file.tellg();
+        file.seekg(0);
+        count = read_particle_count(file, size, filename, particles.name());
+        payload = file.tellg();
+    }
+    Mpi::bcast(count);
+    Mpi::bcast(payload);
 
     const Domain& domain = particles.get_domain();
-    constexpr int64_t batch_size = 4096;
-    std::vector<Particle> buffer(std::min<int64_t>(batch_size, count));
-
-    for (int64_t remaining = count; remaining > 0;) {
-        const int64_t batch = std::min(remaining, batch_size);
-        file.read(reinterpret_cast<char*>(buffer.data()), batch * sizeof(Particle));
+    const int ranks = Mpi::num_procs();
+    const int rank = Mpi::proc_rank();
+    // Read consecutive pieces of the same window. Alltoallv delivers them in
+    // source-rank order, preserving file order within each cell after restart.
+    const int64_t window = std::min<int64_t>(65536LL * ranks, 1048576);
+    std::vector<Particle> batch;
+    int64_t bytes = 0;
+    for (int64_t first = 0; first < count; first += window) {
+        const int64_t length = std::min(window, count - first);
+        const int64_t begin = length * rank / ranks;
+        const int64_t end = length * (rank + 1) / ranks;
+        batch.resize(static_cast<size_t>(end - begin));
+        file.seekg(payload + (first + begin) * static_cast<int64_t>(sizeof(Particle)));
+        if (!batch.empty()) {
+            file.read(reinterpret_cast<char*>(batch.data()),
+                      static_cast<std::streamsize>(batch.size() * sizeof(Particle)));
+        }
+        bytes += static_cast<int64_t>(batch.size() * sizeof(Particle));
         if (!file) {
             throw std::runtime_error("Truncated recovery particles: " + filename.string());
         }
-        for (int64_t i = 0; i < batch; ++i) {
-            const Particle& particle = buffer[i];
+        for (const Particle& p : batch) {
+            bool valid = domain.contains(p.coord);
             for (int d = 0; d < 3; ++d) {
-                if (!std::isfinite(particle.coord[d]) || !std::isfinite(particle.velocity[d])) {
-                    throw std::runtime_error("Non-finite recovery particle: " + filename.string());
-                }
+                valid = valid && std::isfinite(p.coord[d]) && std::isfinite(p.velocity[d]);
             }
-            if (!domain.contains(particle.coord)) {
-                throw std::runtime_error("Recovery particle outside the domain: " + filename.string());
+            if (!valid) {
+                throw std::runtime_error("Invalid recovery particle: " + filename.string());
             }
-            particles.add_particle(particle);
         }
-        remaining -= batch;
+        particles.restore_collective(batch);
     }
-
-    if (file.peek() != std::ifstream::traits_type::eof()) {
-        throw std::runtime_error("Trailing data in recovery particles: " + filename.string());
-    }
-
-    timer.flat.m = size;
+    timer.flat.m = bytes;
 }
 
 void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species& species, int timestep,
                     std::optional<double> pending_dt) {
     timer::commonTimer timer(std::source_location::current().function_name(), -1, timer::MeasureUnit::byte);
 
-    std::filesystem::remove_all(staging);
     int64_t bytes = 0;
 
-    try {
-        std::filesystem::create_directories(staging / "Fields");
-        std::filesystem::create_directories(staging / "Particles");
+    // Species is an unordered_map whose iteration order can differ across ranks;
+    // iterate in deterministic sorted name order for MPI send/recv matching.
+    std::set<std::string> names;
+    for (const Species::value_type& entry : species) {
+        names.insert(entry.first);
+    }
 
-        std::set<std::string> names;
-        for (const Species::value_type& entry : species) {
-            const ParticlesArray& particles = *entry.second;
-            bytes += write_particles(particles, staging / "Particles" / (particles.name() + ".backup"));
-            names.insert(particles.name());
+    struct StagingGuard {
+        ~StagingGuard() {
+            if (active) {
+                std::error_code ec;
+                std::filesystem::remove_all(staging, ec);
+            }
         }
 
+        bool active = false;
+    };
+
+    StagingGuard staging_guard;
+    if (Mpi::is_root()) {
+        std::filesystem::remove_all(staging);
+        std::filesystem::create_directories(staging / "Fields");
+        std::filesystem::create_directories(staging / "Particles");
+        staging_guard.active = true;
+    }
+
+    for (const std::string& name : names) {
+        const ParticlesArray& particles = *species.at(name);
+        bytes += write_particles(particles, staging / "Particles" / (particles.name() + ".backup"));
+    }
+
+    if (Mpi::is_root()) {
         write_field_to_file(staging / "Fields/FieldE.backup", fieldE);
         write_field_to_file(staging / "Fields/FieldB.backup", fieldB);
 
@@ -206,19 +305,17 @@ void write_recovery(const Field3d& fieldE, const Field3d& fieldB, const Species&
             checkpoint["pending_dt"] = *pending_dt;
         }
         bytes += write_manifest(staging / manifest, checkpoint);
-    } catch (...) {
-        std::error_code ec;
-        std::filesystem::remove_all(staging, ec);
-        throw;
-    }
 
-    // Replace the previous checkpoint only after every new file is closed, then drop the old data.
-    std::filesystem::remove_all(previous);
-    if (std::filesystem::exists(destination)) {
-        std::filesystem::rename(destination, previous);
+        // Replace the previous checkpoint only after every new file is closed, then drop the old data.
+        std::filesystem::remove_all(previous);
+        if (std::filesystem::exists(destination)) {
+            std::filesystem::rename(destination, previous);
+        }
+        std::filesystem::rename(staging, destination);
+        staging_guard.active = false;
+        std::filesystem::remove_all(previous);
     }
-    std::filesystem::rename(staging, destination);
-    std::filesystem::remove_all(previous);
+    Mpi::barrier();
 
-    timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (int64_t(fieldE.capacity()) + fieldB.capacity());
+    timer.flat.m = bytes + 6 * sizeof(int) + sizeof(double) * (fieldE.size() + fieldB.size());
 }

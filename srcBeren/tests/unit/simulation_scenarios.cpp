@@ -55,12 +55,12 @@ class PeriodicPlasma : public Scheme {
     void make_diagnostic(int step) override {
         Scheme::make_diagnostic(step);
         for (const auto* field : {&this->fieldEn, &this->fieldBn}) {
-            for (int i = 0; i < field->capacity(); ++i) {
+            for (int64_t i = 0; i < field->size(); ++i) {
                 observed_state.push_back((*field)[i]);
             }
         }
         for (const auto& [name, species] : this->species) {
-            for (int i = 0; i < species->currentOnGrid.capacity(); ++i) {
+            for (int64_t i = 0; i < species->currentOnGrid.size(); ++i) {
                 observed_state.push_back(species->currentOnGrid[i]);
             }
             for (int cell = 0; cell < species->size(); ++cell) {
@@ -127,8 +127,7 @@ class PeriodicPlasma : public Scheme {
         check::near(energy_error, 0, energy_tolerance, "periodic total energy changed");
         if constexpr (std::is_same_v<Scheme, SimulationEcsimCorr>) {
             if (step > 0) {
-                Eigen::VectorXd div_current(this->domain.total_size());
-                spmv(this->maxwell.divE, this->fieldJe.data(), div_current);
+                const Eigen::VectorXd div_current = assemble_maxwell_stencils(this->domain, this->bc_handler).divE * this->fieldJe.data();
                 if (step % 3 == 0) {
                     const Eigen::VectorXd residual = (charge.data() - previous_charge.data()) / dt + div_current;
                     expected_continuity.push_back({step * dt, residual.norm(), residual.cwiseAbs().maxCoeff()});

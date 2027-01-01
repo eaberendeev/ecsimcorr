@@ -201,6 +201,39 @@ struct Geometry {
         return reflected;
     }
 
+    // Specularly reflects velocity v across the normal of the given face at point p.
+    Vector3R reflect_velocity_from_face(Face face, const Vector3R& p, const Vector3R& v) const {
+        Vector3R reflected = v;
+        switch (face) {
+            case Face::XMIN:
+            case Face::XMAX:
+                reflected.x() = -v.x();
+                break;
+            case Face::YMIN:
+            case Face::YMAX:
+                reflected.y() = -v.y();
+                break;
+            case Face::ZMIN:
+            case Face::ZMAX:
+                reflected.z() = -v.z();
+                break;
+            case Face::CYLINDER: {
+                const double dx = p.x() - cyl_center.x();
+                const double dy = p.y() - cyl_center.y();
+                const double r2 = dx * dx + dy * dy;
+                if (r2 > 0.0) {
+                    const double factor = 2.0 * (v.x() * dx + v.y() * dy) / r2;
+                    reflected.x() = v.x() - factor * dx;
+                    reflected.y() = v.y() - factor * dy;
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        return reflected;
+    }
+
     // Простое отражение точки от границы области.
     // Последовательно проверяет все грани и отражает точку от тех,
     // за которыми она оказалась. Результат гарантированно лежит внутри

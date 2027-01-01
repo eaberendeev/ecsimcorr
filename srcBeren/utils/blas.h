@@ -1,6 +1,9 @@
+#pragma once
+
 #include <omp.h>
 
 #include <Eigen/Dense>
+#include <type_traits>
 
 #include "runtime/profiler.h"
 
@@ -11,11 +14,11 @@ static inline bool useOmp(int size) {
 }
 
 // Dot of 2 vectors with run-to run reproducibility in the same vector and omp configuration
-template <typename T, typename inner_t = double>
-static inline T dot(const Eigen::VectorX<T>& x, const Eigen::VectorX<T>& y) {
+template <typename x_t, typename y_t, typename inner_t = double>
+static inline inner_t dot(const x_t& x, const y_t& y) {
     assert(x.rows() == y.rows());
     const int size = x.rows();
-    RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(2 * size * sizeof(x[0]), timer::MeasureUnit::byte);
 
     inner_t res = inner_t{0};
 
@@ -49,14 +52,14 @@ static inline T dot(const Eigen::VectorX<T>& x, const Eigen::VectorX<T>& y) {
         }
     }
 
-    return static_cast<T>(res);
+    return res;
 }
 
 // Squared norm of vector with run-to run reproducibility in the same vector and omp configuration
-template <typename T, typename inner_t = double>
-static inline T squaredNorm(const Eigen::VectorX<T>& x) {
+template <typename x_t, typename inner_t = double>
+static inline inner_t squaredNorm(const x_t& x) {
     const int size = x.rows();
-    RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(size * sizeof(x[0]), timer::MeasureUnit::byte);
 
     inner_t res = inner_t{0};
 
@@ -86,16 +89,16 @@ static inline T squaredNorm(const Eigen::VectorX<T>& x) {
         }
     }
 
-    return static_cast<T>(res);
+    return res;
 }
 
 // If ||x||!=0, then returns dot(x, y)/||x||^2; else returns 0. Hold run-to run reproducibility for the same vectors and
 // omp configuration
-template <typename T, typename inner_t = double>
-static inline T normalizedDot(const Eigen::VectorX<T>& x, const Eigen::VectorX<T>& y) {
+template <typename x_t, typename y_t, typename inner_t = double>
+static inline inner_t normalizedDot(const x_t& x, const y_t& y) {
     assert(x.rows() == y.rows());
     const int size = x.rows();
-    RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(2 * size * sizeof(x[0]), timer::MeasureUnit::byte);
 
     inner_t dot = inner_t{0};
     inner_t squaredNorm = inner_t{0};
@@ -141,25 +144,27 @@ static inline T normalizedDot(const Eigen::VectorX<T>& x, const Eigen::VectorX<T
     }
 
     if (squaredNorm == 0) {
-        return T{0};
+        return inner_t{0};
     } else {
-        return static_cast<T>(dot / squaredNorm);
+        return dot / squaredNorm;
     }
 }
 
-template <typename T>
-static inline void fill(Eigen::VectorX<T>& a, T value) {
-    const int size = a.rows();
+template <typename T, typename x_t>
+static inline void fill(x_t& x, T value) {
+    static_assert(std::is_same_v<T, std::remove_reference_t<decltype(x[0])>>);
+
+    const int size = x.rows();
     RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
 #pragma omp parallel for if (useOmp(size))
     for (int i = 0; i < size; ++i) {
-        a[i] = value;
+        x[i] = value;
     }
 }
 
 // a *= coeff
-template <typename T>
-static inline void scale(Eigen::VectorX<T>& a, T coeff) {
+template <typename T, typename x_t>
+static inline void scale(x_t& a, T coeff) {
     const int size = a.rows();
     RECORD_TIMER_PARAMS(size * sizeof(T), timer::MeasureUnit::byte);
 #pragma omp parallel for if (useOmp(size))
@@ -169,8 +174,8 @@ static inline void scale(Eigen::VectorX<T>& a, T coeff) {
 }
 
 // y = alpha * x + beta * y
-template <typename T, typename inner_t = double>
-static inline void axpby(T alpha, const Eigen::VectorX<T>& x, T beta, Eigen::VectorX<T>& y) {
+template <typename T, typename x_t, typename y_t, typename inner_t = double>
+static inline void axpby(T alpha, const x_t& x, T beta, y_t& y) {
     assert(x.rows() == y.rows());
     const int size = x.rows();
     RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
@@ -196,9 +201,8 @@ static inline void axpby(T alpha, const Eigen::VectorX<T>& x, T beta, Eigen::Vec
 }
 
 // z = alpha * x + beta * y
-template <typename T, typename inner_t = double>
-static inline void sum(const T alpha, const Eigen::VectorX<T>& x, const T beta, const Eigen::VectorX<T>& y,
-                       Eigen::VectorX<T>& z) {
+template <typename T, typename x_t, typename y_t, typename z_t, typename inner_t = double>
+static inline void sum(const T alpha, const x_t& x, const T beta, const y_t& y, z_t& z) {
     assert(x.rows() == y.rows() && x.rows() == z.rows());
     const int size = x.rows();
     RECORD_TIMER_PARAMS(2 * size * sizeof(T), timer::MeasureUnit::byte);
@@ -222,11 +226,12 @@ static inline void sum(const T alpha, const Eigen::VectorX<T>& x, const T beta, 
 }
 
 // y = x
-template <typename T1, typename T2>
-static inline void copy(const Eigen::VectorX<T1>& x, Eigen::VectorX<T2>& y) {
+template <typename x_t, typename y_t>
+static inline void copy(const x_t& x, y_t& y) {
     assert(x.rows() == y.rows());
     const int size = x.rows();
-    RECORD_TIMER_PARAMS(size * std::max(sizeof(T1), sizeof(T2)), timer::MeasureUnit::byte);
+    using T2 = std::remove_reference_t<decltype(y[0])>;
+    RECORD_TIMER_PARAMS(size * std::max(sizeof(x[0]), sizeof(T2)), timer::MeasureUnit::byte);
 
 #pragma omp parallel for if (useOmp(size))
     for (int i = 0; i < size; ++i) {

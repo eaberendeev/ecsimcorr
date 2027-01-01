@@ -2,6 +2,7 @@
 
 #include "fields/field_boundaries.h"
 #include "particles/particle_boundaries.h"
+#include "simulation/boundary_conditions/zero_mask.h"
 
 class OpenBoundaryConditionArray : public FieldBoundaryCondition, public ParticleBoundaryCondition {
    public:
@@ -26,7 +27,8 @@ class OpenBoundaryConditionArray : public FieldBoundaryCondition, public Particl
         epss_[0] = 1e-10;
     }
 
-    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
+    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                           int row_offset = 0, int num_rows = -1) override;
     ParticleFateResult classify_particle(const Particle& p, const ParticlesArray& particles, const Domain& domain,
                                          Face hit_face = Face::UNAVAILABLE) const override;
 
@@ -40,6 +42,8 @@ class OpenBoundaryConditionArray : public FieldBoundaryCondition, public Particl
 
    private:
     struct Unavailable {};
+
+    boundary_detail::ZeroMask zero_mask_;
 
    public:
     std::array<double, maxBc> gaps_;
@@ -55,6 +59,10 @@ class PeriodicBoundaryCondition : public FieldBoundaryCondition {
     PeriodicBoundaryCondition(Face face) : FieldBoundaryCondition(face) {
     }
 
+    bool is_periodic_condition() const override {
+        return true;
+    }
+
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override;
 };
 
@@ -63,7 +71,8 @@ class OpenBoundaryCondition : public FieldBoundaryCondition, public ParticleBoun
     OpenBoundaryCondition(Face face, double gap = 0.0) : FieldBoundaryCondition(face), gap_(gap), eps_(1.e-10) {
     }
 
-    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
+    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                           int row_offset = 0, int num_rows = -1) override;
     ParticleFateResult classify_particle(const Particle& p, const ParticlesArray& particles, const Domain& domain,
                                          Face hit_face = Face::UNAVAILABLE) const override;
 
@@ -75,6 +84,9 @@ class OpenBoundaryCondition : public FieldBoundaryCondition, public ParticleBoun
 
     double gap_;
     double eps_;
+
+   private:
+    boundary_detail::ZeroMask zero_mask_;
 };
 
 // Отражение электронов на Z-границе: если электрон внутри центрального круга
@@ -133,7 +145,7 @@ class Er0Condition : public OpenBoundaryCondition {
           mode_(mode == "solv" ? Er0Mode::Solve : Er0Mode::Overwrite) {
     }
 
-    void init_electric_field(Field3d& fieldE, const Domain& domain) const override;
+    void init_electric_field(Field3d& fieldE, const Domain& domain) override;
 
     void apply_to_fields(Field3d& field, FieldType field_type, const Domain& domain) override {
         OpenBoundaryCondition::apply_to_fields(field, field_type, domain);
@@ -142,9 +154,10 @@ class Er0Condition : public OpenBoundaryCondition {
         }
     }
 
-    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index) override;
+    void apply_to_operator(Operator& mat, const Domain& domain, const std::vector<int>& storage_index,
+                           int row_offset = 0, int num_rows = -1) override;
 
-    void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& entries, const Domain& domain) const override {
+    void collect_electric_dirichlet(std::vector<ElectricDirichletEntry>& entries, const Domain& domain) override {
         if (mode_ != Er0Mode::Solve) {
             return;
         }
@@ -154,7 +167,7 @@ class Er0Condition : public OpenBoundaryCondition {
    private:
     // Единый источник геометрии: нули на всём открытом слое грани и профиль
     // кольца в предписанных Ex/Ey. Результат кешируется (домен неизменен).
-    void collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain) const;
+    void collect_entries(std::vector<ElectricDirichletEntry>& out, const Domain& domain);
 
     // Potential with Er = -d(potential)/dr, zero outside the profile.
     double potential(double radius) const;
@@ -165,8 +178,8 @@ class Er0Condition : public OpenBoundaryCondition {
     double width_;            // L: ширина кольца
     double potential_drop_;   // dPhi (уже поделён на SGS::MC2 при разборе JSON)
     Er0Mode mode_;
-    mutable std::vector<ElectricDirichletEntry> entries_;
-    mutable bool entriesReady_ = false;
+    std::vector<ElectricDirichletEntry> entries_;
+    bool entriesReady_ = false;
 };
 
 // Coordinates transport, sparse wall events and deterministic secondary emission.

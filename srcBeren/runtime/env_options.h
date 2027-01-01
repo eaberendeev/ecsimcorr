@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -96,9 +97,18 @@ static inline int timeredSimSteps() {
     return res;
 }
 
-static inline bool useMixedPrecision() {
-    const static bool res = getenvParsed<bool>("USE_MIXED_PRECISION", true);
+static inline std::optional<bool> useMixedPrecisionEnv() {
+    const static std::optional<bool> res = []() -> std::optional<bool> {
+        if (getenv("USE_MIXED_PRECISION") == nullptr) {
+            return std::nullopt;
+        }
+        return getenvParsed<bool>("USE_MIXED_PRECISION", true);
+    }();
     return res;
+}
+
+static inline bool useMixedPrecision() {
+    return useMixedPrecisionEnv().value_or(true);
 }
 
 static inline int64_t timerThresholdNs() {

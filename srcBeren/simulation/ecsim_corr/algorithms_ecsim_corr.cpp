@@ -6,27 +6,27 @@
 #include "fields/solverSLE.h"
 #include "particles/particle_path.h"
 #include "runtime/log_macros.h"
+#include "runtime/mpi_comm.h"
 #include "simulation_ecsim_corr.h"
 
-void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
-                                                                double predictor_power) {
+double SimulationEcsimCorr::velocity_scale(const ParticlesArray& sort, double dt, double predictor_power,
+                                           std::optional<double> kinetic) const {
     RECORD_TIMER;
     if (sort.is_neutral()) {
-        return;
+        return 1.0;
     }
-
-    const Field3d fieldEp_corr_full = 0.5 * (fieldE + fieldEn) + fieldE_external;
 
     const auto& currentOnGrid = sort.currentOnGrid;
     const auto& domain = sort.get_domain();
-
     const IndexRange irange = bc_handler.active_range(domain.grid);
 
-    const double corrected_field_power = dot_product_sum(fieldEp_corr_full, currentOnGrid, irange);
+    // Fused <0.5*(E + En) + E_ext, J> over owned [lo, hi) ∩ active_range (zero temporaries).
+    const Field3d* e_ext = (has_external_E_ && fieldE_external.size() == fieldE.size()) ? &fieldE_external : nullptr;
+    const double corrected_field_power = midpoint_dot_product_sum(fieldE, fieldEn, currentOnGrid, irange, e_ext);
 
-    const double energyK = sort.get_kinetic_energy();
+    const double energyK = kinetic ? *kinetic : sort.get_kinetic_energy();
     if (energyK <= 0.0) {
-        return;
+        return 1.0;
     }
     // K' is the kinetic energy after the Boris predictor, including particles
     // whose saved wall fate has not yet been applied. Both P values are powers
@@ -42,62 +42,59 @@ void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& 
 
     LOG_STEP("  lambda " << sort.name() << "=" << lambda << "\n");
 
-    int64_t totalParticles = 0;
-    timer::FlatTimer timerWrap("OMP section wrap");
-#pragma omp parallel reduction(+ : totalParticles)
-    {
-        timer::FlatTimer timerOMP("OMP section", sort.size());
-#pragma omp for schedule(dynamic, sort.omp_granularity())
-        for (auto pk = 0; pk < sort.size(); ++pk) {
-            std::vector<Particle>& currVec = sort(pk);
-            totalParticles += currVec.size();
-            for (auto& particle : currVec) {
-                particle.velocity = lambda * particle.velocity;
-            }
-        }
-
-        timerOMP.m = sizeof(double) * 3 * totalParticles;
-        timerOMP.unit = timer::MeasureUnit::byte;
-    }
-    timerWrap.m = sizeof(double) * 3 * totalParticles;
-    timerWrap.unit = timer::MeasureUnit::byte;
-    timerWrap.finish();
+    return lambda;
 }
 
-Field3d SimulationEcsimCorr::endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt) {
+void SimulationEcsimCorr::rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt,
+                                                                double predictor_power, std::optional<double> kinetic) {
     RECORD_TIMER;
-    Field3d rhs = E + dt * (maxwell.curlB * B - J) + field_system.M * E;
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
-    impose_dirichlet_rhs(rhs, bc_handler.electric_dirichlet(domain), domain);
-    return rhs;
+    const double lambda = velocity_scale(sort, dt, predictor_power, kinetic);
+    sort.scale_velocities(lambda);
 }
 
 void SimulationEcsimCorr::solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B,
-                                                                      const Field3d& J, const double dt) {
+                                                                      const Field3d& J, const double dt,
+                                                                      const Field3d* precomputed_curlB) {
     RECORD_TIMER;
 
-    const Field3d rhs = endpoint_rhs(E, B, J, dt);
-    Field3d solution = field_system.restrict(E);
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(field_system.IM, field_system.restrict_rhs(rhs),
-                                                                    solution, solution);
-    field_system.prolong(solution, rhs, En);
+    if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
+        field_system.allocate_field(rhs_scratch_, E.nd());
+    }
+    if (precomputed_curlB) {
+        field_system.endpoint_rhs(E, *precomputed_curlB, J, dt, rhs_scratch_);
+    } else {
+        Field3d curlB_tmp;
+        field_system.allocate_field(curlB_tmp, B.nd());
+        field_system.compute_curlB(B, curlB_tmp);
+        field_system.endpoint_rhs(E, curlB_tmp, J, dt, rhs_scratch_);
+    }
+    const Field3d rhs_local = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
+    Field3d solution = field_system.restrict_local(E);
+    const double err = field_system.solve_maxwell(rhs_local, solution);
+    field_system.prolong_local(solution, rhs_scratch_, En);
     LOG_STEP("  corr solver error=" << err << "\n");
 }
 
 bool has_wall_births(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries) {
+    int any = 0;
     for (const std::pair<const std::string, std::vector<EmittedParticle>>& entry : secondaries) {
         for (const EmittedParticle& born : entry.second) {
             if (born.birth_face != Face::UNAVAILABLE) {
-                return true;
+                any = 1;
+                break;
             }
         }
+        if (any != 0) {
+            break;
+        }
     }
-    return false;
+    Mpi::allreduce(any, Mpi::Op::Max);
+    return any != 0;
 }
 
 void deposit_wall_birth_current(const std::unordered_map<std::string, std::vector<EmittedParticle>>& secondaries,
                                 const std::unordered_map<std::string, std::unique_ptr<ParticlesArray>>& species,
-                                const Domain& domain, double dt, Field3d& fieldJ) {
+                                const Domain& domain, double dt, Field3d& fieldJ, const std::array<bool, 3>& periodic) {
     RECORD_TIMER;
     constexpr ShapeFunction shape = ShapeKernel<SHAPE_CH>::weight;
     constexpr int SMAX = 4;
@@ -121,7 +118,7 @@ void deposit_wall_birth_current(const std::unordered_map<std::string, std::vecto
                         CurrentBuffer<SMAX> buffer;
                         buffer.zero();
                         decompose_esirkepov_current(a, b, q.x(), q.y(), q.z(), buffer);
-                        flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin));
+                        flush_current_buffer(fieldJ, buffer, to_storage_index(a.origin), domain.grid, periodic);
                     });
             }
         }

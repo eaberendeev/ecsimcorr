@@ -29,14 +29,12 @@ class SimulationEcsimBase : public Simulation {
                         char** argv);
     ~SimulationEcsimBase();
     void init_fields() override;
+    void init_particles(const nlohmann::json& j) override;
     void prepare_step(const int timestep) override;
     void make_step(const int timestep) override = 0;
     virtual void diagnostic_values(Diagnostics& diagnostic) const = 0;
     void make_diagnostic(const int timestep) override;
     void finalize() override;
-    // Right-hand side of (I-M) E = storage_rhs on the unknowns: imposes the er0
-    // Dirichlet rows on storage_rhs, whose fixed components then hold E there.
-    Field3d restrict_field_rhs(Field3d& storage_rhs) const;
     // Returns the predictor matrix I-M+L; it stays valid until the next predictor_matrix() call.
     const Operator& predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex, const Field3d& B,
                                            Field3d& J);
@@ -62,10 +60,25 @@ class SimulationEcsimBase : public Simulation {
     // энергия полей, поглощённая damping-слоями на текущем шаге
     double dampingEnergy_ = 0;
 
+    // curl(B) computed during predict_electric_field, reused by Corr endpoint RHS in the same step.
+    Field3d step_curlB_;
+    // Reusable storage-sized scratch for predictor/endpoint RHS and E_full (zero per-step allocs).
+    Field3d rhs_scratch_;
+    Field3d fieldE_full_scratch_;
+    bool has_external_E_ = false;
+
    protected:
     bool charge_continuity_requested(int timestep);
     virtual void prepare_diagnostic_currents() = 0;
     EnergyFields energy_fields() const;
+    // Returns fieldEp directly when no external E is active, or fieldEp + fieldE_external in scratch.
+    const Field3d& total_predicted_electric_field();
+    // Faraday advance B^{n+1} = B^n - (dt/2) curl(E^n + E^{n+1}) with magnetic BCs and halo sync.
+    void advance_magnetic_field();
+    // Flush wall-emitted secondaries, exchange cross-rank migrants, and reduce per-step stats.
+    void commit_step_secondaries();
+    // Clear, deposit instantaneous point current, reduce across halos, and apply nonperiodic BCs.
+    void deposit_species_point_current(ParticlesArray& sp);
     Field3d fieldE0;   // поле-шаблон Дирихле: на кольце er0 стоит предписанное значение, вне кольца нули
     // <E0,Jp_raw> before the current mask, in code energy/time units.
     // Overwritten during response assembly each step; dt times this value

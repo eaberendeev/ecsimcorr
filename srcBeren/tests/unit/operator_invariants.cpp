@@ -121,7 +121,7 @@ void yee_curl_and_divergence_match_known_fields() {
         }
         std::mt19937 engine(17);
         std::uniform_real_distribution<double> uniform(-1, 1);
-        for (int i = 0; i < e.capacity(); ++i) {
+        for (int64_t i = 0; i < e.size(); ++i) {
             e[i] = uniform(engine);
         }
         const Eigen::VectorXd identity = div * (curl_b * e.data());
@@ -151,7 +151,7 @@ void periodic_overlap_counts_each_deposit_once() {
             PeriodicBoundaryCondition boundary(faces[axis]);
             for (int components : {1, 3}) {
                 Field3d field(sizes, components);
-                for (int i = 0; i < field.capacity(); ++i) {
+                for (int64_t i = 0; i < field.size(); ++i) {
                     field[i] = 0.2 + std::sin(0.37 * i);
                 }
                 const Field3d before = field;
@@ -194,7 +194,7 @@ void periodic_corner_overlap_preserves_total() {
     }
     FieldBoundaryConditions boundaries(std::move(conditions), {true, true, true});
     Field3d density(domain.size(), 1);
-    for (int i = 0; i < density.capacity(); ++i) {
+    for (int64_t i = 0; i < density.size(); ++i) {
         density[i] = 0.2 + std::sin(0.37 * i);
     }
     const Field3d original = density;
@@ -235,7 +235,7 @@ void periodic_response_on_unknowns_sums_images() {
         conditions.push_back(std::make_unique<PeriodicBoundaryCondition>(Face::YMIN));
         FieldBoundaryConditions boundaries(std::move(conditions), {true, true, false});
         EcsimFieldSystem system;
-        system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.3, boundaries);
+        system.init(domain, 0.3, boundaries);
 
         Species species;
         ParticlesArray& sp =
@@ -248,13 +248,16 @@ void periodic_response_on_unknowns_sums_images() {
                                      Vector3R::Constant(0.0)));
         }
         Field3d b(domain.size(), 3);
-        for (int i = 0; i < b.capacity(); ++i) {
+        for (int64_t i = 0; i < b.size(); ++i) {
             b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
         }
 
         const int n = 3 * domain.total_size();
         std::vector<int> storage(n);
         std::iota(storage.begin(), storage.end(), 0);
+        const std::vector<int> no_rows;
+        const Operator empty = ecsim_response::response_pattern(domain, {}, storage, storage, {}, nullptr, &no_rows);
+        check::require(empty.rows() == 0 && empty.cols() == n, "rank without response rows");
         Operator raw = ecsim_response::response_pattern(domain, {false, false, false}, storage, storage);
         const ecsim_response::ResponseLayout raw_layout =
             ecsim_response::response_layout(raw, domain, storage, storage);
@@ -289,7 +292,7 @@ void predictor_matrix_matches_pruned_sum() {
     domain.init(Vector3I(6, 5, 4), Vector3R(0.7, 1.1, 0.9));
     FieldBoundaryConditions boundaries;
     EcsimFieldSystem system;
-    system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.3, boundaries);
+    system.init(domain, 0.3, boundaries);
 
     // Particles in a corner only: most rows keep the compact I-M row.
     Species species;
@@ -302,7 +305,7 @@ void predictor_matrix_matches_pruned_sum() {
         sp.add_particle(Particle(Vector3R(1.0 + unit(gen), 1.5 + unit(gen), 1.0 + unit(gen)), Vector3R::Zero()));
     }
     Field3d b(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) {
+    for (int64_t i = 0; i < b.size(); ++i) {
         b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
     }
     Array3D<int8_t> occupied(domain.size());
@@ -355,7 +358,7 @@ static bool covered_response_matches_full(EcsimFieldSystem& system, const Domain
                      Vector3R::Constant(0.1)));
     }
     Field3d b(domain.size(), 3);
-    for (int i = 0; i < b.capacity(); ++i) {
+    for (int64_t i = 0; i < b.size(); ++i) {
         b[i] = 0.2 + 0.1 * std::sin(0.37 * i);
     }
 
@@ -387,7 +390,7 @@ void response_pattern_follows_occupied_cells() {
     domain.init(Vector3I(14, 12, 10), Vector3R(0.7, 1.1, 0.9));
     FieldBoundaryConditions boundaries;
     EcsimFieldSystem system;
-    system.init(assemble_maxwell_stencils(domain, boundaries), domain, 0.3, boundaries);
+    system.init(domain, 0.3, boundaries);
     check::equal(system.L.nonZeros(), system.IM.nonZeros(), "no covered cell: L has the pattern of I-M");
 
     const Vector3R corner_lo(0.7, 1.1, 0.9), corner_hi(2.1, 3.3, 2.7);
@@ -436,8 +439,8 @@ void faraday_uses_both_electric_endpoints() {
     Domain domain;
     domain.init(Vector3I(4, 5, 6), Vector3R(0.7, 1.1, 0.9));
     FieldBoundaryConditions boundaries;
-    MaxwellOperators maxwell;
-    maxwell.init(assemble_maxwell_stencils(domain, boundaries));
+    EcsimFieldSystem maxwell;
+    maxwell.init(domain, 0.2, boundaries);
     Field3d E(domain.size(), 3), En(domain.size(), 3), B(domain.size(), 3), Bn(domain.size(), 3);
     B.data().setConstant(0.3);
     for (int i = 0; i < domain.size().x(); ++i) {
@@ -473,14 +476,17 @@ void field_system_rebuilds_for_changed_timestep() {
     FieldBoundaryConditions boundaries;
     auto stencils = assemble_maxwell_stencils(domain, boundaries);
     EcsimFieldSystem system;
-    system.init(stencils, domain, 0.1, boundaries);
-    const Operator first_M = system.M;
+    system.init(domain, 0.1, boundaries);
+    Operator identity(system.unknowns(), system.unknowns());
+    identity.setIdentity();
+    const Operator first_M = identity - system.IM;
     system.L.setIdentity();
-    system.init(stencils, domain, 0.2, boundaries);
+    system.init(domain, 0.2, boundaries);
     check::require(first_M.norm() > 0, "nontrivial Maxwell operator required");
-    check::near((system.M - 4.0 * first_M).norm(), 0, 1e-13, "Maxwell combination scales as dt squared");
+    check::near((identity - system.IM - 4.0 * first_M).norm(), 0, 1e-13, "Maxwell combination scales as dt squared");
     // On the unknowns, without prescribed rows: IM = I - M restricted to the unknown rows and columns.
-    Eigen::MatrixXd expected = -Eigen::MatrixXd(system.M)(system.storage_index, system.storage_index);
+    const Operator M = -0.25 * 0.2 * 0.2 * stencils.curlB * stencils.curlE;
+    Eigen::MatrixXd expected = -Eigen::MatrixXd(M)(system.storage_index, system.storage_index);
     expected.diagonal().array() += 1.0;
     check::near((Eigen::MatrixXd(system.IM) - expected).norm(), 0, 1e-13, "unconstrained IM=I-M");
     check::near(system.L.norm(), 0, 0, "reinitialization clears the previous plasma response");

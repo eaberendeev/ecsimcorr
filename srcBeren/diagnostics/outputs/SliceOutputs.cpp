@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "runtime/logger.h"
+#include "runtime/mpi_comm.h"
 #include "runtime/profiler.h"
 #include "utils/util.h"
 
@@ -13,11 +14,17 @@
 namespace {
 
 void prepare_field_directory(const std::string& subdirectory) {
+    if (!Mpi::is_root()) {
+        return;
+    }
     ensure_directory(".//Fields");
     ensure_directory(".//Fields//" + subdirectory);
 }
 
 void prepare_species_directories(const std::vector<std::string>& names) {
+    if (!Mpi::is_root()) {
+        return;
+    }
     ensure_directory(".//Particles");
     for (const auto& name : names) {
         ensure_directory(".//Particles//" + name);
@@ -57,16 +64,20 @@ void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
         instantaneous.set_planes(average_.planes());
         instantaneous.count = 1;
     }
-    for (const auto& selected : fields_) {
+    for (const OutputField& selected : fields_) {
+        const FieldSlices planes = sample_slices(average_.planes(), *selected.field, selected.extra);
+        if (!Mpi::is_root()) {
+            continue;
+        }
         if (average_steps_ > 0) {
-            average_.add(selected.basename, *selected.field, selected.extra);
+            average_.add(selected.basename, planes);
         }
         if (write_now) {
-            instantaneous.add(selected.basename, *selected.field, selected.extra);
+            instantaneous.add(selected.basename, planes);
             instantaneous.write(selected.basename, base + selected.basename, timestep / interval_, false);
         }
     }
-    if (average_steps_ > 0) {
+    if (Mpi::is_root() && average_steps_ > 0) {
         ++average_.count;
     }
 
@@ -79,7 +90,7 @@ void Fields2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMe
 
 void Fields2DOutput::finalize() {
     // Дописываем неполное окно усреднения в конце прогона.
-    if (average_.count > 0) {
+    if (Mpi::is_root() && average_.count > 0) {
         write_averages(static_cast<int>(average_.sequence()));
         average_.reset();
     }
@@ -140,7 +151,10 @@ void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticM
         instantaneous.set_planes(average_.planes());
         instantaneous.count = 1;
     }
-    const auto sample = [&](const auto& field, const std::string& basename) {
+    const auto sample = [&](const FieldSlices& field, const std::string& basename) {
+        if (!Mpi::is_root()) {
+            return;
+        }
         if (average_steps_ > 0) {
             average_.add(basename, field);
         }
@@ -161,10 +175,10 @@ void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticM
         } else if (quantity_ == SpeciesGridQuantity::Density) {
             sample(measured.density_slices(name), base + "Density");
         } else {
-            sample(require_species(name).currentOnGrid, base + "Current");
+            sample(sample_slices(average_.planes(), require_species(name).currentOnGrid), base + "Current");
         }
     }
-    if (average_steps_ > 0 && ++average_.count >= average_steps_) {
+    if (Mpi::is_root() && average_steps_ > 0 && ++average_.count >= average_steps_) {
         write_averages(static_cast<int>(average_.sequence()));
         average_.reset();
     }
@@ -172,7 +186,7 @@ void Species2DOutput::output(int timestep, const Diagnostics&, const DiagnosticM
 
 void Species2DOutput::finalize() {
     // Дописываем неполное окно усреднения в конце прогона.
-    if (average_.count > 0) {
+    if (Mpi::is_root() && average_.count > 0) {
         write_averages(static_cast<int>(average_.sequence()));
         average_.reset();
     }
@@ -191,7 +205,7 @@ void TotalGrid2DOutput::request_measurements(int timestep, DiagnosticMeasurement
 }
 
 void TotalGrid2DOutput::output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) {
-    if (timestep % interval_ != 0) {
+    if (timestep % interval_ != 0 || !Mpi::is_root()) {
         return;
     }
     AveragedField2D instantaneous;

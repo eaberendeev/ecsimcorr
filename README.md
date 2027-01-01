@@ -84,6 +84,31 @@ with two steps followed by checkpoint/restart for both schemes, including E/B an
 particle at the restored endpoint and each continued step. It excludes collisions, sources,
 emission and averaging, whose complete runtime state is not currently checkpointed.
 
+## Reading the field update
+
+Start with `SimulationEcsimCorr::make_step`. The equations for each field component
+live in `simulation/ecsim/field_system.cpp`. For example, the predictor evaluates
+
+```cpp
+local_grid_.apply_stencil(curlB_local_, B, [&](int i, double rotB) {
+    curlB[i] = rotB;
+    rhs[i] = E[i] + 0.5 * dt * (rotB - J[i]);
+});
+```
+
+Here `i` addresses the same local component in every field. The grid visits each
+owned output once. The stencil can read adjacent components from the halo.
+The stored curl is reused until B changes. For a pointwise update without a
+stencil, use `for_each_component`. Each update writes only its own component.
+
+`fields/maxwell_operators.cpp` defines the cyclic Yee differences. The scheme
+assembles local rows of both curls. ECSIM also needs the product of the two
+curls, including the intermediate faces touched across a partition boundary.
+The solver imports the unknowns needed for each local matrix product.
+`exchange_halo` copies owner values to neighbors after an update.
+`finalize_deposited_current` adds particle contributions and applies the current
+boundary conditions. A deposited current must be finalized exactly once.
+
 ## ECSIM response assembly
 
 `simulation/ecsim/response/` assembles the Linear ECSIM response from species,
@@ -346,8 +371,12 @@ Outputs read prepared diagnostics, fields and particles without changing them.
 through `request_measurements()`, calculates one `DiagnosticMeasurements` frame, then calls the writers.
 Densities, pressure moments, spectra, charged-species totals and probe interpolation belong to this measurement phase;
 writers only serialize samples and accumulate output windows. Duplicate requests share results.
-A frame lives for one diagnostic call and is never saved in recovery. Pressure uses one reusable scalar
-3D scratch buffer and retains only the union of requested planes; totals also retain only planes.
+A frame lives for one diagnostic call. Field probes interpolate on the owning rank.
+Particle densities include contributions from all ranks whose shape functions
+reach the probe. Slice outputs reduce the requested planes to the writer.
+Pressure accumulates all six moments from the neighboring layers in one pass.
+Restart reads local field boxes and disjoint batches of particle records.
+Particles are delivered to their new owners in file order within each cell.
 ECSIM prepares a point current, while ECSIM-Corr preserves the trajectory current deposited by its step.
 The legacy `pressure_2d` files contain the raw second moment `sum(m*mpw*S*v_a*v_b)`,
 including bulk flow; mean velocity is not subtracted.
@@ -436,7 +465,7 @@ The script will:
 - Generate configuration files (using `gen_config.py`).
 - Create a work directory named according to `DirName` (appended with grid and particle settings).
 - Copy the binary, configuration files, source tree, and utility scripts into the work directory.
-- `cd` into the work directory and launch `beren3d` with `numactl` for optimal memory placement and OpenMP threading.
+- `cd` into the work directory and launch `beren3d` with MPI/OpenMP process-and-thread binding (set `MPI_RANKS` to split `NumProcs` across ranks; `run.sh` detects Open MPI vs MPICH/Hydra to assign disjoint cores per rank, and `MPI_BIND_ARGS` overrides the binding flags).
 
 Note: For Debug builds, the binary is left in `_build_debug/bin` and run directly from there (no work directory is created).
 
@@ -613,6 +642,12 @@ The former `diagnostics/Timer` and its `Performance/globalFunctions.time` output
 have been removed; existing `RECORD_TIMER` measurements cover the step and kernels.
 `USE_TIMERS=OFF` compiles those detailed measurements out.
 
+Per-cell particle buffers skip the `SmartPtr` allocation and release timers.
+Particle initialization and recovery retain their profiling scopes. Explicit
+memory instrumentation (`MEMORY_TIMERS_LEVEL>0`) still traces wrapped allocator calls.
+MPI ranks must agree on solver precision, collision statistics and the trace
+schedule. The program compares the effective settings at startup.
+
 With `VerboseStep=true`, each production step reports `Step wall time: <seconds> s`
 through `LOG_STEP`, on the console and in `beren3d.log`, regardless of `USE_TIMERS`.
 With `VerboseStep=false`, this message is suppressed with the other step details.
@@ -688,6 +723,10 @@ flushes an incomplete batch. The timer tree of each batch goes to
 `profile_tree_<step>.txt` next to its trace. Defaults are every 20 steps and an unrestricted window;
 `TIMERED_SIM_STEPS=0` rewrites an accumulating `profile.json` each profiled step.
 Step wall-time logging is independent of this window.
+
+MPI ranks transfer their events to rank 0, which writes one unified
+`profile_it_<step>.json` (each rank appears under its own `pid`, with timestamps
+aligned via `MPI_Wtime` when `MPI_WTIME_IS_GLOBAL` is set).
 
 Long runs can sample the profile periodically inside the window:
 

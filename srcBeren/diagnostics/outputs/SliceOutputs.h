@@ -24,6 +24,7 @@ class Fields2DOutput : public IDiagnosticOutput {
 
    public:
     Fields2DOutput(const Domain& domain, const SliceOutputSettings& settings, const std::vector<OutputField>& fields);
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
     void finalize() override;
 };
@@ -37,6 +38,7 @@ class Species2DOutput : public IDiagnosticOutput {
     Species2DOutput(const Species& species, const Domain& domain, const SliceOutputSettings& settings,
                     const std::vector<std::string>& species_names, SpeciesGridQuantity quantity);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) override;
     void finalize() override;
 
@@ -60,5 +62,6 @@ class TotalGrid2DOutput : public IDiagnosticOutput {
    public:
     TotalGrid2DOutput(const Domain& domain, const DiagnosticPlanes& planes, int interval, TotalGridQuantity quantity);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements& measured) override;
 };

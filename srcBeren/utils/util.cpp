@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <source_location>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -63,13 +62,4 @@ std::vector<std::string> split_string(const std::string& s, const char delim) {
         elems.push_back(item);
     }
     return elems;
-}
-
-void raiseNumThreadException(int64_t obtainedNthr, int64_t desiredNthr, const std::source_location& location) {
-    std::stringstream ss;
-    ss << "Error: number of requested OMP threads does not coincide with number of desired threads; obtained: "
-       << obtainedNthr << " but desired " << desiredNthr << "\n";
-    ss << "In function: " << location.function_name() << "\n";
-    ss << "Source location: " << location.file_name() << ":" << location.line() << ":" << location.column() << "\n";
-    throw std::runtime_error(ss.str());
 }

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 
 #include "core/types.h"
 #include "core/vector3.h"
@@ -18,14 +20,10 @@ inline double Shape(const double& dist) {
 }
 
 inline double Shape2(const double& dist) {
-    double d = fabs(dist);
-    if (d <= 0.5) {
-        return (0.75 - d * d);
-    } else if (d < 1.5) {
-        return ((d - 1.5) * (d - 1.5) * 0.5);
-    } else {
-        return 0.;
-    }
+    const double d = std::abs(dist);
+    const double outer = std::max(1.5 - d, 0.0);
+    const double inner = std::max(0.5 - d, 0.0);
+    return 0.5 * outer * outer - 1.5 * inner * inner;
 }
 
 // Compile-time dispatch only. Both deposit kernels use a four-node envelope

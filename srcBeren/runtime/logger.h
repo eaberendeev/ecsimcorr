@@ -9,26 +9,21 @@
 #include <sstream>
 #include <string>
 
+#include "runtime/mpi_comm.h"
+
 // Logging is a serial-only facility: init/close and all messages are emitted
 // from the orchestration level, never from inside an OpenMP parallel region.
-// Locking here would serialise the hot loop for messages that must not happen
-// there anyway, so the writers stay unsynchronised on purpose.
+// On multi-rank MPI runs, only rank 0 opens and writes beren3d.log / stdout.
 namespace logger {
 
 inline std::ofstream log_file;
 inline int current_timestep = 0;
 
-inline void init(const std::string& path = "beren3d.log") {
-    log_file.open(path);
-    log_file << "=== beren3d log ===\n\n";
-}
-
-inline void set_timestep(int ts) {
-    current_timestep = ts;
-}
-
 namespace detail {
 inline void write(const std::string& prefix, const std::string& msg, bool flush) {
+    if (!Mpi::is_root()) {
+        return;
+    }
     const std::string step = current_timestep > 0 ? "[" + std::to_string(current_timestep) + "] " : "";
     log_file << step << prefix << msg << "\n";
     if (flush) {
@@ -40,6 +35,18 @@ inline void write(const std::string& prefix, const std::string& msg, bool flush)
     }
 }
 }   // namespace detail
+
+inline void init(const std::string& path = "beren3d.log") {
+    if (!Mpi::is_root()) {
+        return;
+    }
+    log_file.open(path);
+    log_file << "=== beren3d log ===\n\n";
+}
+
+inline void set_timestep(int ts) {
+    current_timestep = ts;
+}
 
 inline void info(const std::string& msg) {
     detail::write("", msg, /*flush=*/false);
@@ -54,6 +61,9 @@ inline void error(const std::string& msg) {
 }
 
 inline void close() {
+    if (!Mpi::is_root()) {
+        return;
+    }
     log_file.flush();
     log_file.close();
 }

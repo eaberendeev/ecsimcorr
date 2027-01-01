@@ -6,8 +6,8 @@
 
 #include "coupling/density.h"
 #include "runtime/profiler.h"
+#include "utils/field_halo.h"
 #include "utils/sparse.h"
-#include "utils/thread_partitioned_matrix.h"
 
 // Unfolded deposit: the caller applies the density boundary condition.
 static void deposit_density(const ParticlesArray& species, ShapeType shape, Field3d& density) {
@@ -34,7 +34,7 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
                                   const SliceIndices& planes) {
     RECORD_TIMER;
     // A cell reaches nodes cell-1..cell+2 (quadratic envelope; linear uses two of them).
-    const Vector3I cells = species.cells().size();
+    const Vector3I cells = species.cells().sizes();
     const Vector3I nodes = domain.size();
     coupling::CellLayers selected;
     for (int axis = 0; axis < 3; ++axis) {
@@ -53,7 +53,10 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
             }
         }
     }
-    Field3d density(domain.size(), 1);
+    FieldHalo halo(nodes, {boundaries.is_periodic(0), boundaries.is_periodic(1), boundaries.is_periodic(2)},
+                   GHOST_CELLS);
+    Field3d density;
+    halo.allocate(density, 1);
     if (shape == ShapeType::Linear) {
         coupling::deposit_density<ShapeType::Linear>(species, density, selected);
     } else if (shape == ShapeType::Quadratic) {
@@ -61,7 +64,8 @@ Field3d measure_density_on_planes(const ParticlesArray& species, const Domain& d
     } else {
         throw std::invalid_argument("Density measurement supports Linear and Quadratic shapes");
     }
-    boundaries.apply_to_fields(density, FieldType::DENSITY, domain);
+    halo.exchange_add_current(density);
+    boundaries.apply_nonperiodic_to_fields(density, FieldType::DENSITY, domain);
     return density;
 }
 
@@ -82,10 +86,8 @@ Field3d measure_charge_density(const Species& species, const Domain& domain, con
     return charge;
 }
 
-template <typename Divergence>
-static ChargeContinuityResidual measure_charge_continuity_impl(const Field3d& before, const Field3d& after,
-                                                               const Field3d& current, const Divergence& divergence,
-                                                               double dt) {
+ChargeContinuityResidual measure_charge_continuity(const Field3d& before, const Field3d& after,
+                                                   const Field3d& div_current, double dt) {
     RECORD_TIMER;
     // Both endpoints belong to this one step, after injection and before
     // secondary emission is flushed. J is its full-step trajectory current.
@@ -93,15 +95,11 @@ static ChargeContinuityResidual measure_charge_continuity_impl(const Field3d& be
         throw std::invalid_argument("Charge continuity requires a positive finite dt");
     }
     Field3d residual = (after - before) * (1.0 / dt);
-    // div maps a three-component current to a scalar field. Supply the scalar
-    // result explicitly: matrix * Field3d otherwise keeps the input dimensions.
-    Field3d div_current(before.sizes(), 1);
-    spmv(divergence, current, div_current);
     residual += div_current;
     bool nonfinite = false;
     double linf = 0;
 #pragma omp parallel for reduction(|| : nonfinite) reduction(max : linf)
-    for (int i = 0; i < residual.capacity(); ++i) {
+    for (int64_t i = 0; i < residual.size(); ++i) {
         const double value = residual[i];
         nonfinite = nonfinite || !std::isfinite(value);
         linf = std::max(linf, std::abs(value));
@@ -118,10 +116,7 @@ static ChargeContinuityResidual measure_charge_continuity_impl(const Field3d& be
 
 ChargeContinuityResidual measure_charge_continuity(const Field3d& before, const Field3d& after, const Field3d& current,
                                                    const Operator& divergence, double dt) {
-    return measure_charge_continuity_impl(before, after, current, divergence, dt);
-}
-
-ChargeContinuityResidual measure_charge_continuity(const Field3d& before, const Field3d& after, const Field3d& current,
-                                                   const ThreadPartitionedSparseMatrix<double>& divergence, double dt) {
-    return measure_charge_continuity_impl(before, after, current, divergence, dt);
+    Field3d div_current(before.sizes(), 1);
+    spmv(divergence, current, div_current);
+    return measure_charge_continuity(before, after, div_current, dt);
 }

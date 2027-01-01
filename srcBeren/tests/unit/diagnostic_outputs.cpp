@@ -477,8 +477,8 @@ void measurements_share_planes_and_observe_the_current_state() {
     require(premature_read, "writers must not trigger a hidden measurement");
     // Stand in for a collision between requesting and sampling: v_z doubles.
     for (int cell = 0; cell < beam.size(); ++cell) {
-        for (Particle& particle : beam(cell)) {
-            particle.velocity.z() = 2;
+        for (int i = 0; i < beam(cell).size(); ++i) {
+            beam(cell).vz()[i] = 2;
         }
     }
     measured.calculate();
@@ -487,7 +487,7 @@ void measurements_share_planes_and_observe_the_current_state() {
     for (const auto& component : moments) {
         require(component.size() == 2, "overlapping pressure requests duplicated a plane");
         for (const auto& plane : component) {
-            stored += plane.values.capacity();
+            stored += plane.values.size();
         }
     }
     check::near(stored, 6 * 2 * domain.size().x() * domain.size().y(), 0, "pressure cache must store planes only");
@@ -498,8 +498,8 @@ void measurements_share_planes_and_observe_the_current_state() {
     check::near(moments[2][1].values.norm(), 0, 0, "adjacent plane should have zero shape weight");
     check::near(0.5 * (measured.spectrum("Beam").minEnergy + measured.spectrum("Beam").maxEnergy),
                 2 * beam.mass() * beam.mpw(), 1e-13, "spectrum uses current kinetic energy");
-    int count = 0;
-    for (int n : measured.spectrum("Beam").spectrum) {
+    int64_t count = 0;
+    for (int64_t n : measured.spectrum("Beam").spectrum) {
         count += n;
     }
     check::near(count, 1, 0, "duplicate requests must not duplicate spectrum counts");
@@ -509,8 +509,8 @@ void measurements_share_planes_and_observe_the_current_state() {
     check::near(measured.probe(point).densities.at("Beam"), -0.42, 1e-14, "probe requests must merge species");
     // A completed frame is stable; a fresh frame must observe the next state.
     for (int cell = 0; cell < beam.size(); ++cell) {
-        for (Particle& particle : beam(cell)) {
-            particle.velocity.z() = 3;
+        for (int i = 0; i < beam(cell).size(); ++i) {
+            beam(cell).vz()[i] = 3;
         }
     }
     field.data().setConstant(5);

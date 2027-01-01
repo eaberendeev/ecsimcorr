@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@ class RecoveryOutput : public IDiagnosticOutput {
    public:
     RecoveryOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Species& species, int interval,
                    int initial_step);
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };
 
@@ -29,6 +31,7 @@ class Fields3DOutput : public IDiagnosticOutput {
 
    public:
     Fields3DOutput(const std::vector<OutputField>& fields, const std::vector<int>& timesteps);
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };
 
@@ -46,5 +49,6 @@ class Full3DAllOutput : public IDiagnosticOutput {
     Full3DAllOutput(const Field3d& fieldEn, const Field3d& fieldBn, const Field3d& fieldE_external,
                     const Field3d& fieldBInit, const Species& species, const std::vector<int>& timesteps);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
 };

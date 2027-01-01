@@ -263,8 +263,8 @@ static Dict assemble_response_directly_from_particles(const ParticlesArray& sp, 
 
     // Iterate particlesData the same way fill_matrixL_impl_linear2 does
     // Each particle contributes at its own coordinate within the cell.
-    for (int pk = 0; pk < sp.cells().capacity(); ++pk) {
-        const std::vector<Particle>& cell = sp(pk);
+    for (int64_t pk = 0; pk < sp.cells().size(); ++pk) {
+        const ParticleBin& cell = sp(pk);
         if (cell.empty()) {
             continue;
         }
@@ -566,13 +566,14 @@ static void run_particle_configuration(const std::string& scenario, void (*popul
         // move particles a little, regroup and re-assemble
         // into the SAME Operator/buffers to catch stale state.
         std::mt19937 gen(20260707);
-        for (int i = 0; i < sp.cells().capacity(); ++i) {
-            for (Particle& p : sp(i)) {
-                Vector3R d = randomDisplacement(gen);
-                p.coord += d;
-                p.coord.x() = std::min(std::max(p.coord.x(), 0.002), 0.598);
-                p.coord.y() = std::min(std::max(p.coord.y(), 0.002), 0.598);
-                p.coord.z() = std::min(std::max(p.coord.z(), 0.002), 0.598);
+        for (int64_t i = 0; i < sp.cells().size(); ++i) {
+            ParticleBin& bin = sp(i);
+            for (int p = 0; p < static_cast<int>(bin.size()); ++p) {
+                Vector3R c = bin.coord(p) + randomDisplacement(gen);
+                c.x() = std::min(std::max(c.x(), 0.002), 0.598);
+                c.y() = std::min(std::max(c.y(), 0.002), 0.598);
+                c.z() = std::min(std::max(c.z(), 0.002), 0.598);
+                bin.set_coord(p, c);
             }
         }
         sp.update_cells(domain);

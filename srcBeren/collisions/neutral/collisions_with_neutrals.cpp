@@ -55,158 +55,110 @@ double ColliderWithNeutrals::total_collision_frequency(const Vector3R& vcp, cons
     return ionization_freq + cx_freq;
 }
 
+namespace {
+class ScopedNs {
+   public:
+    explicit ScopedNs(std::uint64_t& total) noexcept : total_(total), start_(Clock::now()) {
+    }
+
+    ~ScopedNs() {
+        total_ += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_).count());
+    }
+
+    ScopedNs(const ScopedNs&) = delete;
+    ScopedNs& operator=(const ScopedNs&) = delete;
+
+   private:
+    using Clock = std::chrono::high_resolution_clock;
+
+    std::uint64_t& total_;
+    Clock::time_point start_;
+};
+}   // namespace
+
 std::tuple<bool, Vector3R, Vector3R> ColliderWithNeutrals::collision_with_neutral(Vector3R& vcp, Vector3R& vn,
                                                                                   double mcp, double mn, double nn,
                                                                                   double dt, double freq_max) {
-    using clock = std::chrono::high_resolution_clock;
-    auto t_start_total = clock::now();
+    const ScopedNs total_timer(profiler.time_total_ns);
     profiler.calls += 1;
 
-    bool is_electron = uses_electron_projectile_model(mcp);
+    const bool is_electron = uses_electron_projectile_model(mcp);
 
     // ----------------- NULL_COLLISION scheme -----------------
     if (scheme_mode == CollisionScheme::NULL_COLLISION) {
-        // compute probability for null collision (timed)
-        double P_null_collision;
+        double P_null_collision = 0.0;
         {
-            auto t_cp_s = clock::now();
+            const ScopedNs timer(profiler.time_compute_prob_ns);
             P_null_collision = compute_collision_probability(freq_max, dt);
-            auto t_cp_e = clock::now();
-            profiler.time_compute_prob_ns +=
-                std::chrono::duration_cast<std::chrono::nanoseconds>(t_cp_e - t_cp_s).count();
         }
 
-        // check collision (timed)
-        bool happened;
+        bool happened = false;
         {
-            auto t_check_s = clock::now();
+            const ScopedNs timer(profiler.time_check_collision_ns);
             happened = check_collision(P_null_collision);
-            auto t_check_e = clock::now();
-            profiler.time_check_collision_ns +=
-                std::chrono::duration_cast<std::chrono::nanoseconds>(t_check_e - t_check_s).count();
         }
-
         if (!happened) {
-            auto t_end_total = clock::now();
-            profiler.time_total_ns +=
-                std::chrono::duration_cast<std::chrono::nanoseconds>(t_end_total - t_start_total).count();
             return {false, vcp, vn};
         }
 
-        // If happened -> compute frequencies (timed)
-        double ionization_freq = 0.0, cx_freq = 0.0;
+        double ionization_freq = 0.0;
+        double cx_freq = 0.0;
         {
-            auto t_cf0 = clock::now();
+            const ScopedNs timer(profiler.time_compute_freq_ns);
             std::tie(ionization_freq, cx_freq) = compute_frequencies(vcp, vn, mcp, nn);
-            auto t_cf1 = clock::now();
-            profiler.time_compute_freq_ns +=
-                std::chrono::duration_cast<std::chrono::nanoseconds>(t_cf1 - t_cf0).count();
         }
-
-        // record sample: P used here = P_null_collision (probability that was
-        // checked)
         profiler.add_freq_sample(ionization_freq, cx_freq, P_null_collision);
 
-        // select collision type (timed)
-        CollisionType collision_type;
+        CollisionType collision_type = CollisionType::NULL_COLLISION;
         {
-            auto t_sel_s = clock::now();
-            double effective_freq_max = std::max(freq_max, ionization_freq + cx_freq);
+            const ScopedNs timer(profiler.time_select_type_ns);
+            const double effective_freq_max = std::max(freq_max, ionization_freq + cx_freq);
             collision_type = select_collision_type(is_electron, ionization_freq, cx_freq, effective_freq_max);
-            auto t_sel_e = clock::now();
-            profiler.time_select_type_ns +=
-                std::chrono::duration_cast<std::chrono::nanoseconds>(t_sel_e - t_sel_s).count();
         }
 
-        // process collision (timed)
-        std::tuple<bool, Vector3R, Vector3R> result;
-        {
-            auto t_proc_s = clock::now();
-            result = process_collision(collision_type, is_electron, vcp, vn, mcp, mn);
-            auto t_proc_e = clock::now();
-            profiler.time_process_collision_ns +=
-                std::chrono::duration_cast<std::chrono::nanoseconds>(t_proc_e - t_proc_s).count();
-        }
-
-        auto t_end_total = clock::now();
-        profiler.time_total_ns +=
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t_end_total - t_start_total).count();
-        return result;
+        const ScopedNs timer(profiler.time_process_collision_ns);
+        return process_collision(collision_type, is_electron, vcp, vn, mcp, mn);
     }
 
-    // ----------------- PHYSICAL_ONLY or other physical scheme
-    // ----------------- compute frequencies first (timed)
-    double ionization_freq = 0.0, cx_freq = 0.0;
+    // ----------------- PHYSICAL_ONLY or other physical scheme -----------------
+    double ionization_freq = 0.0;
+    double cx_freq = 0.0;
     {
-        auto t_cf0 = clock::now();
+        const ScopedNs timer(profiler.time_compute_freq_ns);
         std::tie(ionization_freq, cx_freq) = compute_frequencies(vcp, vn, mcp, nn);
-        auto t_cf1 = clock::now();
-        profiler.time_compute_freq_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t_cf1 - t_cf0).count();
     }
 
-    double total_freq = ionization_freq + cx_freq;
+    const double total_freq = ionization_freq + cx_freq;
     if (total_freq <= 0.0) {
-        // record sample with P = 0 (frequencies were computed)
         profiler.add_freq_sample(ionization_freq, cx_freq, 0.0);
-
-        auto t_end_total = clock::now();
-        profiler.time_total_ns +=
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t_end_total - t_start_total).count();
         return {false, vcp, vn};
     }
 
-    // compute collision probability (timed)
-    double P_collision;
+    double P_collision = 0.0;
     {
-        auto t_cp_s = clock::now();
+        const ScopedNs timer(profiler.time_compute_prob_ns);
         P_collision = compute_collision_probability(total_freq, dt);
-        auto t_cp_e = clock::now();
-        profiler.time_compute_prob_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t_cp_e - t_cp_s).count();
     }
-
-    // record sample (we computed frequencies, use P_collision)
     profiler.add_freq_sample(ionization_freq, cx_freq, P_collision);
 
-    // check collision (timed)
-    bool collided;
+    bool collided = false;
     {
-        auto t_check_s = clock::now();
+        const ScopedNs timer(profiler.time_check_collision_ns);
         collided = check_collision(P_collision);
-        auto t_check_e = clock::now();
-        profiler.time_check_collision_ns +=
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t_check_e - t_check_s).count();
     }
-
     if (!collided) {
-        auto t_end_total = clock::now();
-        profiler.time_total_ns +=
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t_end_total - t_start_total).count();
         return {false, vcp, vn};
     }
 
-    // select collision type (timed)
-    CollisionType collision_type;
+    CollisionType collision_type = CollisionType::NULL_COLLISION;
     {
-        auto t_sel_s = clock::now();
+        const ScopedNs timer(profiler.time_select_type_ns);
         collision_type = select_collision_type(is_electron, ionization_freq, cx_freq, total_freq);
-        auto t_sel_e = clock::now();
-        profiler.time_select_type_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t_sel_e - t_sel_s).count();
     }
 
-    // process collision (timed)
-    std::tuple<bool, Vector3R, Vector3R> result;
-    {
-        auto t_proc_s = clock::now();
-        result = process_collision(collision_type, is_electron, vcp, vn, mcp, mn);
-        auto t_proc_e = clock::now();
-        profiler.time_process_collision_ns +=
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t_proc_e - t_proc_s).count();
-    }
-
-    auto t_end_total = clock::now();
-    profiler.time_total_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t_end_total - t_start_total).count();
-
-    return result;
+    const ScopedNs timer(profiler.time_process_collision_ns);
+    return process_collision(collision_type, is_electron, vcp, vn, mcp, mn);
 }
 
 // Функция проверки, произошло ли столкновение

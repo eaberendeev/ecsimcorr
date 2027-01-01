@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 #include "runtime/log_macros.h"
 #include "runtime/logger.h"
@@ -113,6 +114,29 @@ class TimedSteps : public Simulation {
    private:
     int first_profiled_step;
 };
+
+#ifdef USE_TIMERS
+void bin_storage_preserves_trace() {
+    timer::clearFullProfile();
+    timer::profiling_enabled = true;
+    {
+        ParticleBin bin;
+        bin.reserve(8);
+        bin.push_back(1, 2, 3, 4, 5, 6);
+        bin.reserve(32);
+        const ParticleBin copy(bin);
+    }
+    const int64_t count = timer::currEvents[0].val;
+    for (int64_t i = 0; i < count; ++i) {
+        check::require(std::string_view(timer::events[i].name).find("SmartPtr") == std::string_view::npos,
+                       "per-cell allocation must not write SmartPtr timers");
+    }
+    {
+        SmartPtr<double> field(128);
+    }
+    check::require(timer::currEvents[0].val >= count + 2, "other buffers retain allocation and release timers");
+}
+#endif
 
 void inclusive_window_and_step_output(bool include_zero) {
     // A bounded synthetic loop checks orchestration without a particle calculation.
@@ -269,8 +293,10 @@ int main(int argc, char** argv) {
             return;
         }
 #ifdef USE_TIMERS
-        if (!include_zero)
+        if (!include_zero) {
+            check::scenario("bulk reservation preserves trace", bin_storage_preserves_trace);
             check::scenario("disabled timers and nested timer lifetime", disabled_and_nested_timers);
+        }
 #endif
         // Each window runs in its own process because envOptions caches the environment.
         check::scenario(include_zero ? "step-zero window preserves initialization events"

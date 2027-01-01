@@ -7,8 +7,8 @@
 #ifndef SIMULATION_ECSIM_CORR_H
 #define SIMULATION_ECSIM_CORR_H
 
-#include <map>
-#include <string>
+#include <optional>
+#include <vector>
 
 #include "grid/domain.h"
 #include "particles/particle_array.h"
@@ -30,14 +30,15 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
         return SHAPE_CH;
     }
 
-    void rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt, double predictor_power);
+    void rescale_velocities_for_energy_balance(ParticlesArray& sort, const double dt, double predictor_power,
+                                               std::optional<double> kinetic = std::nullopt);
     void diagnostic_values(Diagnostics& diagnostic) const override;
-    // Storage right-hand side b of (I-M) E^{n+1} = b for the deposited current J.
-    Field3d endpoint_rhs(const Field3d& E, const Field3d& B, const Field3d& J, const double dt);
     void solve_electric_field_from_deposited_current(Field3d& En, const Field3d& E, const Field3d& B, const Field3d& J,
-                                                     const double dt);
+                                                     const double dt, const Field3d* precomputed_curlB = nullptr);
 
    private:
+    double velocity_scale(const ParticlesArray& sort, double dt, double predictor_power,
+                          std::optional<double> kinetic) const;
     std::optional<ChargeContinuityResidual> continuity_;
     void prepare_diagnostic_currents() override;
 
@@ -45,11 +46,12 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     // Particle addresses in boundary_events remain valid until boundary application;
     // do not reorder, inject or redistribute particles between these two stages.
     struct SpeciesSecondHalfStep {
+        double kinetic = 0;
         double predictor_power = 0;   // sum(q*mpw*v_mid . E_predictor), in code energy/time units
         ParticleBoundaryEvents boundary_events;
     };
 
-    using SecondHalfStepResults = std::map<std::string, SpeciesSecondHalfStep>;
+    using SecondHalfStepResults = std::vector<SpeciesSecondHalfStep>;
 
     // One species' current of a corrector pass; species are deposited in turn.
     Field3d trial_current_;
@@ -59,11 +61,16 @@ class SimulationEcsimCorr : public SimulationEcsimBase {
     int corrector_passes_ = 0;
     bool quadratic_point_predictor_ = false;
 
+    std::optional<Field3d> begin_continuity_audit(int timestep);
+    void end_continuity_audit(const std::optional<Field3d>& charge_before);
     void drift_half_step_and_assemble_response();
+    void predict_and_refine_electric_field();
+    void refine_quadratic_point_predictor(const Operator& A);
     void deposit_trial_current();
     Field3d quadratic_point_residual();
     void refine_predicted_field(const Operator& A);
-    SecondHalfStepResults advance_velocities_and_deposit_second_half_current();
+    SecondHalfStepResults push_and_deposit_second_half();
+    void solve_endpoint_electric_field();
     void correct_particle_energy_and_apply_boundaries(SecondHalfStepResults& second_half_step);
     void add_wall_birth_field();
 

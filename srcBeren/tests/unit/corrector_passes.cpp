@@ -174,7 +174,7 @@ void tiled_trial_current_matches_particle_deposit() {
         deposit_trial_point_current<ShapeType::Quadratic>(sp, electric, magnetic, dt, tiled);
 
         const double qm = sp.charge() / sp.mass();
-        for (int cell = 0; cell < sp.cells().capacity(); ++cell) {
+        for (int64_t cell = 0; cell < sp.cells().size(); ++cell) {
             for (const Particle& particle : sp.cells()(cell)) {
                 const Vector3R coord = domain.to_cell_coordinates(particle.coord);
                 const Vector3I point = checked_floor_index(coord);

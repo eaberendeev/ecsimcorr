@@ -4,10 +4,13 @@
 
 #include "simulation_ecsim_base.h"
 
+#include <cmath>
 #include <iostream>
+#include <unordered_map>
 
 #include "config/field_config.h"
 #include "config/json_settings.h"
+#include "coupling/current.h"
 #include "diagnostics/Diagnostic.h"
 #include "diagnostics/DiagnosticMeasurements.h"
 #include "diagnostics/EnergyMeasurements.h"
@@ -25,23 +28,13 @@ SimulationEcsimBase::SimulationEcsimBase(const nlohmann::json& system_config, co
 
 void SimulationEcsimBase::assembleLmat2(double dt) {
     RECORD_TIMER;
-    if (occupied_cells_.size() != domain.size()) {
-        occupied_cells_.resize(domain.size());
-    }
-    const int cells = occupied_cells_.capacity();
-#pragma omp parallel for schedule(static)
-    for (int cell = 0; cell < cells; ++cell) {
-        occupied_cells_(cell) = 0;
-    }
-    for (const Species::value_type& entry : species) {
-        if (!entry.second->is_neutral()) {
-            ecsim_response::mark_occupied_cells(*entry.second, occupied_cells_);
-        }
-    }
-    field_system.cover_cells(occupied_cells_);
+    field_system.update_coverage(species, occupied_cells_);
     field_system.zero_response();
     ecsim_response::accumulate_species<SHAPE>(species, fieldBFull, domain, dt, field_system.unknown_index,
-                                              field_system.response_layout, field_system.L, &fieldJp);
+                                              field_system.response_layout, field_system.L, &fieldJp,
+                                              &field_system.local_row_of_unknown());
+    field_system.reduce_response();
+    field_system.exchange_add_current(fieldJp);
 }
 
 const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const Field3d& E, const Field3d& E_ex,
@@ -51,45 +44,56 @@ const Operator& SimulationEcsimBase::predict_electric_field(Field3d& Ep, const F
 
     // (I-M+L) Ep = E + dt/2 (curlB B - J) - L E_external.
     timer::commonTimer timerRhs("make rhs");
-    Field3d storage_rhs = E + 0.5 * dt * (maxwell.curlB * B - J);
-    // Ep is overwritten by the solution; until then it holds L E_external on storage.
-    field_system.prolong(field_system.L * field_system.restrict(E_ex), Ep);
-    storage_rhs -= Ep;
-    const Field3d rhs = restrict_field_rhs(storage_rhs);
-    timerRhs.finish();
+    if (step_curlB_.size() != B.size() || step_curlB_.origin() != B.origin()) {
+        field_system.allocate_field(step_curlB_, B.nd());
+    }
+    if (rhs_scratch_.size() != E.size() || rhs_scratch_.origin() != E.origin()) {
+        field_system.allocate_field(rhs_scratch_, E.nd());
+    }
+    field_system.predictor_rhs(E, B, J, dt, step_curlB_, rhs_scratch_);
 
+    // Avoid a sparse product when external field is zero.
+    const bool apply_ext = has_nonzero_field(E_ex, {Vector3I(0, 0, 0), domain.size()});
+    if (&E_ex == &fieldE_external) {
+        has_external_E_ = apply_ext;
+        if (apply_ext && (fieldE_full_scratch_.size() != E.size() || fieldE_full_scratch_.origin() != E.origin())) {
+            field_system.allocate_field(fieldE_full_scratch_, E.nd());
+        }
+    }
+    if (apply_ext) {
+        const Field3d ext_resp = field_system.apply_response_local(E_ex);
+        Ep.setZero();
+        field_system.prolong_local(ext_resp, Ep);
+        rhs_scratch_ -= Ep;
+    }
+    const Field3d rhs = field_system.restrict_dirichlet_rhs(rhs_scratch_, bc_handler);
+    timerRhs.finish();
     const Operator& A = field_system.predictor_matrix();
-    Field3d solution = field_system.restrict(E);
-    const double err = solve_linear_system<BicgstabSolver<Field3d>>(A, rhs, solution, solution);
-    field_system.prolong(solution, storage_rhs, Ep);
+    Field3d solution = field_system.restrict_local(E);
+    const double err = field_system.solve_predictor(A, rhs, solution);
+    field_system.prolong_local(solution, rhs_scratch_, Ep);
     LOG_STEP("  solver error = " << err << "\n");
     return A;
-}
-
-Field3d SimulationEcsimBase::restrict_field_rhs(Field3d& storage_rhs) const {
-    // Единая Дирихле-маска er0 (mode "solv") в правой части
-    impose_dirichlet_rhs(storage_rhs, bc_handler.electric_dirichlet(domain), domain);
-    return field_system.restrict_rhs(storage_rhs);
 }
 
 void SimulationEcsimBase::init_fields() {
     RECORD_TIMER;
     damping_parameters_ = damping_parameters_from_config(system_config);
     {
-        MaxwellStencils stencils = assemble_maxwell_stencils(domain, bc_handler);
-        field_system.init(stencils, domain, dt_, bc_handler);
-        maxwell.init(std::move(stencils));
+        const bool mixed_precision =
+            envOptions::useMixedPrecisionEnv().value_or(system_config.value("MixedPrecision", true));
+        field_system.init(domain, dt_, bc_handler, mixed_precision);
     }
-    fieldJp.resize(domain.size(), 3);
 
-    fieldE.resize(domain.size(), 3);
-    fieldEn.resize(domain.size(), 3);
-    fieldEp.resize(domain.size(), 3);
-    fieldB.resize(domain.size(), 3);
-    fieldBn.resize(domain.size(), 3);
-    fieldBInit.resize(domain.size(), 3);
-    fieldBFull.resize(domain.size(), 3);
-    fieldE_external.resize(domain.size(), 3);
+    field_system.allocate_field(fieldJp, 3);
+    field_system.allocate_field(fieldE, 3);
+    field_system.allocate_field(fieldEn, 3);
+    field_system.allocate_field(fieldEp, 3);
+    field_system.allocate_field(fieldB, 3);
+    field_system.allocate_field(fieldBn, 3);
+    field_system.allocate_field(fieldBInit, 3);
+    field_system.allocate_field(fieldBFull, 3);
+    field_system.allocate_field(fieldE_external, 3);
 
     // Diagnostics may read the predictor and the response field before the first step.
     fieldJp.setZero();
@@ -114,39 +118,65 @@ void SimulationEcsimBase::init_fields() {
     }
 
     bc_handler.init_electric_field(fieldE, domain);
+    field_system.exchange_halo(fieldE);
+    field_system.exchange_halo(fieldB);
 
     // fieldEn должен получить уже установленный Дирихле-профиль fieldE
     fieldEn = fieldE;
     fieldBn = fieldB;
 
     // Поле-шаблон предписанных er0-значений (нули вне кольца) для учёта работы
-    fieldE0.resize(domain.size(), 3);
+    field_system.allocate_field(fieldE0, 3);
     fieldE0.setZero();
     bc_handler.init_electric_field(fieldE0, domain);
 
     fieldE_external.setZero();
-    if (auto e_cfg = create_electric_field_config(system_config, "ExternalFieldE")) {
+    has_external_E_ = false;
+    if (std::unique_ptr<ElectricFieldConfig> e_cfg = create_electric_field_config(system_config, "ExternalFieldE")) {
         e_cfg->apply(fieldE_external, domain);
-        std::cout << "Electric field config: " << fieldE_external.norm() << std::endl;
+        field_system.exchange_halo(fieldE_external);
+        const double norm =
+            std::sqrt(dot_product_sum(fieldE_external, fieldE_external, {Vector3I(0, 0, 0), domain.size()}));
+        has_external_E_ = (norm != 0.0);
+        Mpi::cout_master << "Electric field config: " << norm << std::endl;
+    }
+    field_system.allocate_field(step_curlB_, 3);
+    step_curlB_.setZero();
+    field_system.allocate_field(rhs_scratch_, 3);
+    rhs_scratch_.setZero();
+    if (has_external_E_) {
+        field_system.allocate_field(fieldE_full_scratch_, 3);
+        fieldE_full_scratch_.setZero();
     }
 
     fieldBInit.setZero();
-    if (auto b_cfg = create_magnetic_field_config(system_config, "ExternalFieldB")) {
+    if (std::unique_ptr<MagneticFieldConfig> b_cfg = create_magnetic_field_config(system_config, "ExternalFieldB")) {
         b_cfg->apply(fieldBInit, domain);
+        field_system.exchange_halo(fieldBInit);
+    }
+}
+
+void SimulationEcsimBase::init_particles(const nlohmann::json& j) {
+    Simulation::init_particles(j);
+    for (Species::value_type& kv : species) {
+        field_system.allocate_field(kv.second->currentOnGrid, 3);
+        kv.second->currentOnGrid.setZero();
     }
 }
 
 void SimulationEcsimBase::prepare_step(const int timestep) {
     RECORD_TIMER;
     const double dt = dt_;
-    for (auto& kv : species) {
-        ParticlesArray& sp = *kv.second;
+    for (ParticlesArray* sp_ptr : ordered_species) {
+        ParticlesArray& sp = *sp_ptr;
         sp.begin_step();
         sp.step_state.injection_energy =
             inject_particles_step(sp, particle_sources.at(sp.name()).injection, timestep, domain, dt,
                                   system_config.value("co_locate_species", true));
     }
 
+    // Damping applies pointwise across the entire padded box so halos stay
+    // consistent with owners without a post-damping halo exchange.
     dampingEnergy_ = damping_fields(fieldEn, fieldBn, domain, damping_parameters_);
     fieldE = fieldEn;
     fieldB = fieldBn;
@@ -162,16 +192,15 @@ void SimulationEcsimBase::make_diagnostic(const int timestep) {
         timer::commonTimer timerPrepare("zero-step diagnostic");
         fieldEp.setZero();
 
-        for (auto& kv : species) {
-            auto& sp = *kv.second;
-            sp.currentOnGrid.setZero();
+        for (ParticlesArray* sp : ordered_species) {
+            sp->currentOnGrid.setZero();
         }
     }
 
     initialize_diagnostic_outputs();
-
     prepare_diagnostic_currents();
     diagnostic_values(*diagnostic_ptr_);
+
     write_diagnostics(
         timestep, *diagnostic_ptr_,
         {domain, species, fieldEn, fieldBn, fieldE_external, fieldBInit, bc_handler, diagnostic_density_shape()},
@@ -191,7 +220,7 @@ void SimulationEcsimBase::initialize_diagnostic_outputs() {
 
 bool SimulationEcsimBase::charge_continuity_requested(int timestep) {
     initialize_diagnostic_outputs();
-    for (const auto& output : outputs_) {
+    for (const std::unique_ptr<IDiagnosticOutput>& output : outputs_) {
         if (output->checks_charge_continuity(timestep)) {
             return true;
         }
@@ -200,7 +229,7 @@ bool SimulationEcsimBase::charge_continuity_requested(int timestep) {
 }
 
 void SimulationEcsimBase::finalize() {
-    for (auto& out : outputs_) {
+    for (std::unique_ptr<IDiagnosticOutput>& out : outputs_) {
         out->finalize();
     }
     Simulation::finalize();
@@ -215,4 +244,34 @@ EnergyFields SimulationEcsimBase::energy_fields() const {
             .B_prescribed = fieldBInit,
             .E_external = fieldE_external,
             .Jp = fieldJp};
+}
+
+const Field3d& SimulationEcsimBase::total_predicted_electric_field() {
+    if (!has_external_E_) {
+        return fieldEp;
+    }
+    if (fieldE_full_scratch_.size() != fieldEp.size() || fieldE_full_scratch_.origin() != fieldEp.origin()) {
+        field_system.allocate_field(fieldE_full_scratch_, fieldEp.nd());
+    }
+    sum_fields(fieldEp, fieldE_external, fieldE_full_scratch_);
+    return fieldE_full_scratch_;
+}
+
+void SimulationEcsimBase::advance_magnetic_field() {
+    field_system.advance_magnetic_field(fieldBn, fieldB, fieldE, fieldEn, dt_);
+    bc_handler.apply_to_fields(fieldBn, FieldType::MAGNETIC, domain);
+}
+
+void SimulationEcsimBase::commit_step_secondaries() {
+    bc_handler.flush_species(species);
+    for (ParticlesArray* sp : ordered_species) {
+        sp->flush_pending_collective();
+        sp->reduce_step_state();
+    }
+}
+
+void SimulationEcsimBase::deposit_species_point_current(ParticlesArray& sp) {
+    sp.currentOnGrid.setZero();
+    coupling::deposit_point_current(sp, sp.currentOnGrid);
+    field_system.finalize_deposited_current(sp.currentOnGrid, bc_handler);
 }

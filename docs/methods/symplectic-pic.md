@@ -17,7 +17,7 @@ The Yee locations are exactly `Domain::get_node_position`: charge at nodes,
 `E_d` on edges shifted by half a cell in `d`, `B_d` on faces shifted by half a
 cell in the transverse directions. Storage holds the `num_cells` unique
 periodic nodes and their images in the endpoint and ghost layers. The shared
-periodic Yee operators (`MaxwellOperators`) and the periodic fold of deposits
+periodic Yee operators (`assemble_local_curls`) and the periodic fold of deposits
 update every image alike, so particle kernels index storage directly, without
 wrapping. Field energies sum one physical copy (`active_range`).
 
@@ -93,7 +93,7 @@ the run. Discard the partially advanced state and restart with a smaller Dt. One
 B and E are copied into it once, current is accumulated in it and flushed once.
 At the end of the pass the kernel wraps the particles that crossed the periodic
 seam and moves those that left their cell into thread-local lists, which
-`ParticlesArray::insert_particles` appends to their buckets; no separate wrap or
+`ParticlesArray::migrate_collective` appends to their buckets; no separate wrap or
 rebin pass is needed.
 
 `currentOnGrid` accumulates `integral J dt / Dt` over both halves and is the
@@ -346,7 +346,7 @@ steps 2-12, milliseconds per step:
 | Kinetic flows | 140 | 128, with kick and rebin |
 | Electric kick | 47 | in the pass |
 | Periodic wrap (`apply_to_particles`) | 45 | in the pass |
-| `update_cells` | 57 | 1.6 (`insert_particles`) |
+| `update_cells` | 57 | 1.6 (`migrate_collective`) |
 | Fields | 5 | 8 |
 | `make_step` | 298 | 136 |
 

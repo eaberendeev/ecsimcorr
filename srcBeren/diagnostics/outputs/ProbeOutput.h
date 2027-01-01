@@ -18,6 +18,7 @@ class ProbeOutput : public IDiagnosticOutput {
    public:
     ProbeOutput(const std::vector<std::string>& species_names, const std::vector<Vector3R>& points, int interval);
     void request_measurements(int timestep, DiagnosticMeasurements& measured) const override;
+
     void output(int timestep, const Diagnostics&, const DiagnosticMeasurements&) override;
     void finalize() override;
 };

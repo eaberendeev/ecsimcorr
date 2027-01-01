@@ -25,54 +25,10 @@ struct ParticleBase {
     }
 };
 
-struct ParticleSimple : public ParticleBase {
-    ParticleSimple() = default;
+struct Particle : public ParticleBase {
     using ParticleBase::ParticleBase;
-
-#ifdef SET_PARTICLE_IDS
-    size_t id;
-#endif
-
-    friend std::ostream& operator<<(std::ostream& out, const ParticleSimple& particle);
+    Particle() = default;
 };
-
-inline int pos_ind(int index, int n, int _size1, int _size2, int _size3) {
-    std::vector<int> dim = {_size1, _size2, _size3};
-    int capacity = 1;
-    for (unsigned int i = n + 1; i < dim.size(); i++) {
-        capacity *= dim[i];
-    }
-    return (index / capacity) % dim[n];
-}
-
-struct ParticleMPW : ParticleSimple {
-    double mpw;
-    friend std::ostream& operator<<(std::ostream& out, const ParticleMPW& particle);
-};
-
-struct ParticleMass : ParticleSimple {
-    double mass;
-    friend std::ostream& operator<<(std::ostream& out, const ParticleMass& particle);
-};
-
-struct ParticleMassMPW : ParticleSimple {
-    double mass, mpw;
-    friend std::ostream& operator<<(std::ostream& out, const ParticleMassMPW& particle);
-};
-
-#ifdef PARTICLE_MASS
-#ifdef PARTICLE_MPW
-typedef ParticleMassMPW Particle;
-#else
-typedef ParticleMass Particle;
-#endif
-#else
-#ifdef PARTICLE_MPW
-typedef ParticleMPW Particle;
-#else
-typedef ParticleSimple Particle;
-#endif
-#endif
 
 /**
  * Calculates the kinetic energy for a particle with the given velocity,
@@ -111,13 +67,8 @@ inline Vector3R convert_kev_to_sigma(Vector3R sigma, double mass) {
     return Vector3R(sigmax, sigmay, sigmaz);
 }
 
-inline std::ostream& operator<<(std::ostream& out, const ParticleSimple& particle) {
+inline std::ostream& operator<<(std::ostream& out, const Particle& particle) {
     out << particle.coord << " " << particle.velocity;
-    return out;
-}
-
-inline std::ostream& operator<<(std::ostream& out, const ParticleMass& particle) {
-    out << particle.coord << " " << particle.velocity << " " << particle.mass;
     return out;
 }
 

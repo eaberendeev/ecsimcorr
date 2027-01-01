@@ -1,5 +1,8 @@
 find_package(Python3 COMPONENTS Interpreter)
 
+add_library(beren_test_mpi OBJECT test_mpi_session.cpp)
+target_link_libraries(beren_test_mpi PUBLIC beren_runtime)
+
 add_subdirectory(coulomb)
 add_subdirectory(symplectic_weibel)
 add_subdirectory(step_timing)
@@ -7,6 +10,13 @@ add_subdirectory(unit)
 add_subdirectory(particles_array)
 add_subdirectory(sparse)
 add_subdirectory(lmat2_assembly)
+
+if(BEREN_MPI_ENABLED AND MPIEXEC_EXECUTABLE)
+    add_test(NAME mpi_halo COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 8
+        ${MPIEXEC_PREFLAGS} $<TARGET_FILE:mpi_halo> ${MPIEXEC_POSTFLAGS})
+    set_tests_properties(mpi_halo PROPERTIES LABELS "unit;mpi" TIMEOUT 60 PROCESSORS 16
+        ENVIRONMENT "OMP_NUM_THREADS=2;OMP_DYNAMIC=FALSE")
+endif()
 
 set(UNIT_TESTS
     collision_configuration
@@ -131,6 +141,12 @@ add_custom_target(run_coulomb_relaxation_experiment DEPENDS run_coulomb)
 
 configure_file(particles_array/config.json "${CMAKE_BINARY_DIR}/test_results/particles_array/config.json" COPYONLY)
 
+foreach(target IN ITEMS species_invariants solver_invariants)
+    add_test(NAME ${target}_limited COMMAND $<TARGET_FILE:${target}>)
+    set_tests_properties(${target}_limited PROPERTIES LABELS "unit;openmp" TIMEOUT 60
+        ENVIRONMENT "OMP_NUM_THREADS=4;OMP_THREAD_LIMIT=1")
+endforeach()
+
 add_test(NAME solver_double COMMAND $<TARGET_FILE:solver_invariants>)
 set_tests_properties(solver_double PROPERTIES LABELS "unit;numerics" TIMEOUT 60
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test_results/solver_invariants"
@@ -175,6 +191,17 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME python_checks COMMAND ${Python3_EXECUTABLE} -m unittest discover
         -s "${CMAKE_SOURCE_DIR}/../tests/integration" -p "test_*.py")
     set_tests_properties(python_checks PROPERTIES LABELS unit TIMEOUT 30)
+
+    if(BEREN_MPI_ENABLED AND MPIEXEC_EXECUTABLE)
+        set(MPI_TEST_ARGS --binary $<TARGET_FILE:beren3d> --mpirun "${MPIEXEC_EXECUTABLE}" --threads 1 --timeout 60)
+        if(USE_TIMERS)
+            list(APPEND MPI_TEST_ARGS --check-profiler)
+        endif()
+        add_test(NAME mpi_consistency
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../tests/integration/check_mpi_consistency.py"
+                ${MPI_TEST_ARGS})
+        set_tests_properties(mpi_consistency PROPERTIES LABELS "unit;mpi;integration" TIMEOUT 180 PROCESSORS 16)
+    endif()
 endif()
 
 add_custom_target(run_tests
@@ -193,4 +220,7 @@ add_custom_target(run_validation
 if(Python3_Interpreter_FOUND)
     add_dependencies(run_validation coulomb)
     add_dependencies(run_tests beren3d)
+endif()
+if(TARGET mpi_halo)
+    add_dependencies(run_tests mpi_halo)
 endif()

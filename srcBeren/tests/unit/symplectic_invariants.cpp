@@ -14,6 +14,7 @@
 #include "simulation/symplectic/whitney_pic.h"
 #include "symplectic_reference.h"
 #include "test_support.h"
+#include "utils/sparse.h"
 
 namespace {
 constexpr int g = GHOST_CELLS;
@@ -58,7 +59,7 @@ std::unique_ptr<SimulationSymplectic> make_beam(const Vector3I& cells, const Vec
 }
 
 void fill_unique_nodes(const Domain& domain, Field3d& field, double amplitude, double frequency) {
-    for (int i = 0; i < field.capacity(); ++i) {
+    for (int64_t i = 0; i < field.size(); ++i) {
         field[i] = amplitude * std::sin(frequency * i);
     }
     symplectic_reference::fill_periodic_ghosts(domain, field);
@@ -84,7 +85,7 @@ double max_abs(const Field3d& field) {
 
 Field3d divergence(const SimulationSymplectic& sim, const Field3d& edges) {
     Field3d result(sim.domain.size(), 1);
-    spmv(sim.maxwell.divE, edges, result);
+    spmv(assemble_maxwell_stencils(sim.domain, sim.bc_handler).divE, edges, result);
     return result;
 }
 
@@ -344,7 +345,7 @@ void open_wall_paths() {
         check::equal(beam.step_state.boundary.size(), size_t{1}, "record only the first face");
         check::equal(beam.step_state.boundary.at(face).lost_count, 1, "correct face for the split trajectory");
         const int last_axis = reverse ? 0 : 2;
-        for (int edge = last_axis; edge < current.capacity(); edge += 3) {
+        for (int64_t edge = last_axis; edge < current.size(); edge += 3) {
             check::near(current[edge], 0, 0, "later kinetic subflow must not deposit current");
         }
     }
@@ -564,7 +565,7 @@ void exact_subflows() {
 
     // Discrete curl and Whitney reconstruction commute inside a cell.
     fill_unique_nodes(domain, state.e, 1, 0.73);
-    const Field3d curl = sim.maxwell.curlE * state.e;
+    const Field3d curl = assemble_maxwell_stencils(sim.domain, sim.bc_handler).curlE * state.e;
     const Vector3R x = state.p.coord;
     Vector3R finite_curl(0, 0, 0);
     for (int d = 0; d < 3; ++d) {
@@ -611,8 +612,8 @@ void fused_steps(double dt) {
         const Domain& domain = sim->domain;
         // The kick of one step stays well below a cell per step.
         fill_unique_nodes(domain, sim->electric, 0.08 / dt, 0.71);
-        sim->magnetic = -1.0 * (sim->maxwell.curlE * sim->electric);
-        for (int i = 0; i < sim->magnetic.capacity(); ++i) {
+        sim->magnetic = -1.0 * (assemble_maxwell_stencils(sim->domain, sim->bc_handler).curlE * sim->electric);
+        for (int64_t i = 0; i < sim->magnetic.size(); ++i) {
             sim->magnetic[i] += 0.3;
         }
         ParticlesArray& beam = *sim->species.at("Beam");
@@ -705,7 +706,7 @@ double vacuum_error(double dt, int steps) {
     }
     symplectic_reference::fill_periodic_ghosts(sim->domain, sim->electric);
     const Field3d initial = sim->electric;
-    const Field3d curl = sim->maxwell.curlE * initial;
+    const Field3d curl = assemble_maxwell_stencils(sim->domain, sim->bc_handler).curlE * initial;
     for (int i = 1; i <= steps; ++i) {
         sim->make_step(i);
     }
@@ -729,8 +730,8 @@ void poisson_map(double dt) {
 
     State initial = model.save();
     fill_unique_nodes(domain, initial.e, 0.03, 0.71);
-    initial.b = -1.0 * (sim.maxwell.curlE * initial.e);
-    for (int i = 0; i < initial.b.capacity(); ++i) {
+    initial.b = -1.0 * (assemble_maxwell_stencils(sim.domain, sim.bc_handler).curlE * initial.e);
+    for (int64_t i = 0; i < initial.b.size(); ++i) {
         initial.b[i] += 0.13;
     }
 
@@ -785,7 +786,7 @@ void poisson_map(double dt) {
             Eigen::VectorXd basis = Eigen::VectorXd::Zero(total);
             basis[r] = 1;
             State unit = unpack(basis);
-            unit.b = -1.0 * (sim.maxwell.curlE * unit.e);
+            unit.b = -1.0 * (assemble_maxwell_stencils(sim.domain, sim.bc_handler).curlE * unit.e);
             const Eigen::VectorXd column = pack(unit);
             for (int t = 0; t < nf; ++t) {
                 J(nf + t, r) = column[nf + t];
@@ -896,7 +897,7 @@ void parallel_deposits() {
         check::near((sa.currentOnGrid - sb.currentOnGrid).norm(), 0, 2e-13, "thread-count current agreement");
         for (int cell = 0; cell < sa.size(); ++cell) {
             // The order inside a bucket depends on the thread schedule.
-            std::vector<Particle> a = sa(cell), b = sb(cell);
+            std::vector<Particle> a(sa(cell).begin(), sa(cell).end()), b(sb(cell).begin(), sb(cell).end());
             check::require(a.size() == b.size(), "thread-count bucket population");
             std::sort(a.begin(), a.end(), lexicographic);
             std::sort(b.begin(), b.end(), lexicographic);

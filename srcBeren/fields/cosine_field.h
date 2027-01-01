@@ -17,11 +17,12 @@ inline void add_cosine_field(Field3d& field, const Domain& domain, FieldType typ
     for (int a = 0; a < 3; ++a) {
         k[a] = 2.0 * M_PI * mode[a] / length[a];
     }
-    const Vector3I size = field.sizes();
+    const Vector3I b = field.storage_begin();
+    const Vector3I e = field.storage_end();
 #pragma omp parallel for collapse(3)
-    for (int i = 0; i < size.x(); ++i) {
-        for (int j = 0; j < size.y(); ++j) {
-            for (int n = 0; n < size.z(); ++n) {
+    for (int i = b.x(); i < e.x(); ++i) {
+        for (int j = b.y(); j < e.y(); ++j) {
+            for (int n = b.z(); n < e.z(); ++n) {
                 for (int c = 0; c < 3; ++c) {
                     const Vector3R r = domain.storage_node_position(i, j, n, type, c) - domain.geom.box_min;
                     field(i, j, n, c) += amplitude[c] * std::cos(k.dot(r) + phase);
