@@ -41,18 +41,24 @@ class ParticlesArray {
 
     void add_particle(const Particle& particle);
     void add_particles(const std::vector<Particle>& particles);
-    void exchange_pending();
-    void restore_particles(const std::vector<Particle>& batch);
-    void distribute_external_particles(std::vector<Particle>& particles);
+    // *_collective: every MPI rank must call, even with nothing to send.
+    // Sends particles that add_particle() postponed because another rank owns them.
+    void flush_pending_collective();
+    // Reads a restart batch; includes local records in the exchange to keep rank order.
+    void restore_collective(const std::vector<Particle>& batch);
+    // Places particles on their owners and clears the input vector.
+    void distribute_collective(std::vector<Particle>& particles);
     void reduce_step_state();
     // Scale all particle velocities in-place (SoA SIMD over velocity planes only).
     void scale_velocities(double scale);
+    // Two ways particles change cells:
+    //  * update_cells (ECSIM): after move(), scans all bins, at most one cell away;
+    //  * migrate_collective (symplectic): the pusher has already removed leavers
+    //    from their bins into per-thread lists; any distance is allowed.
     // Drift and boundary handling must already have placed particles in their
     // current or neighboring cell. Insertion/removal invalidate boundary snapshots.
     void update_cells(const Domain& domain);
-
-    // Several threads may append to the same destination cell.
-    void insert_particles(const std::vector<std::vector<Particle>>& particles);
+    void migrate_collective(const std::vector<std::vector<Particle>>& by_thread);
 
     const std::string& name() const noexcept {
         return parameters_.name;
@@ -198,10 +204,25 @@ class ParticlesArray {
     SpeciesStepState step_state;
 
    private:
+    // Where a particle belongs: a cell of this rank, another rank, or outside the grid.
+    struct Route {
+        enum class Kind { Local, Remote, Outside };
+        Kind kind;
+        int cell;
+        int owner;
+    };
+
     struct LocalMigrant {
         int dst_local;
         Particle particle;
     };
+
+    Route route(const Particle& p) const;
+    void place(const Particle& p, std::vector<std::vector<Particle>>& outgoing);
+    void exchange(std::vector<std::vector<Particle>>& outgoing);
+    void prepare_update_scratch(int nthr, int nprocs);
+    void collect_and_append_migrants(const Domain& domain, int nthr);
+    void flush_remote_and_pending(int nthr, int nprocs);
 
     const SpeciesParameters parameters_;
     // One shared simulation domain; its address and grid layout outlive this species.

@@ -25,6 +25,19 @@ struct EmissionCandidate {
     Face face;
     int64_t order_key;
 };
+
+struct ThreadBoundaryResult {
+    BoundaryEmitter emitter;
+    SpeciesStepState diag;
+    std::vector<EmissionCandidate> candidates;
+};
+
+Particle reflect_particle(const Particle& p, Face face, const Domain& domain, const BoundaryConditionHandler& handler) {
+    Particle reflected = p;
+    reflected.coord = handler.wrap_periodic(domain.geom.reflect_from_face(face, p.coord), domain);
+    reflected.velocity = domain.geom.reflect_velocity_from_face(face, p.coord, p.velocity);
+    return reflected;
+}
 }   // namespace
 
 ParticleFateResult BoundaryConditionHandler::classify_particle(const Particle& p, const ParticlesArray& particles,
@@ -53,9 +66,7 @@ void BoundaryConditionHandler::apply_to_particles(
     // 2) последовательная фаза — слияние поточных буферов и детерминированная
     //    (по каноническому порядку ячеек) вторичная эмиссия.
     const int nthreads = omp_get_max_threads();
-    std::vector<BoundaryEmitter> local_emitters(nthreads);
-    std::vector<SpeciesStepState> local_diag(nthreads);
-    std::vector<std::vector<EmissionCandidate>> local_candidates(nthreads);
+    std::vector<ThreadBoundaryResult> thread_results(nthreads);
 
     // Сортируем один раз до параллельного поиска: записи завершены после
     // барьера депозита, поэтому бинарный поиск не гоняется с ними.
@@ -66,10 +77,11 @@ void BoundaryConditionHandler::apply_to_particles(
 #pragma omp parallel
     {
         const int tid = omp_get_thread_num();
+        ThreadBoundaryResult& local = thread_results[tid];
 
         // Классификатор частицы: возвращает true, если частица должна быть
         // удалена из ячейки. Не содержит никакого разделяемого состояния — все
-        // записи идут в поточные буферы local_*[tid].
+        // записи идут в поточный буфер thread_results[tid].
         const auto classifyAndRecord = [&](const Particle& p, int cell_id, int slot_idx, int ix, int iy,
                                            int iz) -> bool {
             if (domain.contains(p.coord)) {
@@ -81,7 +93,7 @@ void BoundaryConditionHandler::apply_to_particles(
                 p_new.coord = wrap_periodic(p.coord, domain);
 
                 if (domain.contains(p_new.coord)) {
-                    local_emitters[tid].emit_current_species(p_new);
+                    local.emitter.emit_current_species(p_new);
                     return true;
                 }
             }
@@ -89,16 +101,13 @@ void BoundaryConditionHandler::apply_to_particles(
             const ParticleFateResult* saved = captured ? captured->find(cell_id, slot_idx) : nullptr;
             const ParticleFateResult res = saved ? *saved : classify_particle(p, particles, domain);
             if (res.fate == ParticleFate::Removed) {
-                local_diag[tid].add_loss(res.face, get_energy_particle(p.velocity, particles.mass(), particles.mpw()));
+                local.diag.add_loss(res.face, get_energy_particle(p.velocity, particles.mass(), particles.mpw()));
                 if (!emissions_[static_cast<size_t>(res.face)].empty()) {
-                    local_candidates[tid].push_back({p, res.face, (static_cast<int64_t>(ix) * ny + iy) * nz + iz});
+                    local.candidates.push_back({p, res.face, (static_cast<int64_t>(ix) * ny + iy) * nz + iz});
                 }
             } else if (res.fate == ParticleFate::Reflected) {
-                Particle reflected = p;
-                reflected.coord = wrap_periodic(domain.geom.reflect_from_face(res.face, p.coord), domain);
-                reflected.velocity.z() = -p.velocity.z();
-                local_emitters[tid].emit_current_species(reflected);
-                local_diag[tid].add_reflected(res.face);
+                local.emitter.emit_current_species(reflect_particle(p, res.face, domain, *this));
+                local.diag.add_reflected(res.face);
             }
             return true;
         };
@@ -130,21 +139,19 @@ void BoundaryConditionHandler::apply_to_particles(
         }
     }
 
-    // Последовательная фаза.
+    // Последовательная фаза: слияние поточных буферов и диагностики.
     timer::commonTimer timerEmitter("add particles");
-    // добавить новые частицы текущего сорта (отражённые и замкнутые по периодике)
-    for (int t = 0; t < nthreads; ++t) {
-        for (const Particle& p : local_emitters[t].current_species_particles()) {
+    for (const ThreadBoundaryResult& local : thread_results) {
+        for (const Particle& p : local.emitter.current_species_particles()) {
             particles.add_particle(p);
         }
-        // слияние поточной диагностики в общую
-        particles.step_state.merge_from(local_diag[t]);
+        particles.step_state.merge_from(local.diag);
         // Страховка: в параллельной фазе условиям разрешена только эмиссия в
         // ТЕКУЩИЙ сорт (вызовы emit_to_species потерялись бы). Если условие
         // всё же записало в species_buffers_ (нарушение контракта), не
         // теряем частицы — переносим в общий эмиттер; flush_species в конце
         // шага разложит их по сортам.
-        for (const auto& [name, buf] : local_emitters[t].other_species_particles()) {
+        for (const auto& [name, buf] : local.emitter.other_species_particles()) {
             for (const EmittedParticle& e : buf) {
                 emitter.emit_to_species(name, e.particle, e.birth_face);
             }
@@ -157,8 +164,8 @@ void BoundaryConditionHandler::apply_to_particles(
     {
         RECORD_TIMER_NAMED("secondary emission");
         std::vector<EmissionCandidate> candidates;
-        for (int t = 0; t < nthreads; ++t) {
-            candidates.insert(candidates.end(), local_candidates[t].begin(), local_candidates[t].end());
+        for (const ThreadBoundaryResult& local : thread_results) {
+            candidates.insert(candidates.end(), local.candidates.begin(), local.candidates.end());
         }
         std::stable_sort(
             candidates.begin(), candidates.end(),

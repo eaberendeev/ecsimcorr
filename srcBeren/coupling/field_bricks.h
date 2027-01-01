@@ -1,9 +1,36 @@
 #pragma once
 
+// Yee nodes (cell units): Bx=(i, j+1/2, k+1/2), By=(i+1/2, j, k+1/2), Bz=(i+1/2, j+1/2, k);
+//                         Ex=(i+1/2, j, k),     Ey=(i, j+1/2, k),     Ez=(i, j, k+1/2).
+// Particle: (ix+fx, iy+fy, iz+fz), f in [0,1). Octant o = (f >= 0.5).
+// Across-axis local coordinate: f + 1/2 - o in [0,1); along-axis weights: (1-f, f).
+// Quadratic weights q[4]: exactly 3 nonzero at q[o..o+2]; the unused entry MUST be zero.
+// extract_octant: idx = (i*2+j)*2+k (x-major) -- movers and response kernels use Octant::index().
+// Outside storage: zero-filled fallback (halos normally make this unreachable).
+
 #include "core/vector3.h"
 #include "utils/containers.h"
 
 namespace coupling {
+
+// Cell sub-octant: 0 if the particle is below the cell midpoint along that axis, 1 otherwise.
+struct Octant {
+    static constexpr Octant of(double fx, double fy, double fz) noexcept {
+        return {fx >= 0.5 ? 1 : 0, fy >= 0.5 ? 1 : 0, fz >= 0.5 ? 1 : 0};
+    }
+
+    static constexpr Octant from_index(int idx) noexcept {
+        return {(idx >> 2) & 1, (idx >> 1) & 1, idx & 1};
+    }
+
+    constexpr int index() const noexcept {
+        return (x * 2 + y) * 2 + z;
+    }
+
+    int x = 0;
+    int y = 0;
+    int z = 0;
+};
 
 namespace detail {
 template <int NX, int NY, int NZ, bool Interior>

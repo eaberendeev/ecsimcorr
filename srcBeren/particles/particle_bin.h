@@ -11,6 +11,27 @@
 #include "particles/Particle.h"
 #include "utils/memory.h"
 
+// Non-owning SoA views of all six planes of one ParticleBin.
+struct ParticleSpan {
+    double* x;
+    double* y;
+    double* z;
+    double* vx;
+    double* vy;
+    double* vz;
+    int n;
+};
+
+struct ConstParticleSpan {
+    const double* x;
+    const double* y;
+    const double* z;
+    const double* vx;
+    const double* vy;
+    const double* vz;
+    int n;
+};
+
 // One cell's particles in Structure-of-Arrays (SoA) layout:
 // Six contiguous planes (x, y, z, vx, vy, vz) in one aligned allocation.
 // Empty cells allocate nothing.
@@ -155,6 +176,14 @@ class ParticleBin {
 
     const double* vz() const noexcept {
         return data_.get() + 5 * cap_;
+    }
+
+    ParticleSpan span() noexcept {
+        return {x(), y(), z(), vx(), vy(), vz(), size_};
+    }
+
+    ConstParticleSpan span() const noexcept {
+        return {x(), y(), z(), vx(), vy(), vz(), size_};
     }
 
     const double* raw_data() const noexcept {

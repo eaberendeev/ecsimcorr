@@ -254,7 +254,7 @@ void read_particles_from_recovery(ParticlesArray& particles) {
                 throw std::runtime_error("Invalid recovery particle: " + filename.string());
             }
         }
-        particles.restore_particles(batch);
+        particles.restore_collective(batch);
     }
     timer.flat.m = bytes;
 }

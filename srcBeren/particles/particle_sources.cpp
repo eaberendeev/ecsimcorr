@@ -83,7 +83,7 @@ InjectedParticles add_particles_from_distribution(ParticlesArray& species, IDist
     for (std::vector<Particle>& buffer : particleBuffers) {
         produced.insert(produced.end(), buffer.begin(), buffer.end());
     }
-    species.distribute_external_particles(produced);
+    species.distribute_collective(produced);
 
     // update number generators
     rng_space.discard(largeNumber * count);

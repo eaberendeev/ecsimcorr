@@ -93,7 +93,7 @@ the run. Discard the partially advanced state and restart with a smaller Dt. One
 B and E are copied into it once, current is accumulated in it and flushed once.
 At the end of the pass the kernel wraps the particles that crossed the periodic
 seam and moves those that left their cell into thread-local lists, which
-`ParticlesArray::insert_particles` appends to their buckets; no separate wrap or
+`ParticlesArray::migrate_collective` appends to their buckets; no separate wrap or
 rebin pass is needed.
 
 `currentOnGrid` accumulates `integral J dt / Dt` over both halves and is the
@@ -346,7 +346,7 @@ steps 2-12, milliseconds per step:
 | Kinetic flows | 140 | 128, with kick and rebin |
 | Electric kick | 47 | in the pass |
 | Periodic wrap (`apply_to_particles`) | 45 | in the pass |
-| `update_cells` | 57 | 1.6 (`insert_particles`) |
+| `update_cells` | 57 | 1.6 (`migrate_collective`) |
 | Fields | 5 | 8 |
 | `make_step` | 298 | 136 |
 

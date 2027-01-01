@@ -184,6 +184,26 @@ inline MPI_Op mpi_op(Op op) noexcept {
     return MPI_SUM;
 }
 
+template <typename T>
+inline int64_t alltoallv_bytes(int nprocs, const int* sendcounts, const int* recvcounts) noexcept {
+    const int64_t total = std::accumulate(sendcounts, sendcounts + nprocs, int64_t{0}) +
+                          std::accumulate(recvcounts, recvcounts + nprocs, int64_t{0});
+    return byte_size<T>(total);
+}
+
+template <typename T>
+inline int64_t peer_slice_bytes(const std::vector<PeerSlice>& recv_peers,
+                                const std::vector<PeerSlice>& send_peers) noexcept {
+    int64_t total = 0;
+    for (const PeerSlice& p : recv_peers) {
+        total += p.count;
+    }
+    for (const PeerSlice& p : send_peers) {
+        total += p.count;
+    }
+    return byte_size<T>(total);
+}
+
 }   // namespace detail
 
 inline bool initialized() noexcept {
@@ -260,37 +280,37 @@ template <typename T>
 inline void allreduce(T* values, int count, Op op) {
     static_assert(std::is_arithmetic_v<T>);
     assert(count >= 0);
+    RECORD_TIMER_PARAMS(byte_size<T>(count), timer::MeasureUnit::byte);
     if (num_procs() == 1) {
         return;
     }
-    timer::FlatTimer timer("Mpi::allreduce", byte_size<T>(count), timer::MeasureUnit::byte);
     MPI_Allreduce(MPI_IN_PLACE, values, count, detail::datatype<T>(), detail::mpi_op(op), MPI_COMM_WORLD);
 }
 
 // Only the writer needs the assembled samples.
 inline void sum_to_root(double* data, int count) {
     assert(count >= 0);
+    RECORD_TIMER_PARAMS(byte_size<double>(count), timer::MeasureUnit::byte);
     if (num_procs() == 1) {
         return;
     }
-    timer::FlatTimer timer("Mpi::sum_to_root", byte_size<double>(count), timer::MeasureUnit::byte);
     MPI_Reduce(proc_rank() == 0 ? MPI_IN_PLACE : data, data, count, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
 }
 
 inline void barrier() {
+    RECORD_TIMER;
     if (num_procs() == 1) {
         return;
     }
-    timer::FlatTimer timer("Mpi::barrier");
     MPI_Barrier(MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void bcast(T& value) {
+    RECORD_TIMER_PARAMS(byte_size<T>(1), timer::MeasureUnit::byte);
     if (num_procs() == 1) {
         return;
     }
-    timer::FlatTimer timer("Mpi::bcast", byte_size<T>(1), timer::MeasureUnit::byte);
     MPI_Bcast(&value, 1, detail::datatype<T>(), 0, MPI_COMM_WORLD);
 }
 
@@ -298,13 +318,13 @@ inline void bcast(T& value) {
 template <typename T>
 inline void alltoall(const T* sendbuf, T* recvbuf) {
     const int nprocs = num_procs();
+    RECORD_TIMER_PARAMS(byte_size<T>(nprocs), timer::MeasureUnit::byte);
     if (nprocs == 1) {
         if (recvbuf != sendbuf) {
             recvbuf[0] = sendbuf[0];
         }
         return;
     }
-    timer::FlatTimer timer("Mpi::alltoall", byte_size<T>(nprocs), timer::MeasureUnit::byte);
     MPI_Alltoall(sendbuf, 1, detail::datatype<T>(), recvbuf, 1, detail::datatype<T>(), MPI_COMM_WORLD);
 }
 
@@ -312,14 +332,12 @@ template <typename T>
 inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispls, T* recvbuf, const int* recvcounts,
                       const int* rdispls) {
     const int nprocs = num_procs();
+    RECORD_TIMER_PARAMS(detail::alltoallv_bytes<T>(nprocs, sendcounts, recvcounts), timer::MeasureUnit::byte);
     if (nprocs == 1) {
         assert(sendcounts[0] >= 0 && recvcounts[0] == sendcounts[0]);
         detail::copy_if_needed(sendbuf + sdispls[0], sendcounts[0], recvbuf + rdispls[0]);
         return;
     }
-    [[maybe_unused]] const int64_t total = std::accumulate(sendcounts, sendcounts + nprocs, int64_t{0}) +
-                                           std::accumulate(recvcounts, recvcounts + nprocs, int64_t{0});
-    timer::FlatTimer timer("Mpi::alltoallv", byte_size<T>(total), timer::MeasureUnit::byte);
     const MPI_Datatype type = detail::transfer_datatype<T>();
     MPI_Alltoallv(sendbuf, sendcounts, sdispls, type, recvbuf, recvcounts, rdispls, type, MPI_COMM_WORLD);
 }
@@ -327,12 +345,12 @@ inline void alltoallv(const T* sendbuf, const int* sendcounts, const int* sdispl
 template <typename T>
 inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int* recvcounts, const int* displs) {
     assert(sendcount >= 0);
+    RECORD_TIMER_PARAMS(byte_size<T>(sendcount), timer::MeasureUnit::byte);
     if (num_procs() == 1) {
         assert(recvcounts[0] == sendcount);
         detail::copy_if_needed(sendbuf, sendcount, recvbuf + displs[0]);
         return;
     }
-    timer::FlatTimer timer("Mpi::allgatherv", byte_size<T>(sendcount), timer::MeasureUnit::byte);
     MPI_Allgatherv(sendbuf, sendcount, detail::datatype<T>(), recvbuf, recvcounts, displs, detail::datatype<T>(),
                    MPI_COMM_WORLD);
 }
@@ -340,35 +358,35 @@ inline void allgatherv(const T* sendbuf, int sendcount, T* recvbuf, const int* r
 // Every rank already holds its own block in `data`.
 template <typename T>
 inline void allgatherv_inplace(T* data, const int* counts, const int* displs) {
+    RECORD_TIMER_PARAMS(byte_size<T>(counts[proc_rank()]), timer::MeasureUnit::byte);
     if (num_procs() == 1) {
         return;
     }
-    timer::FlatTimer timer("Mpi::allgatherv_inplace", byte_size<T>(counts[proc_rank()]), timer::MeasureUnit::byte);
     MPI_Allgatherv(MPI_IN_PLACE, 0, detail::datatype<T>(), data, counts, displs, detail::datatype<T>(), MPI_COMM_WORLD);
 }
 
 inline void gather_to_root(const double* src, int count, double* dst, const int* counts, const int* displs) {
     assert(count >= 0);
+    RECORD_TIMER_PARAMS(byte_size<double>(count), timer::MeasureUnit::byte);
     if (num_procs() == 1) {
         assert(counts[0] == count);
         detail::copy_if_needed(src, count, dst + displs[0]);
         return;
     }
-    timer::FlatTimer timer("Mpi::gather_to_root", byte_size<double>(count), timer::MeasureUnit::byte);
     MPI_Gatherv(src, count, MPI_DOUBLE, dst, counts, displs, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void send(const T* data, int count, int dest, Tag tag) {
     assert(count >= 0);
-    timer::FlatTimer timer("Mpi::send", byte_size<T>(count), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(byte_size<T>(count), timer::MeasureUnit::byte);
     MPI_Send(data, count, detail::transfer_datatype<T>(), dest, static_cast<int>(tag), MPI_COMM_WORLD);
 }
 
 template <typename T>
 inline void recv(T* data, int count, int src, Tag tag) {
     assert(count >= 0);
-    timer::FlatTimer timer("Mpi::recv", byte_size<T>(count), timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(byte_size<T>(count), timer::MeasureUnit::byte);
     MPI_Recv(data, count, detail::transfer_datatype<T>(), src, static_cast<int>(tag), MPI_COMM_WORLD,
              MPI_STATUS_IGNORE);
 }
@@ -376,11 +394,11 @@ inline void recv(T* data, int count, int src, Tag tag) {
 template <typename T>
 inline void exchange_peers(T* dst_buf, const T* src_buf, const std::vector<PeerSlice>& recv_peers,
                            const std::vector<PeerSlice>& send_peers, Tag tag) {
+    RECORD_TIMER_PARAMS(detail::peer_slice_bytes<T>(recv_peers, send_peers), timer::MeasureUnit::byte);
     const int total = static_cast<int>(recv_peers.size() + send_peers.size());
     if (total == 0) {
         return;
     }
-    timer::FlatTimer timer("Mpi::exchange_peers", 0, timer::MeasureUnit::byte);
     const int itag = static_cast<int>(tag);
     // 3D subdomains have at most 26 neighbors (52 bidirectional requests);
     // keep the common case off the heap in hot SpMV calls.
@@ -395,11 +413,9 @@ inline void exchange_peers(T* dst_buf, const T* src_buf, const std::vector<PeerS
     int n = 0;
     for (const PeerSlice& p : recv_peers) {
         MPI_Irecv(dst_buf + p.offset, p.count, detail::datatype<T>(), p.peer, itag, MPI_COMM_WORLD, &requests[n++]);
-        timer.m += byte_size<T>(p.count);
     }
     for (const PeerSlice& p : send_peers) {
         MPI_Isend(src_buf + p.offset, p.count, detail::datatype<T>(), p.peer, itag, MPI_COMM_WORLD, &requests[n++]);
-        timer.m += byte_size<T>(p.count);
     }
     MPI_Waitall(n, requests, MPI_STATUSES_IGNORE);
 }
@@ -407,9 +423,8 @@ inline void exchange_peers(T* dst_buf, const T* src_buf, const std::vector<PeerS
 // Both sides may be the same rank, so messages carry their direction along the axis.
 template <typename T>
 inline void exchange_neighbors(const NeighborSide<T>& lo, const NeighborSide<T>& hi) {
-    timer::FlatTimer timer("Mpi::exchange_neighbors",
-                           byte_size<T>(int64_t{lo.send_count} + lo.recv_count + hi.send_count + hi.recv_count),
-                           timer::MeasureUnit::byte);
+    RECORD_TIMER_PARAMS(byte_size<T>(int64_t{lo.send_count} + lo.recv_count + hi.send_count + hi.recv_count),
+                        timer::MeasureUnit::byte);
     MPI_Request requests[4];
     int n = 0;
     const auto post = [&](const NeighborSide<T>& side, Tag send_tag, Tag recv_tag) {

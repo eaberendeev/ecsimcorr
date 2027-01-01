@@ -20,7 +20,7 @@ void SimulationEcsim::drift_particles_and_assemble_response() {
         sp.move(dt);
         sp.update_cells(domain);
         bc_handler.apply_to_particles(sp, species, domain);
-        sp.exchange_pending();
+        sp.flush_pending_collective();
     }
 
     // Response L and predicted current Jp(x^{n+1/2}, v^n) in one pass.

@@ -661,6 +661,21 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
     const VectorView<int> chunk_offsets(chunk_offsets_.get(), chunks + 1);
     chunk_offsets[0] = 0;
 
+    // Row of A = (I - M) + L on the pattern of L. Every entry of I - M is present in L.
+    // Single source of truth shared by both the count and fill passes.
+    const auto for_each_kept_entry = [&](int row, auto&& emit) {
+        int k = im_start[row];
+        const int k_end = im_start[row + 1];
+        for (int p = l_starts[row]; p < l_starts[row + 1]; ++p) {
+            if (k < k_end && im_position[k] == p) {
+                emit(l_columns[p], im_value[k] + l_values[p]);
+                ++k;
+            } else if (std::abs(l_values[p]) > LMAT_VALUE_TOLERANCE) {
+                emit(l_columns[p], l_values[p]);
+            }
+        }
+    };
+
     timer::commonTimer timerCount("count kept entries");
 #pragma omp parallel for schedule(dynamic, 1)
     for (int chunk = 0; chunk < chunks; ++chunk) {
@@ -669,17 +684,7 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
         int kept = 0;
 
         for (int row = begin; row < end; ++row) {
-            int k = im_start[row];
-            const int k_end = im_start[row + 1];
-            for (int p = l_starts[row]; p < l_starts[row + 1]; ++p) {
-                const bool in_im = k < k_end && im_position[k] == p;
-                if (in_im) {
-                    ++k;
-                }
-                if (in_im || std::abs(l_values[p]) > LMAT_VALUE_TOLERANCE) {
-                    ++kept;
-                }
-            }
+            for_each_kept_entry(row, [&](int, double) { ++kept; });
             starts[row + 1] = kept;
         }
         chunk_offsets[chunk + 1] = kept;
@@ -706,22 +711,13 @@ const Operator& EcsimFieldSystem::predictor_matrix() {
         const int end = std::min(local_n_, begin + chunk_rows);
         const int offset = chunk_offsets[chunk];
         int q = offset;
-        int k = im_start[begin];
 
         for (int row = begin; row < end; ++row) {
-            const int k_end = im_start[row + 1];
-            for (int p = l_starts[row]; p < l_starts[row + 1]; ++p) {
-                if (k < k_end && im_position[k] == p) {
-                    columns[q] = l_columns[p];
-                    values[q] = im_value[k] + l_values[p];
-                    ++k;
-                    ++q;
-                } else if (std::abs(l_values[p]) > LMAT_VALUE_TOLERANCE) {
-                    columns[q] = l_columns[p];
-                    values[q] = l_values[p];
-                    ++q;
-                }
-            }
+            for_each_kept_entry(row, [&](int column, double value) {
+                columns[q] = column;
+                values[q] = value;
+                ++q;
+            });
             starts[row + 1] += offset;
             assert(q == starts[row + 1] && "predictor_matrix count/fill mismatch");
         }

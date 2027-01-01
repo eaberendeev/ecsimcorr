@@ -108,7 +108,10 @@ struct JsonAuxPrinter {
 };
 
 void resetGlobalStart() {
-    Mpi::barrier();
+    {
+        const ProfilingPause pause;
+        Mpi::barrier();
+    }
     globalStartWtime = Mpi::wtime();
     globalStart = std::chrono::high_resolution_clock::now();
 }

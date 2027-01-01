@@ -46,23 +46,13 @@ void ParticlesArray::move(double dt) {
     int64_t totalParticles = 0;
 #pragma omp parallel for schedule(dynamic, 32) reduction(+ : totalParticles)
     for (int k = 0; k < cells_.local_size(); ++k) {
-        ParticleBin& cell = cells_.data()[k];
-        const int n = static_cast<int>(cell.size());
-        if (n == 0) {
-            continue;
-        }
-        totalParticles += n;
-        double* __restrict__ px = cell.x();
-        double* __restrict__ py = cell.y();
-        double* __restrict__ pz = cell.z();
-        const double* __restrict__ pvx = cell.vx();
-        const double* __restrict__ pvy = cell.vy();
-        const double* __restrict__ pvz = cell.vz();
+        const ParticleSpan p = cells_.data()[k].span();
+        totalParticles += p.n;
 #pragma omp simd
-        for (int i = 0; i < n; ++i) {
-            px[i] += pvx[i] * dt;
-            py[i] += pvy[i] * dt;
-            pz[i] += pvz[i] * dt;
+        for (int i = 0; i < p.n; ++i) {
+            p.x[i] += p.vx[i] * dt;
+            p.y[i] += p.vy[i] * dt;
+            p.z[i] += p.vz[i] * dt;
         }
     }
     timer.flat.m = sizeof(Particle) * totalParticles;
@@ -76,33 +66,42 @@ void ParticlesArray::scale_velocities(double scale) {
     const int ncells = cells_.local_size();
 #pragma omp parallel for schedule(dynamic, 64)
     for (int k = 0; k < ncells; ++k) {
-        ParticleBin& cell = cells_.data()[k];
-        const int n = static_cast<int>(cell.size());
-        if (n == 0) {
-            continue;
-        }
-        double* __restrict__ pvx = cell.vx();
-        double* __restrict__ pvy = cell.vy();
-        double* __restrict__ pvz = cell.vz();
+        const ParticleSpan p = cells_.data()[k].span();
 #pragma omp simd
-        for (int i = 0; i < n; ++i) {
-            pvx[i] *= scale;
-            pvy[i] *= scale;
-            pvz[i] *= scale;
+        for (int i = 0; i < p.n; ++i) {
+            p.vx[i] *= scale;
+            p.vy[i] *= scale;
+            p.vz[i] *= scale;
         }
     }
 }
 
-void ParticlesArray::add_particle(const Particle& particle) {
-    const Vector3I cell_id = domain_.storage_cell_index(particle.coord);
-    assert(domain_.grid.contains_cell_index(cell_id));
-    if (!domain_.grid.contains_cell_index(cell_id)) {
-        return;
+ParticlesArray::Route ParticlesArray::route(const Particle& p) const {
+    const Vector3I c = domain_.storage_cell_index(p.coord);
+    if (!domain_.grid.contains_cell_index(c)) {
+        return {Route::Kind::Outside, -1, -1};
     }
-    const int cell = domain_.sind(cell_id.x(), cell_id.y(), cell_id.z());
-    if (cells_.contains(cell)) {
-        cells_(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
-    } else {
+    if (cells_.contains(c.x(), c.y(), c.z())) {
+        return {Route::Kind::Local, static_cast<int>(cells_.local_index(c.x(), c.y(), c.z())), -1};
+    }
+    return {Route::Kind::Remote, -1, cells_.owner_rank(domain_.sind(c.x(), c.y(), c.z()))};
+}
+
+void ParticlesArray::place(const Particle& p, std::vector<std::vector<Particle>>& outgoing) {
+    const Route to = route(p);
+    if (to.kind == Route::Kind::Local) {
+        cells_.data()[to.cell].push_back(p);
+    } else if (to.kind == Route::Kind::Remote) {
+        outgoing[to.owner].push_back(p);
+    }
+}
+
+void ParticlesArray::add_particle(const Particle& particle) {
+    const Route to = route(particle);
+    assert(to.kind != Route::Kind::Outside);
+    if (to.kind == Route::Kind::Local) {
+        cells_.data()[to.cell].push_back(particle);
+    } else if (to.kind == Route::Kind::Remote) {
         pending_.push_back(particle);
     }
 }
@@ -113,9 +112,7 @@ void ParticlesArray::add_particles(const std::vector<Particle>& particles) {
     }
 }
 
-namespace {
-void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
-                      std::vector<std::vector<Particle>>& send_buffers) {
+void ParticlesArray::exchange(std::vector<std::vector<Particle>>& send_buffers) {
     const int nprocs = Mpi::num_procs();
     if (nprocs == 1) {
         return;
@@ -160,80 +157,57 @@ void exchange_buffers(CellArray<ParticleBin>& cells, const Domain& domain,
     Mpi::alltoallv(send_flat.data(), send_counts.get(), send_displs.get(), recv_flat.data(), recv_counts.get(),
                    recv_displs.get());
     for (const Particle& particle : recv_flat) {
-        const Vector3I cell_id = domain.storage_cell_index(particle.coord);
-        assert(domain.grid.contains_cell_index(cell_id));
-        assert(cells.contains(cell_id.x(), cell_id.y(), cell_id.z()));
-        cells(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
+        const Route to = route(particle);
+        assert(to.kind == Route::Kind::Local);
+        cells_.data()[to.cell].push_back(particle);
     }
 }
-}   // namespace
 
-void ParticlesArray::restore_particles(const std::vector<Particle>& batch) {
+void ParticlesArray::restore_collective(const std::vector<Particle>& batch) {
     if (Mpi::num_procs() == 1) {
         add_particles(batch);
         return;
     }
-    // Include our own records in the ordered exchange.
+    // Own records also go through the exchange: this keeps the order by source rank.
     std::vector<std::vector<Particle>> outgoing(Mpi::num_procs());
     for (const Particle& p : batch) {
         const Vector3I cell = domain_.storage_cell_index(p.coord);
         outgoing[cells_.owner_rank(domain_.sind(cell.x(), cell.y(), cell.z()))].push_back(p);
     }
-    exchange_buffers(cells_, domain_, outgoing);
+    exchange(outgoing);
 }
 
-void ParticlesArray::distribute_external_particles(std::vector<Particle>& particles) {
-    const int nprocs = Mpi::num_procs();
-    std::vector<std::vector<Particle>> send_buffers(nprocs);
-    for (Particle& particle : particles) {
-        const Vector3I cell_id = domain_.storage_cell_index(particle.coord);
-        assert(domain_.grid.contains_cell_index(cell_id));
-        if (!domain_.grid.contains_cell_index(cell_id)) {
-            continue;
-        }
-        const int cell = domain_.sind(cell_id.x(), cell_id.y(), cell_id.z());
-        if (cells_.contains(cell)) {
-            cells_(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
-        } else {
-            send_buffers[cells_.owner_rank(cell)].push_back(particle);
-        }
+void ParticlesArray::distribute_collective(std::vector<Particle>& particles) {
+    std::vector<std::vector<Particle>> outgoing(Mpi::num_procs());
+    for (const Particle& particle : particles) {
+        assert(route(particle).kind != Route::Kind::Outside);
+        place(particle, outgoing);
     }
     particles.clear();
-    exchange_buffers(cells_, domain_, send_buffers);
+    exchange(outgoing);
 }
 
-void ParticlesArray::exchange_pending() {
+void ParticlesArray::flush_pending_collective() {
     std::vector<Particle> moved;
     moved.swap(pending_);
-    distribute_external_particles(moved);
+    distribute_collective(moved);
 }
 
-void ParticlesArray::insert_particles(const std::vector<std::vector<Particle>>& particles) {
+void ParticlesArray::migrate_collective(const std::vector<std::vector<Particle>>& by_thread) {
     RECORD_TIMER;
     std::vector<Particle> all;
     size_t total = 0;
-    for (const std::vector<Particle>& list : particles) {
+    for (const std::vector<Particle>& list : by_thread) {
         total += list.size();
     }
     all.reserve(total);
-    for (const std::vector<Particle>& list : particles) {
+    for (const std::vector<Particle>& list : by_thread) {
         all.insert(all.end(), list.begin(), list.end());
     }
-    distribute_external_particles(all);
+    distribute_collective(all);
 }
 
-void ParticlesArray::update_cells(const Domain& domain) {
-    RECORD_TIMER;
-
-    const int nprocs = Mpi::num_procs();
-    const int local_cells = cells_.local_size();
-    const int nthr = omp_get_max_threads();
-    const Vector3R h = domain.cell_size();
-
-    // Two-phase lock-free redistribution with reusable scratch buffers:
-    //   Phase 1: threads scan x/y/z planes only, extract migrants into destination stripes.
-    //   Phase 2: each thread owns one stripe of destination cells and appends its incoming migrants.
-    // Only 2 OpenMP barriers total (no 27-color passes, no locks, no velocity reads).
+void ParticlesArray::prepare_update_scratch(int nthr, int nprocs) {
     if (static_cast<int>(update_local_out_.size()) != nthr) {
         update_local_out_.resize(nthr);
     }
@@ -258,9 +232,17 @@ void ParticlesArray::update_cells(const Domain& domain) {
             }
         }
     }
+}
+
+void ParticlesArray::collect_and_append_migrants(const Domain& domain, int nthr) {
+    const int local_cells = cells_.local_size();
+    const Vector3R h = domain.cell_size();
     std::vector<std::vector<std::vector<LocalMigrant>>>& local_out = update_local_out_;
     std::vector<std::vector<std::vector<Particle>>>& remote_out = update_remote_out_;
 
+    // Two-phase lock-free redistribution inside one OpenMP region:
+    //   Phase 1: threads scan x/y/z planes only, extract migrants into destination stripes.
+    //   Phase 2: each thread owns one stripe of destination cells and appends incoming migrants.
 #pragma omp parallel num_threads(nthr)
     {
         const int tid = omp_get_thread_num();
@@ -286,9 +268,12 @@ void ParticlesArray::update_cells(const Domain& domain) {
             const double ex = 1e-12 * std::max(1.0, std::max(std::abs(x0), std::abs(x1)));
             const double ey = 1e-12 * std::max(1.0, std::max(std::abs(y0), std::abs(y1)));
             const double ez = 1e-12 * std::max(1.0, std::max(std::abs(z0), std::abs(z1)));
-            const double x_lo = x0 + ex, x_hi = x1 - ex;
-            const double y_lo = y0 + ey, y_hi = y1 - ey;
-            const double z_lo = z0 + ez, z_hi = z1 - ez;
+            const double x_lo = x0 + ex;
+            const double x_hi = x1 - ex;
+            const double y_lo = y0 + ey;
+            const double y_hi = y1 - ey;
+            const double z_lo = z0 + ez;
+            const double z_hi = z1 - ez;
 
             const double* px = bin.x();
             const double* py = bin.y();
@@ -338,12 +323,14 @@ void ParticlesArray::update_cells(const Domain& domain) {
             }
         }
     }
+}
 
+void ParticlesArray::flush_remote_and_pending(int nthr, int nprocs) {
     std::vector<std::vector<Particle>> remote_by_rank(nprocs);
     if (nprocs > 1) {
         for (int t = 0; t < nthr; ++t) {
             for (int r = 0; r < nprocs; ++r) {
-                std::vector<Particle>& src = remote_out[t][r];
+                std::vector<Particle>& src = update_remote_out_[t][r];
                 if (!src.empty()) {
                     remote_by_rank[r].insert(remote_by_rank[r].end(), src.begin(), src.end());
                 }
@@ -353,57 +340,71 @@ void ParticlesArray::update_cells(const Domain& domain) {
 
     // Insert particles added at boundaries or sources since the last update.
     for (const Particle& particle : pending_) {
-        const Vector3I cell_id = domain.storage_cell_index(particle.coord);
-        if (!domain.grid.contains_cell_index(cell_id)) {
-            continue;
-        }
-        if (cells_.contains(cell_id.x(), cell_id.y(), cell_id.z())) {
-            cells_(cell_id.x(), cell_id.y(), cell_id.z()).push_back(particle);
-        } else {
-            remote_by_rank[cells_.owner_rank(domain.sind(cell_id.x(), cell_id.y(), cell_id.z()))].push_back(particle);
-        }
+        place(particle, remote_by_rank);
     }
     pending_.clear();
-    exchange_buffers(cells_, domain, remote_by_rank);
+    exchange(remote_by_rank);
 }
+
+void ParticlesArray::update_cells(const Domain& domain) {
+    RECORD_TIMER;
+    const int nprocs = Mpi::num_procs();
+    const int nthr = omp_get_max_threads();
+    prepare_update_scratch(nthr, nprocs);
+    collect_and_append_migrants(domain, nthr);
+    flush_remote_and_pending(nthr, nprocs);
+}
+
+namespace {
+// Single list of BoundaryStepEvents fields reduced across MPI ranks.
+template <typename Fn>
+void for_each_boundary_field(BoundaryStepEvents& e, Fn&& fn) {
+    fn(e.lost_energy);
+    fn(e.emitted_energy);
+    fn(e.lost_count);
+    fn(e.reflected_count);
+    fn(e.emitted_count);
+}
+}   // namespace
 
 void ParticlesArray::reduce_step_state() {
     if (Mpi::num_procs() <= 1) {
         return;
     }
-    // Reduce boundary events and injection counters so diagnostics see the global
-    // step state on every rank.
-    static const Face faces[] = {Face::XMIN, Face::XMAX, Face::YMIN,    Face::YMAX,
-                                 Face::ZMIN, Face::ZMAX, Face::CYLINDER};
+    // Make boundary events and injection counters global on every rank.
+    // Counts travel as doubles: integers are exact up to 2^53.
+    static constexpr Face faces[] = {Face::XMIN, Face::XMAX, Face::YMIN,    Face::YMAX,
+                                     Face::ZMIN, Face::ZMAX, Face::CYLINDER};
     constexpr int num_faces = static_cast<int>(std::size(faces));
-    double energies[1 + 2 * num_faces]{};
-    int64_t counts[1 + 3 * num_faces]{};
-    energies[0] = step_state.injection_energy;
-    counts[0] = step_state.injection_count;
-    for (int f = 0; f < num_faces; ++f) {
-        auto it = step_state.boundary.find(faces[f]);
-        if (it != step_state.boundary.end()) {
-            energies[1 + 2 * f] = it->second.lost_energy;
-            energies[1 + 2 * f + 1] = it->second.emitted_energy;
-            counts[1 + 3 * f] = it->second.lost_count;
-            counts[1 + 3 * f + 1] = it->second.reflected_count;
-            counts[1 + 3 * f + 2] = it->second.emitted_count;
-        }
+    constexpr int fields_per_face = 5;
+    constexpr int total_values = 2 + num_faces * fields_per_face;
+    double buffer[total_values]{};
+
+    int pos = 0;
+    buffer[pos++] = step_state.injection_energy;
+    buffer[pos++] = static_cast<double>(step_state.injection_count);
+    for (Face face : faces) {
+        const std::unordered_map<Face, BoundaryStepEvents>::const_iterator it = step_state.boundary.find(face);
+        BoundaryStepEvents events = it != step_state.boundary.end() ? it->second : BoundaryStepEvents{};
+        for_each_boundary_field(events, [&](auto& field) { buffer[pos++] = static_cast<double>(field); });
     }
-    Mpi::allreduce(energies, 1 + 2 * num_faces, Mpi::Op::Sum);
-    Mpi::allreduce(counts, 1 + 3 * num_faces, Mpi::Op::Sum);
-    step_state.injection_energy = energies[0];
-    step_state.injection_count = counts[0];
-    for (int f = 0; f < num_faces; ++f) {
-        const int e = 1 + 2 * f;
-        const int n = 1 + 3 * f;
-        if (counts[n] || counts[n + 1] || counts[n + 2] || energies[e] || energies[e + 1]) {
-            BoundaryStepEvents& events = step_state.boundary[faces[f]];
-            events.lost_energy = energies[e];
-            events.emitted_energy = energies[e + 1];
-            events.lost_count = counts[n];
-            events.reflected_count = counts[n + 1];
-            events.emitted_count = counts[n + 2];
+    assert(pos == total_values);
+
+    Mpi::allreduce(buffer, total_values, Mpi::Op::Sum);
+
+    pos = 0;
+    step_state.injection_energy = buffer[pos++];
+    step_state.injection_count = static_cast<int64_t>(buffer[pos++]);
+    for (Face face : faces) {
+        BoundaryStepEvents events;
+        bool any = false;
+        for_each_boundary_field(events, [&](auto& field) {
+            const double val = buffer[pos++];
+            field = static_cast<std::remove_reference_t<decltype(field)>>(val);
+            any = any || val != 0.0;
+        });
+        if (any) {
+            step_state.boundary[face] = events;
         }
     }
 }

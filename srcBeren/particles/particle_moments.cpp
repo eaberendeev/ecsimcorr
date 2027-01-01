@@ -21,21 +21,19 @@ ParticleMoments ParticlesArray::diagnostic_moments() const {
             const int i = begin.x() + li;
             const int j = begin.y() + lj;
             for (int lk = 0; lk < extent.z(); ++lk) {
-                const ParticleBin& cell = cells_(i, j, begin.z() + lk);
-                const int n = static_cast<int>(cell.size());
-                if (n == 0) {
+                const ConstParticleSpan p = cells_(i, j, begin.z() + lk).span();
+                if (p.n == 0) {
                     continue;
                 }
-                count += n;
-                const double* __restrict__ vx = cell.vx();
-                const double* __restrict__ vy = cell.vy();
-                const double* __restrict__ vz = cell.vz();
-                double sx = 0, sy = 0, sz = 0;
+                count += p.n;
+                double sx = 0.0;
+                double sy = 0.0;
+                double sz = 0.0;
 #pragma omp simd reduction(+ : sx, sy, sz)
-                for (int p = 0; p < n; ++p) {
-                    sx += vx[p] * vx[p];
-                    sy += vy[p] * vy[p];
-                    sz += vz[p] * vz[p];
+                for (int idx = 0; idx < p.n; ++idx) {
+                    sx += p.vx[idx] * p.vx[idx];
+                    sy += p.vy[idx] * p.vy[idx];
+                    sz += p.vz[idx] * p.vz[idx];
                 }
                 ex += factor * sx;
                 ey += factor * sy;
@@ -78,20 +76,18 @@ Vector3R ParticlesArray::get_kinetic_energy_component() const {
     double enx = 0, eny = 0, enz = 0;
 #pragma omp parallel for schedule(dynamic, 64) reduction(+ : enx, eny, enz)
     for (int k = 0; k < cells_.local_size(); ++k) {
-        const ParticleBin& cell = cells_.data()[k];
-        const int n = static_cast<int>(cell.size());
-        if (n == 0) {
+        const ConstParticleSpan p = cells_.data()[k].span();
+        if (p.n == 0) {
             continue;
         }
-        const double* __restrict__ vx = cell.vx();
-        const double* __restrict__ vy = cell.vy();
-        const double* __restrict__ vz = cell.vz();
-        double sx = 0, sy = 0, sz = 0;
+        double sx = 0.0;
+        double sy = 0.0;
+        double sz = 0.0;
 #pragma omp simd reduction(+ : sx, sy, sz)
-        for (int i = 0; i < n; ++i) {
-            sx += vx[i] * vx[i];
-            sy += vy[i] * vy[i];
-            sz += vz[i] * vz[i];
+        for (int i = 0; i < p.n; ++i) {
+            sx += p.vx[i] * p.vx[i];
+            sy += p.vy[i] * p.vy[i];
+            sz += p.vz[i] * p.vz[i];
         }
         enx += sx;
         eny += sy;
@@ -118,13 +114,9 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
 
 #pragma omp parallel for schedule(dynamic, 64) reduction(min : min_energy) reduction(max : max_energy)
     for (int k = 0; k < cells_.local_size(); ++k) {
-        const ParticleBin& cell = cells_.data()[k];
-        const int n = static_cast<int>(cell.size());
-        const double* __restrict__ vx = cell.vx();
-        const double* __restrict__ vy = cell.vy();
-        const double* __restrict__ vz = cell.vz();
-        for (int i = 0; i < n; ++i) {
-            const double e = factor * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]);
+        const ConstParticleSpan p = cells_.data()[k].span();
+        for (int i = 0; i < p.n; ++i) {
+            const double e = factor * (p.vx[i] * p.vx[i] + p.vy[i] * p.vy[i] + p.vz[i] * p.vz[i]);
             if (e < min_energy) {
                 min_energy = e;
             }
@@ -149,13 +141,9 @@ EnergySpectrum ParticlesArray::calculate_energy_spectrum() const {
         std::array<int64_t, num_bins> local_counts{};
 #pragma omp for schedule(dynamic, 64)
         for (int k = 0; k < cells_.local_size(); ++k) {
-            const ParticleBin& cell = cells_.data()[k];
-            const int n = static_cast<int>(cell.size());
-            const double* __restrict__ vx = cell.vx();
-            const double* __restrict__ vy = cell.vy();
-            const double* __restrict__ vz = cell.vz();
-            for (int i = 0; i < n; ++i) {
-                const double e = factor * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]);
+            const ConstParticleSpan p = cells_.data()[k].span();
+            for (int i = 0; i < p.n; ++i) {
+                const double e = factor * (p.vx[i] * p.vx[i] + p.vy[i] * p.vy[i] + p.vz[i] * p.vz[i]);
                 int index = static_cast<int>((e - min_energy) / bin_width);
                 index = std::clamp(index, 0, num_bins - 1);
                 local_counts[index]++;

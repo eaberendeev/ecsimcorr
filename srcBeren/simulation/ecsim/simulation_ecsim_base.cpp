@@ -265,7 +265,7 @@ void SimulationEcsimBase::advance_magnetic_field() {
 void SimulationEcsimBase::commit_step_secondaries() {
     bc_handler.flush_species(species);
     for (ParticlesArray* sp : ordered_species) {
-        sp->exchange_pending();
+        sp->flush_pending_collective();
         sp->reduce_step_state();
     }
 }

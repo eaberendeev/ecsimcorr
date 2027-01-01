@@ -481,7 +481,7 @@ bool advance_particles(ParticlesArray& particles, const Field3d& B, const Field3
         }
     }
 
-    particles.insert_particles(moved_particles);
+    particles.migrate_collective(moved_particles);
     for (const SpeciesStepState& loss : losses) {
         particles.step_state.merge_from(loss);
     }

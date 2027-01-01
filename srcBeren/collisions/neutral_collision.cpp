@@ -108,8 +108,8 @@ void NeutralCollisionOperator::apply(Species& species, double dt) {
             ions->add_particle(pi);
         }
     }
-    electrons->exchange_pending();
-    ions->exchange_pending();
+    electrons->flush_pending_collective();
+    ions->flush_pending_collective();
 
     baseRndEng_.discard(charged->size() * collisionStreamStride);
 }

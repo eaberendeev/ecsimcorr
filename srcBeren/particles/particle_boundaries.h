@@ -70,11 +70,11 @@ class ParticleBoundaryCondition {
 
     ParticleFateResult apply_to_particle(const Particle& p, ParticlesArray& particles, BoundaryEmitter& emitter,
                                          const Domain& domain) {
-        const auto result = classify_particle(p, particles, domain);
+        const ParticleFateResult result = classify_particle(p, particles, domain);
         if (result.fate == ParticleFate::Reflected) {
             Particle reflected = p;
             reflected.coord = domain.geom.reflect_from_face(result.face, p.coord);
-            reflected.velocity.z() = -p.velocity.z();
+            reflected.velocity = domain.geom.reflect_velocity_from_face(result.face, p.coord, p.velocity);
             emitter.emit_current_species(reflected);
         }
         return result;

@@ -52,7 +52,7 @@ void check_collective_options(const nlohmann::json& config) {
     }
     const bool ecsim = config.at("Scheme") == "ecsim" || config.at("Scheme") == "ecsim_corr";
     const bool mixed = ecsim && envOptions::useMixedPrecisionEnv().value_or(config.value("MixedPrecision", true));
-    const bool stats = config.contains("Collisions") && envOptions::getenvParsed<bool>("COLLISION_STATS", false);
+    const bool stats = config.contains("Collisions") && config.value("CollisionStats", false);
 #ifdef USE_TIMERS
     constexpr int kCollectiveOptionCount = 7;
 #else
@@ -69,7 +69,7 @@ void check_collective_options(const nlohmann::json& config) {
     Mpi::allreduce(minimum.data(), kCollectiveOptionCount, Mpi::Op::Min);
     Mpi::allreduce(maximum.data(), kCollectiveOptionCount, Mpi::Op::Max);
     if (minimum != maximum) {
-        throw std::runtime_error("MPI ranks disagree on solver precision, COLLISION_STATS or profiling schedule");
+        throw std::runtime_error("MPI ranks disagree on solver precision, CollisionStats or profiling schedule");
     }
 }
 }   // namespace

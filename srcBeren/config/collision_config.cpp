@@ -22,6 +22,8 @@ CollisionManager collisions_from_config(const nlohmann::json& config, double n0)
         return CollisionManager(std::move(processes));
     }
 
+    const bool default_stats = config.value("CollisionStats", false);
+
     for (const auto& entry : collisions) {
         if (!entry.contains("type")) {
             std::cerr << "CollisionManager: entry missing 'type'\n";
@@ -34,11 +36,12 @@ CollisionManager collisions_from_config(const nlohmann::json& config, double n0)
             std::string sp1 = entry.value("species1", "");
             std::string sp2 = entry.value("species2", "");
             double lnL = entry.value("coulomb_log", 15.0);
+            const bool stats = entry.value("stats", default_stats);
             if (sp1.empty() || sp2.empty()) {
                 std::cerr << "CollisionManager: coulomb entry needs species1, species2\n";
                 continue;
             }
-            processes.push_back(std::make_unique<CoulombCollisionOperator>(sp1, sp2, n0, lnL));
+            processes.push_back(std::make_unique<CoulombCollisionOperator>(sp1, sp2, n0, lnL, stats));
         } else if (type == "neutral_ionization") {
             NeutralCollisionConfig nc;
             nc.charged_species = entry.value("charged_species", "");

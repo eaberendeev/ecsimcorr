@@ -62,12 +62,6 @@ inline uint64_t cell_stream_seed(uint64_t opSeed, uint64_t applyIndex, int cellI
     return splitmix64(x + 0xD1B54A32D192ED03ULL * static_cast<uint64_t>(cellIndex + 1));
 }
 
-// Disabled statistics add only predictable branches to the pair loop.
-bool collision_stats_enabled() {
-    static const bool enabled = envOptions::getenvParsed<bool>("COLLISION_STATS", false);
-    return enabled;
-}
-
 // Aggregate per-thread counters and print one compact line.  Thread times are
 // recorded after each thread's `omp for nowait` chunk and before the implicit
 // barrier at the end of the parallel region, so they exclude waiting (the flat
@@ -96,7 +90,7 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
     double tMax = times.back();
     const double tMedian = (nthreads % 2) ? times[nthreads / 2] : 0.5 * (times[nthreads / 2 - 1] + times[nthreads / 2]);
 
-    // COLLISION_STATS is a launch-level option assumed uniform across MPI ranks.
+    // CollisionStats is a config-level option uniform across MPI ranks.
     Mpi::allreduce(total.pairs, Mpi::Op::Sum);
     Mpi::allreduce(total.variance_ge1, Mpi::Op::Sum);
     Mpi::allreduce(total.modu_small, Mpi::Op::Sum);
@@ -117,6 +111,109 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
     logger::info(os.str());
 }
 
+// Per-thread working state for cell collision loops.
+struct CollisionWorker {
+    std::uniform_real_distribution<double> uniform{0.0, 1.0};
+    std::normal_distribution<double> normal;
+    std::vector<int> first;
+    std::vector<int> second;
+    CoulombCollisionStats counters;
+    CoulombCollisionStats* stats = nullptr;
+};
+
+template <class CellBody>
+void for_each_cell(int local_cells, int num_cells, bool stats_on, const std::string& label, CellBody body) {
+    const int maxThreads = stats_on ? omp_get_max_threads() : 0;
+    std::vector<CoulombCollisionStats> threadStats(maxThreads);
+    std::vector<double> threadTimes(maxThreads);
+    int threadsUsed = 1;
+
+#pragma omp parallel
+    {
+        timer::FlatTimer ompTimer("OMP section");
+        const int tid = omp_get_thread_num();
+        const double tStart = stats_on ? omp_get_wtime() : 0.0;
+        CollisionWorker worker;
+        worker.stats = stats_on ? &worker.counters : nullptr;
+
+#pragma omp for schedule(dynamic, 32) nowait
+        for (int lc = 0; lc < local_cells; ++lc) {
+            body(lc, worker);
+        }
+
+        // Record this thread's chunk time before the end-of-parallel barrier:
+        // with nowait this excludes the time spent waiting for the slowest thread.
+        if (stats_on) {
+            threadTimes[tid] = omp_get_wtime() - tStart;
+            threadStats[tid] = worker.counters;
+#pragma omp master
+            threadsUsed = omp_get_num_threads();
+        }
+    }
+
+    if (stats_on) {
+        log_collision_stats(label, threadStats, threadTimes, threadsUsed, num_cells);
+    }
+}
+
+void shuffle_one(std::vector<int>& v, int k, LehmerEngine& rng) {
+    std::uniform_int_distribution<int> dist(k, static_cast<int>(v.size()) - 1);
+    std::swap(v[k], v[dist(rng)]);
+}
+
+void reset_indices(std::vector<int>& v, int n) {
+    v.resize(n);
+    std::iota(v.begin(), v.end(), 0);
+}
+
+// Takizuka-Abe pairing inside one species: collide(i, j, variance_factor).
+template <class Collide>
+void for_each_pair_same(int n, LehmerEngine& rng, std::vector<int>& idx, Collide collide) {
+    reset_indices(idx, n);
+    int start = 0;
+    if (n % 2 == 1) {
+        // Odd count (Case 1b): first three particles form three half-strength pairs.
+        for (int k = 0; k < 3; ++k) {
+            shuffle_one(idx, k, rng);
+        }
+        collide(idx[0], idx[1], 0.5);
+        collide(idx[1], idx[2], 0.5);
+        collide(idx[0], idx[2], 0.5);
+        start = 3;
+    }
+    for (int k = start; k + 1 < n; k += 2) {
+        shuffle_one(idx, k, rng);
+        shuffle_one(idx, k + 1, rng);
+        collide(idx[k], idx[k + 1], 1.0);
+    }
+}
+
+// Takizuka-Abe pairing between species (Case 2): every particle of the larger set
+// collides once, those of the smaller set are reused. collide(i1, i2).
+template <class Collide>
+void for_each_pair_diff(int n1, int n2, LehmerEngine& rng, std::vector<int>& large, std::vector<int>& small,
+                        Collide collide) {
+    const bool first_is_larger = n1 >= n2;
+    const int n_large = first_is_larger ? n1 : n2;
+    const int n_small = first_is_larger ? n2 : n1;
+    reset_indices(large, n_large);
+    reset_indices(small, n_small);
+
+    const int rem = n_large % n_small;
+    const int quot = n_large / n_small;
+    const int first_group_size = rem * (quot + 1);
+    for (int k = 0; k < n_small; ++k) {
+        shuffle_one(small, k, rng);
+    }
+    for (int k = 0; k < n_large; ++k) {
+        shuffle_one(large, k, rng);
+        const int partner = k < first_group_size ? k / (quot + 1) : rem + (k - first_group_size) / quot;
+        const int i = large[k];
+        const int j = small[partner];
+        collide(first_is_larger ? i : j, first_is_larger ? j : i);
+    }
+}
+
 }   // namespace
 
 // ============================================================================
@@ -124,10 +221,11 @@ void log_collision_stats(const std::string& label, const std::vector<CoulombColl
 // ============================================================================
 
 CoulombCollisionOperator::CoulombCollisionOperator(const std::string& species1, const std::string& species2, double n0,
-                                                   double coulomb_log)
+                                                   double coulomb_log, bool stats_enabled)
     : species1_name_(species1),
       species2_name_(species2),
       is_same_type_(species1 == species2),
+      stats_enabled_(stats_enabled),
       n0_(n0),
       coulomb_log_(coulomb_log),
       stream_seed_(derive_stream_seed(envOptions::collisionSeed(), species1, species2)) {
@@ -137,15 +235,12 @@ CoulombCollisionOperator::CoulombCollisionOperator(const std::string& species1, 
 }
 
 std::string CoulombCollisionOperator::info() const {
-    if (is_same_type_) {
-        return "Coulomb(" + species1_name_ + "-" + species2_name_ + ", lnL=" + std::to_string(coulomb_log_) + ")";
-    }
     return "Coulomb(" + species1_name_ + "-" + species2_name_ + ", lnL=" + std::to_string(coulomb_log_) + ")";
 }
 
-void CoulombCollisionOperator::bin_collide(Vector3R& v1, Vector3R& v2, double variance_numerator, double plasma_factor,
-                                           double denominator_const, double variance_factor, double mu_over_m1,
-                                           double mu_over_m2, std::uniform_real_distribution<double>& uniformDistr,
+void CoulombCollisionOperator::bin_collide(Vector3R& v1, Vector3R& v2, double variance_numerator,
+                                           double variance_factor, const PairConstants& constants,
+                                           std::uniform_real_distribution<double>& uniformDistr,
                                            std::normal_distribution<double>& normalDistr, LehmerEngine& rndEng,
                                            CoulombCollisionStats* stats) {
     const Vector3R u = v1 - v2;
@@ -163,8 +258,8 @@ void CoulombCollisionOperator::bin_collide(Vector3R& v1, Vector3R& v2, double va
     // Preserve the arithmetic order while hoisting cell/operator constants:
     //   vf * (A * (numerator / (C * u^3)))
     // A, C, numerator and vf are hoisted to operator/cell/pair-class level.
-    const double denominator = denominator_const * modu * modu * modu;
-    const double variance = variance_factor * (plasma_factor * (variance_numerator / denominator));
+    const double denominator = constants.denominator_const * modu * modu * modu;
+    const double variance = variance_factor * (constants.plasma_factor * (variance_numerator / denominator));
     if (stats) {
         ++stats->pairs;
         stats->sum_var += variance;
@@ -203,7 +298,7 @@ void CoulombCollisionOperator::bin_collide(Vector3R& v1, Vector3R& v2, double va
     //   Since φ ~ Uniform[0, 2π), the phase shift α is irrelevant —
     //   both branches give the same distribution.
     if (up < 1.e-16 * modu) {
-        double sign_z = (u.z() >= 0.0) ? 1.0 : -1.0;
+        const double sign_z = (u.z() >= 0.0) ? 1.0 : -1.0;
         du = Vector3R(modu * sint * cosp, modu * sint * sinp, -sign_z * modu * one_minus_cost);
     } else {
         // Hoist the two quotients (each is used by both components) instead of
@@ -215,8 +310,8 @@ void CoulombCollisionOperator::bin_collide(Vector3R& v1, Vector3R& v2, double va
                       -up * sint * cosp - u.z() * one_minus_cost);
     }
 
-    v1 += mu_over_m1 * du;
-    v2 -= mu_over_m2 * du;
+    v1 += constants.mu_over_m1 * du;
+    v2 -= constants.mu_over_m2 * du;
 }
 
 void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) {
@@ -229,120 +324,38 @@ void CoulombCollisionOperator::collide_same_type(ParticlesArray& sp, double dt) 
     }
     const double q = sp.charge();
     const double m1 = sp.mass();
-    const int num_cells = sp.size();
 
-    // Operator-level constants: previously recomputed (including pow and
-    // several divisions) for every pair.
     const double wp3 = std::pow(SGS::get_plasma_freq(n0_), 3);
     constexpr double c3 = SGS::c * SGS::c * SGS::c;
     const double m = get_reduced_mass(m1, m1);
-    const double plasma_factor = wp3 / (c3 * n0_);
-    const double denominator_const = 8.0 * M_PI * m * m;
     const double charge_factor = coulomb_log_ * q * q * q * q;
-    const double mu_over_m1 = m / m1;
-    const double mu_over_m2 = m / m1;
+    const PairConstants constants{wp3 / (c3 * n0_), 8.0 * M_PI * m * m, m / m1, m / m1};
 
-    const bool statsOn = collision_stats_enabled();
-    const int maxThreads = statsOn ? omp_get_max_threads() : 0;
-    std::vector<CoulombCollisionStats> threadStats(maxThreads);
-    std::vector<double> threadTimes(maxThreads);
-    int threadsUsed = 1;
-
-#pragma omp parallel
-    {
-        timer::FlatTimer ompTimer("OMP section");
-
-        const int tid = omp_get_thread_num();
-        CoulombCollisionStats threadStat;
-        CoulombCollisionStats* statsPtr = statsOn ? &threadStat : nullptr;
-        const double tStart = statsOn ? omp_get_wtime() : 0.0;
-
-        std::uniform_real_distribution<double> uniformDistr(0.0, 1.0);
-        std::normal_distribution<double> normalDistr;
-        std::vector<int> indices;
-
-#pragma omp for schedule(dynamic, 32) nowait
-        for (int lc = 0; lc < sp.cells().local_size(); lc++) {
-            const int pk = sp.cells().global_index(lc);
+    for_each_cell(
+        sp.cells().local_size(), static_cast<int>(sp.size()), stats_enabled_, info(), [&](int lc, CollisionWorker& w) {
             ParticleBin& cell = sp.cells().data()[lc];
-            const int N = static_cast<int>(cell.size());
-            if (N < 2) {
-                if (statsOn) {
-                    ++threadStat.cells_skipped;
+            const int n = static_cast<int>(cell.size());
+            if (n < 2) {
+                if (w.stats) {
+                    ++w.stats->cells_skipped;
                 }
-                continue;
+                return;
+            }
+            LehmerEngine rng(cell_stream_seed(stream_seed_, apply_index_, sp.cells().global_index(lc)));
+            const double variance_numerator = charge_factor * (n * sp.mpw()) * dt;
+            if (w.stats) {
+                const int64_t cellPairs = (n % 2 == 1) ? int64_t{3} + (n - 3) / 2 : n / 2;
+                w.stats->max_pairs_per_cell = std::max(w.stats->max_pairs_per_cell, cellPairs);
             }
 
-            // Independent per-cell stream from a hash of (channel, apply, cell).
-            LehmerEngine rndEng(cell_stream_seed(stream_seed_, apply_index_, pk));
-
-            indices.resize(N);
-            std::iota(indices.begin(), indices.end(), 0);
-
-            const bool is_odd = (N % 2 == 1);
-            const double n_density = N * sp.mpw();
-            const double variance_numerator = charge_factor * n_density * dt;
-
-            if (statsOn) {
-                const int64_t cellPairs = is_odd ? int64_t{3} + (N - 3) / 2 : N / 2;
-                threadStat.max_pairs_per_cell = std::max(threadStat.max_pairs_per_cell, cellPairs);
-            }
-
-            auto do_collide = [&](int i1, int i2, double variance_factor) {
-                Vector3R v1 = cell.velocity(i1);
-                Vector3R v2 = cell.velocity(i2);
-                bin_collide(v1, v2, variance_numerator, plasma_factor, denominator_const, variance_factor, mu_over_m1,
-                            mu_over_m2, uniformDistr, normalDistr, rndEng, statsPtr);
-                cell.set_velocity(i1, v1);
-                cell.set_velocity(i2, v2);
-            };
-
-            if (is_odd) {
-                // Case 1b: first 3 particles form 3 pairs with variance_factor=0.5
-                // Lazy Fisher-Yates for first 3 elements
-                for (int k = 0; k < 3 && k < N; k++) {
-                    std::uniform_int_distribution<int> dist(k, N - 1);
-                    std::swap(indices[k], indices[dist(rndEng)]);
-                }
-
-                do_collide(indices[0], indices[1], 0.5);
-                do_collide(indices[1], indices[2], 0.5);
-                do_collide(indices[0], indices[2], 0.5);
-
-                // Remaining pairs: lazy Fisher-Yates from index 3 onward
-                for (int k = 3; k + 1 < N; k += 2) {
-                    std::uniform_int_distribution<int> dist1(k, N - 1);
-                    std::swap(indices[k], indices[dist1(rndEng)]);
-                    std::uniform_int_distribution<int> dist2(k + 1, N - 1);
-                    std::swap(indices[k + 1], indices[dist2(rndEng)]);
-                    do_collide(indices[k], indices[k + 1], 1.0);
-                }
-            } else {
-                // Case 1a: all pairs with variance_factor=1.0
-                // Lazy Fisher-Yates: shuffle only as needed
-                for (int k = 0; k + 1 < N; k += 2) {
-                    std::uniform_int_distribution<int> dist1(k, N - 1);
-                    std::swap(indices[k], indices[dist1(rndEng)]);
-                    std::uniform_int_distribution<int> dist2(k + 1, N - 1);
-                    std::swap(indices[k + 1], indices[dist2(rndEng)]);
-                    do_collide(indices[k], indices[k + 1], 1.0);
-                }
-            }
-        }
-
-        // Record this thread's chunk time before the end-of-parallel barrier:
-        // with nowait this excludes the time spent waiting for the slowest thread.
-        if (statsOn) {
-            threadTimes[tid] = omp_get_wtime() - tStart;
-            threadStats[tid] = threadStat;
-#pragma omp master
-            threadsUsed = omp_get_num_threads();
-        }
-    }
-
-    if (statsOn) {
-        log_collision_stats(info(), threadStats, threadTimes, threadsUsed, num_cells);
-    }
+            for_each_pair_same(n, rng, w.first, [&](int i, int j, double variance_factor) {
+                Vector3R v1 = cell.velocity(i);
+                Vector3R v2 = cell.velocity(j);
+                bin_collide(v1, v2, variance_numerator, variance_factor, constants, w.uniform, w.normal, rng, w.stats);
+                cell.set_velocity(i, v1);
+                cell.set_velocity(j, v2);
+            });
+        });
 
     // No master advance: the per-cell seed already depends on apply_index_.
     ++apply_index_;
@@ -368,129 +381,40 @@ void CoulombCollisionOperator::collide_diff_type(ParticlesArray& sp1, ParticlesA
     const double m1 = sp1.mass();
     const double q2 = sp2.charge();
     const double m2 = sp2.mass();
-    const int num_cells = sp1.size();
 
-    // Operator-level constants: previously recomputed (including pow and
-    // several divisions) for every pair.
     const double wp3 = std::pow(SGS::get_plasma_freq(n0_), 3);
     constexpr double c3 = SGS::c * SGS::c * SGS::c;
     const double m = get_reduced_mass(m1, m2);
-    const double plasma_factor = wp3 / (c3 * n0_);
-    const double denominator_const = 8.0 * M_PI * m * m;
     const double charge_factor = coulomb_log_ * q1 * q1 * q2 * q2;
-    const double mu_over_m1 = m / m1;
-    const double mu_over_m2 = m / m2;
+    const PairConstants constants{wp3 / (c3 * n0_), 8.0 * M_PI * m * m, m / m1, m / m2};
 
-    const bool statsOn = collision_stats_enabled();
-    const int maxThreads = statsOn ? omp_get_max_threads() : 0;
-    std::vector<CoulombCollisionStats> threadStats(maxThreads);
-    std::vector<double> threadTimes(maxThreads);
-    int threadsUsed = 1;
+    for_each_cell(sp1.cells().local_size(), static_cast<int>(sp1.size()), stats_enabled_, info(),
+                  [&](int lc, CollisionWorker& w) {
+                      ParticleBin& cell1 = sp1.cells().data()[lc];
+                      ParticleBin& cell2 = sp2.cells().data()[lc];
+                      const int n1 = static_cast<int>(cell1.size());
+                      const int n2 = static_cast<int>(cell2.size());
+                      if (n1 == 0 || n2 == 0) {
+                          if (w.stats) {
+                              ++w.stats->cells_skipped;
+                          }
+                          return;
+                      }
+                      LehmerEngine rng(cell_stream_seed(stream_seed_, apply_index_, sp1.cells().global_index(lc)));
+                      const double variance_numerator = charge_factor * std::min(n1 * sp1.mpw(), n2 * sp2.mpw()) * dt;
+                      if (w.stats) {
+                          w.stats->max_pairs_per_cell =
+                              std::max(w.stats->max_pairs_per_cell, int64_t{std::max(n1, n2)});
+                      }
 
-#pragma omp parallel
-    {
-        timer::FlatTimer ompTimer("OMP section");
-
-        const int tid = omp_get_thread_num();
-        CoulombCollisionStats threadStat;
-        CoulombCollisionStats* statsPtr = statsOn ? &threadStat : nullptr;
-        const double tStart = statsOn ? omp_get_wtime() : 0.0;
-
-        std::uniform_real_distribution<double> uniformDistr(0.0, 1.0);
-        std::normal_distribution<double> normalDistr;
-        std::vector<int> indices_large;
-        std::vector<int> indices_small;
-
-#pragma omp for schedule(dynamic, 32) nowait
-        for (int lc = 0; lc < sp1.cells().local_size(); lc++) {
-            const int pk = sp1.cells().global_index(lc);
-            ParticleBin& cell1 = sp1.cells().data()[lc];
-            ParticleBin& cell2 = sp2.cells().data()[lc];
-            const int N1 = static_cast<int>(cell1.size());
-            const int N2 = static_cast<int>(cell2.size());
-            if (N1 == 0 || N2 == 0) {
-                if (statsOn) {
-                    ++threadStat.cells_skipped;
-                }
-                continue;
-            }
-
-            // Independent per-cell stream from a hash of (channel, apply, cell).
-            LehmerEngine rndEng(cell_stream_seed(stream_seed_, apply_index_, pk));
-
-            const bool sp1_is_larger = (N1 >= N2);
-            const int N_large = sp1_is_larger ? N1 : N2;
-            const int N_small = sp1_is_larger ? N2 : N1;
-
-            if (statsOn) {
-                threadStat.max_pairs_per_cell = std::max(threadStat.max_pairs_per_cell, int64_t{N_large});
-            }
-
-            indices_large.resize(N_large);
-            std::iota(indices_large.begin(), indices_large.end(), 0);
-
-            indices_small.resize(N_small);
-            std::iota(indices_small.begin(), indices_small.end(), 0);
-
-            // Lazy Fisher-Yates for the large array
-            // For the small array, we cycle through deterministically (Takizuka Case 2)
-            const int r = N_large % N_small;
-            const int quot = N_large / N_small;
-            const int first_group_size = r * (quot + 1);
-
-            // Shuffle the large array lazily as we iterate
-            // Shuffle the small array once (full, since all get reused)
-            for (int k = 0; k < N_small; k++) {
-                std::uniform_int_distribution<int> dist(k, N_small - 1);
-                std::swap(indices_small[k], indices_small[dist(rndEng)]);
-            }
-
-            const double n1_density = N1 * sp1.mpw();
-            const double n2_density = N2 * sp2.mpw();
-            const double variance_numerator = charge_factor * std::min(n1_density, n2_density) * dt;
-
-            for (int first_ind = 0; first_ind < N_large; first_ind++) {
-                // Lazy Fisher-Yates for large array
-                std::uniform_int_distribution<int> dist(first_ind, N_large - 1);
-                std::swap(indices_large[first_ind], indices_large[dist(rndEng)]);
-
-                // Determine partner from small array (Takizuka Case 2 mapping)
-                int second_ind;
-                if (first_ind < first_group_size) {
-                    second_ind = first_ind / (quot + 1);
-                } else {
-                    second_ind = r + (first_ind - first_group_size) / quot;
-                }
-
-                int idx1, idx2;
-                if (sp1_is_larger) {
-                    idx1 = indices_large[first_ind];
-                    idx2 = indices_small[second_ind];
-                } else {
-                    idx1 = indices_small[second_ind];
-                    idx2 = indices_large[first_ind];
-                }
-
-                Vector3R v1 = cell1.velocity(idx1);
-                Vector3R v2 = cell2.velocity(idx2);
-                bin_collide(v1, v2, variance_numerator, plasma_factor, denominator_const, 1.0, mu_over_m1, mu_over_m2,
-                            uniformDistr, normalDistr, rndEng, statsPtr);
-                cell1.set_velocity(idx1, v1);
-                cell2.set_velocity(idx2, v2);
-            }
-        }
-
-        if (statsOn) {
-            threadTimes[tid] = omp_get_wtime() - tStart;
-            threadStats[tid] = threadStat;
-#pragma omp master
-            threadsUsed = omp_get_num_threads();
-        }
-    }
-
-    if (statsOn) {
-        log_collision_stats(info(), threadStats, threadTimes, threadsUsed, num_cells);
-    }
+                      for_each_pair_diff(n1, n2, rng, w.first, w.second, [&](int i, int j) {
+                          Vector3R v1 = cell1.velocity(i);
+                          Vector3R v2 = cell2.velocity(j);
+                          bin_collide(v1, v2, variance_numerator, 1.0, constants, w.uniform, w.normal, rng, w.stats);
+                          cell1.set_velocity(i, v1);
+                          cell2.set_velocity(j, v2);
+                      });
+                  });
 
     // No master advance: the per-cell seed already depends on apply_index_.
     ++apply_index_;

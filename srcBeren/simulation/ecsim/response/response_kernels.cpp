@@ -22,23 +22,27 @@ struct alignas(64) OctantBatch {
     int count = 0;
 };
 
+struct SpeciesStep {
+    double charge;
+    double mass;
+    double mpw;
+    double dt;
+};
+
 template <int N>
-void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kindY, int kindZ,
-                        const coupling::MagneticBrick& brick, double charge, double mass, double mpw, double dt,
-                        Block& currentBlock, PredictedCurrent* current) noexcept {
+void flush_octant_batch(const OctantBatch& batch, int count, coupling::Octant oct, const coupling::MagneticBrick& brick,
+                        const SpeciesStep& step, Block& currentBlock, PredictedCurrent* current) noexcept {
     const int n = (N > 0) ? N : count;
 
-    const int ox = 1 - kindX;
-    const int oy = 1 - kindY;
-    const int oz = 1 - kindZ;
+    double bx8[8];
+    double by8[8];
+    double bz8[8];
+    brick.extract_octant(oct.x, oct.y, oct.z, bx8, by8, bz8);
 
-    double bx8[8], by8[8], bz8[8];
-    brick.extract_octant(ox, oy, oz, bx8, by8, bz8);
-
-    const double q_m = charge / mass;
-    const double half_dt_qm = 0.5 * dt * q_m;
-    const double qw = mpw * charge;
-    const double l_scale = 0.25 * dt * dt * q_m;
+    const double q_m = step.charge / step.mass;
+    const double half_dt_qm = 0.5 * step.dt * q_m;
+    const double qw = step.mpw * step.charge;
+    const double l_scale = 0.25 * step.dt * step.dt * q_m;
 
     alignas(64) double matB[9][kBatchSize];
     alignas(64) double pred[3][kBatchSize];
@@ -157,35 +161,32 @@ void flush_octant_batch(const OctantBatch& batch, int count, int kindX, int kind
             for (int j = 0; j < 2; ++j) {
                 for (int k = 0; k < 2; ++k) {
                     const int ix = (i * 2 + j) * 2 + k;
-                    (*current)(ox + i, 1 + j, 1 + k, 0) += cur0[ix];
-                    (*current)(1 + i, oy + j, 1 + k, 1) += cur1[ix];
-                    (*current)(1 + i, 1 + j, oz + k, 2) += cur2[ix];
+                    (*current)(oct.x + i, 1 + j, 1 + k, 0) += cur0[ix];
+                    (*current)(1 + i, oct.y + j, 1 + k, 1) += cur1[ix];
+                    (*current)(1 + i, 1 + j, oct.z + k, 2) += cur2[ix];
                 }
             }
         }
     }
 
-    static const auto kIdxTable = []() {
+    static const std::array<std::array<std::array<int, 8>, 3>, 8> kIdxTable = []() {
         std::array<std::array<std::array<int, 8>, 3>, 8> table{};
-        for (int kind = 0; kind < 8; ++kind) {
-            const int lox = 1 - ((kind >> 2) & 1);
-            const int loy = 1 - ((kind >> 1) & 1);
-            const int loz = 1 - (kind & 1);
+        for (int oct_idx = 0; oct_idx < 8; ++oct_idx) {
+            const coupling::Octant o = coupling::Octant::from_index(oct_idx);
             for (int i = 0; i < 2; ++i) {
                 for (int j = 0; j < 2; ++j) {
                     for (int k = 0; k < 2; ++k) {
                         const int ix = (i * 2 + j) * 2 + k;
-                        table[kind][0][ix] = BlockDims::indX(lox + i, j, k);
-                        table[kind][1][ix] = BlockDims::indY(i, loy + j, k);
-                        table[kind][2][ix] = BlockDims::indZ(i, j, loz + k);
+                        table[oct_idx][0][ix] = BlockDims::indX(o.x + i, j, k);
+                        table[oct_idx][1][ix] = BlockDims::indY(i, o.y + j, k);
+                        table[oct_idx][2][ix] = BlockDims::indZ(i, j, o.z + k);
                     }
                 }
             }
         }
         return table;
     }();
-    const int octant_kind = (kindX * 2 + kindY) * 2 + kindZ;
-    const std::array<std::array<int, 8>, 3>& idxAll = kIdxTable[octant_kind];
+    const std::array<std::array<int, 8>, 3>& idxAll = kIdxTable[oct.index()];
 
     // 4-row x 8-col register-blocked AVX2 FMA outer products: 8 YMM accumulators
     // keep Zen3/SKX dual-FMA pipelines saturated with zero horizontal reductions.
@@ -248,36 +249,36 @@ void accumulate_bin_response(const ParticleBin& bin, const Domain& domain, const
     const double oz = static_cast<double>(cell_origin.z());
     const CellCoordMapper coords(domain.cell_size());
 
-    const double* __restrict__ px = bin.x();
-    const double* __restrict__ py = bin.y();
-    const double* __restrict__ pz = bin.z();
-    const double* __restrict__ pvx = bin.vx();
-    const double* __restrict__ pvy = bin.vy();
-    const double* __restrict__ pvz = bin.vz();
+    const SpeciesStep step{charge, mass, mpw, dt};
+    const double* px = bin.x();
+    const double* py = bin.y();
+    const double* pz = bin.z();
+    const double* pvx = bin.vx();
+    const double* pvy = bin.vy();
+    const double* pvz = bin.vz();
 
     OctantBatch batches[8];
 
     for (int i = 0; i < npart; ++i) {
-        double ux, uy, uz;
+        double ux = 0.0;
+        double uy = 0.0;
+        double uz = 0.0;
         coords.to_cell(px[i], py[i], pz[i], ux, uy, uz);
         assert(checked_floor_index(Vector3R(ux, uy, uz)) == cell_origin);
 
         const double sx = ux - 0.5;
         const double sy = uy - 0.5;
         const double sz = uz - 0.5;
-        const int kx = sx < ox ? 1 : 0;
-        const int ky = sy < oy ? 1 : 0;
-        const int kz = sz < oz ? 1 : 0;
-        const int kind = (kx * 2 + ky) * 2 + kz;
+        const coupling::Octant oct{sx < ox ? 0 : 1, sy < oy ? 0 : 1, sz < oz ? 0 : 1};
 
-        OctantBatch& b = batches[kind];
+        OctantBatch& b = batches[oct.index()];
         const int slot = b.count++;
         b.fx[slot] = ux - ox;
         b.fy[slot] = uy - oy;
         b.fz[slot] = uz - oz;
-        b.fx05[slot] = sx - (ox - kx);
-        b.fy05[slot] = sy - (oy - ky);
-        b.fz05[slot] = sz - (oz - kz);
+        b.fx05[slot] = sx - (ox - (1 - oct.x));
+        b.fy05[slot] = sy - (oy - (1 - oct.y));
+        b.fz05[slot] = sz - (oz - (1 - oct.z));
         if (current) {
             b.vx[slot] = pvx[i];
             b.vy[slot] = pvy[i];
@@ -285,18 +286,16 @@ void accumulate_bin_response(const ParticleBin& bin, const Domain& domain, const
         }
 
         if (b.count == kBatchSize) {
-            flush_octant_batch<kBatchSize>(b, kBatchSize, kx, ky, kz, brick, charge, mass, mpw, dt, block, current);
+            flush_octant_batch<kBatchSize>(b, kBatchSize, oct, brick, step, block, current);
             b.count = 0;
         }
     }
 
-    for (int kind = 0; kind < 8; ++kind) {
-        const int rem = batches[kind].count;
+    for (int oct_idx = 0; oct_idx < 8; ++oct_idx) {
+        const int rem = batches[oct_idx].count;
         if (rem > 0) {
-            const int kx = (kind >> 2) & 1;
-            const int ky = (kind >> 1) & 1;
-            const int kz = kind & 1;
-            flush_octant_batch<0>(batches[kind], rem, kx, ky, kz, brick, charge, mass, mpw, dt, block, current);
+            flush_octant_batch<0>(batches[oct_idx], rem, coupling::Octant::from_index(oct_idx), brick, step, block,
+                                  current);
         }
     }
 }

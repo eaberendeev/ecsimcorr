@@ -465,7 +465,7 @@ The script will:
 - Generate configuration files (using `gen_config.py`).
 - Create a work directory named according to `DirName` (appended with grid and particle settings).
 - Copy the binary, configuration files, source tree, and utility scripts into the work directory.
-- `cd` into the work directory and launch `beren3d` with `numactl` for optimal memory placement and OpenMP threading.
+- `cd` into the work directory and launch `beren3d` with MPI/OpenMP process-and-thread binding (set `MPI_RANKS` to split `NumProcs` across ranks; `run.sh` detects Open MPI vs MPICH/Hydra to assign disjoint cores per rank, and `MPI_BIND_ARGS` overrides the binding flags).
 
 Note: For Debug builds, the binary is left in `_build_debug/bin` and run directly from there (no work directory is created).
 

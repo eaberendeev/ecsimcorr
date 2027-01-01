@@ -11,9 +11,15 @@ constexpr int kPushBatchSize = 16;
 constexpr int kBrickThreshold = 8;
 
 struct alignas(64) PushOctantBatch {
-    alignas(64) double fx[kPushBatchSize], fy[kPushBatchSize], fz[kPushBatchSize];
-    alignas(64) double fx05[kPushBatchSize], fy05[kPushBatchSize], fz05[kPushBatchSize];
-    alignas(64) double vx[kPushBatchSize], vy[kPushBatchSize], vz[kPushBatchSize];
+    alignas(64) double fx[kPushBatchSize];
+    alignas(64) double fy[kPushBatchSize];
+    alignas(64) double fz[kPushBatchSize];
+    alignas(64) double fx05[kPushBatchSize];
+    alignas(64) double fy05[kPushBatchSize];
+    alignas(64) double fz05[kPushBatchSize];
+    alignas(64) double vx[kPushBatchSize];
+    alignas(64) double vy[kPushBatchSize];
+    alignas(64) double vz[kPushBatchSize];
     int slot[kPushBatchSize];
     int count = 0;
 };
@@ -24,42 +30,53 @@ inline double trilinear8(double x0, double x1, double y0, double y1, double z0, 
 }
 
 // Vectorized linear Yee gather + Boris velocity push for particles sharing one octant.
-// Evaluates the exact same formula as borisPusher::updated_velocity without gathers.
+// Delegates the velocity update to borisPusher::updated_velocity so the physics formula
+// lives in one place.
 template <int N>
-void flush_push_batch(const PushOctantBatch& b, int count, int ox, int oy, int oz,
+void flush_push_batch(const PushOctantBatch& b, int count, coupling::Octant oct,
                       const coupling::LinearElectricBrick& e_brick, const coupling::MagneticBrick& b_brick,
-                      double alpha, double* __restrict__ pvx, double* __restrict__ pvy,
-                      double* __restrict__ pvz) noexcept {
+                      double alpha, ParticleBin& bin) noexcept {
     const int n = (N > 0) ? N : count;
-    double ex8[8], ey8[8], ez8[8], bx8[8], by8[8], bz8[8];
-    e_brick.extract_octant(ox, oy, oz, ex8, ey8, ez8);
-    b_brick.extract_octant(ox, oy, oz, bx8, by8, bz8);
+    double ex8[8];
+    double ey8[8];
+    double ez8[8];
+    double bx8[8];
+    double by8[8];
+    double bz8[8];
+    e_brick.extract_octant(oct.x, oct.y, oct.z, ex8, ey8, ez8);
+    b_brick.extract_octant(oct.x, oct.y, oct.z, bx8, by8, bz8);
 
-    alignas(64) double ovx[kPushBatchSize], ovy[kPushBatchSize], ovz[kPushBatchSize];
+    alignas(64) double ovx[kPushBatchSize];
+    alignas(64) double ovy[kPushBatchSize];
+    alignas(64) double ovz[kPushBatchSize];
 #pragma omp simd
     for (int l = 0; l < n; ++l) {
-        const double sx1 = b.fx[l], sx0 = 1.0 - sx1;
-        const double sy1 = b.fy[l], sy0 = 1.0 - sy1;
-        const double sz1 = b.fz[l], sz0 = 1.0 - sz1;
-        const double sx05_1 = b.fx05[l], sx05_0 = 1.0 - sx05_1;
-        const double sy05_1 = b.fy05[l], sy05_0 = 1.0 - sy05_1;
-        const double sz05_1 = b.fz05[l], sz05_0 = 1.0 - sz05_1;
+        const double sx1 = b.fx[l];
+        const double sx0 = 1.0 - sx1;
+        const double sy1 = b.fy[l];
+        const double sy0 = 1.0 - sy1;
+        const double sz1 = b.fz[l];
+        const double sz0 = 1.0 - sz1;
+        const double sx05_1 = b.fx05[l];
+        const double sx05_0 = 1.0 - sx05_1;
+        const double sy05_1 = b.fy05[l];
+        const double sy05_0 = 1.0 - sy05_1;
+        const double sz05_1 = b.fz05[l];
+        const double sz05_0 = 1.0 - sz05_1;
 
-        const double ax = alpha * trilinear8(sx05_0, sx05_1, sy0, sy1, sz0, sz1, ex8);
-        const double ay = alpha * trilinear8(sx0, sx1, sy05_0, sy05_1, sz0, sz1, ey8);
-        const double az = alpha * trilinear8(sx0, sx1, sy0, sy1, sz05_0, sz05_1, ez8);
-        const double rx = -alpha * trilinear8(sx0, sx1, sy05_0, sy05_1, sz05_0, sz05_1, bx8);
-        const double ry = -alpha * trilinear8(sx05_0, sx05_1, sy0, sy1, sz05_0, sz05_1, by8);
-        const double rz = -alpha * trilinear8(sx05_0, sx05_1, sy05_0, sy05_1, sz0, sz1, bz8);
-
-        const double wx = b.vx[l] + 0.5 * ax, wy = b.vy[l] + 0.5 * ay, wz = b.vz[l] + 0.5 * az;
-        const double tx = ry * wz - rz * wy, ty = rz * wx - rx * wz, tz = rx * wy - ry * wx;
-        const double btx = ry * tz - rz * ty, bty = rz * tx - rx * tz, btz = rx * ty - ry * tx;
-        const double inv = 1.0 / (1.0 + 0.25 * (rx * rx + ry * ry + rz * rz));
-        ovx[l] = b.vx[l] + ax + (tx + 0.5 * btx) * inv;
-        ovy[l] = b.vy[l] + ay + (ty + 0.5 * bty) * inv;
-        ovz[l] = b.vz[l] + az + (tz + 0.5 * btz) * inv;
+        const double ex = trilinear8(sx05_0, sx05_1, sy0, sy1, sz0, sz1, ex8);
+        const double ey = trilinear8(sx0, sx1, sy05_0, sy05_1, sz0, sz1, ey8);
+        const double ez = trilinear8(sx0, sx1, sy0, sy1, sz05_0, sz05_1, ez8);
+        const double bx = trilinear8(sx0, sx1, sy05_0, sy05_1, sz05_0, sz05_1, bx8);
+        const double by = trilinear8(sx05_0, sx05_1, sy0, sy1, sz05_0, sz05_1, by8);
+        const double bz = trilinear8(sx05_0, sx05_1, sy05_0, sy05_1, sz0, sz1, bz8);
+        borisPusher::updated_velocity_components(b.vx[l], b.vy[l], b.vz[l], alpha, ex, ey, ez, bx, by, bz, ovx[l],
+                                                 ovy[l], ovz[l]);
     }
+
+    double* pvx = bin.vx();
+    double* pvy = bin.vy();
+    double* pvz = bin.vz();
     for (int l = 0; l < n; ++l) {
         const int idx = b.slot[l];
         pvx[idx] = ovx[l];
@@ -78,41 +95,45 @@ void push_bin_octant_simd(ParticleBin& bin, int ix, int iy, int iz, const CellCo
     const double ox_d = static_cast<double>(ix - GHOST_CELLS);
     const double oy_d = static_cast<double>(iy - GHOST_CELLS);
     const double oz_d = static_cast<double>(iz - GHOST_CELLS);
-    const double* __restrict__ px = bin.x();
-    const double* __restrict__ py = bin.y();
-    const double* __restrict__ pz = bin.z();
-    double* __restrict__ pvx = bin.vx();
-    double* __restrict__ pvy = bin.vy();
-    double* __restrict__ pvz = bin.vz();
+    const double* px = bin.x();
+    const double* py = bin.y();
+    const double* pz = bin.z();
+    const double* pvx = bin.vx();
+    const double* pvy = bin.vy();
+    const double* pvz = bin.vz();
 
     PushOctantBatch batches[8];
     const int n = static_cast<int>(bin.size());
     for (int i = 0; i < n; ++i) {
-        double ux, uy, uz;
+        double ux = 0.0;
+        double uy = 0.0;
+        double uz = 0.0;
         coords.to_cell(px[i], py[i], pz[i], ux, uy, uz);
-        const double sx = ux - 0.5, sy = uy - 0.5, sz = uz - 0.5;
-        const int ox = sx < ox_d ? 0 : 1, oy = sy < oy_d ? 0 : 1, oz = sz < oz_d ? 0 : 1;
-        PushOctantBatch& b = batches[(ox * 2 + oy) * 2 + oz];
+        const double sx = ux - 0.5;
+        const double sy = uy - 0.5;
+        const double sz = uz - 0.5;
+        const coupling::Octant oct{sx < ox_d ? 0 : 1, sy < oy_d ? 0 : 1, sz < oz_d ? 0 : 1};
+        PushOctantBatch& b = batches[oct.index()];
         const int slot = b.count++;
         b.fx[slot] = ux - ox_d;
         b.fy[slot] = uy - oy_d;
         b.fz[slot] = uz - oz_d;
-        b.fx05[slot] = sx - (ox_d - (1 - ox));
-        b.fy05[slot] = sy - (oy_d - (1 - oy));
-        b.fz05[slot] = sz - (oz_d - (1 - oz));
+        b.fx05[slot] = sx - (ox_d - (1 - oct.x));
+        b.fy05[slot] = sy - (oy_d - (1 - oct.y));
+        b.fz05[slot] = sz - (oz_d - (1 - oct.z));
         b.vx[slot] = pvx[i];
         b.vy[slot] = pvy[i];
         b.vz[slot] = pvz[i];
         b.slot[slot] = i;
         if (b.count == kPushBatchSize) {
-            flush_push_batch<kPushBatchSize>(b, kPushBatchSize, ox, oy, oz, e_brick, b_brick, alpha, pvx, pvy, pvz);
+            flush_push_batch<kPushBatchSize>(b, kPushBatchSize, oct, e_brick, b_brick, alpha, bin);
             b.count = 0;
         }
     }
-    for (int oct = 0; oct < 8; ++oct) {
-        if (batches[oct].count > 0) {
-            flush_push_batch<0>(batches[oct], batches[oct].count, (oct >> 2) & 1, (oct >> 1) & 1, oct & 1, e_brick,
-                                b_brick, alpha, pvx, pvy, pvz);
+    for (int oct_idx = 0; oct_idx < 8; ++oct_idx) {
+        if (batches[oct_idx].count > 0) {
+            flush_push_batch<0>(batches[oct_idx], batches[oct_idx].count, coupling::Octant::from_index(oct_idx),
+                                e_brick, b_brick, alpha, bin);
         }
     }
 }
